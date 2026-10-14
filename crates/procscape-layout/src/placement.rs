@@ -27,6 +27,17 @@ fn bucket(at: Point, floor: u32) -> (u32, i32, i32) {
     )
 }
 
+/// One floor of a stacked block above the ground.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UpperFloor {
+    /// Floor index, at least 1.
+    pub floor: u32,
+    /// Smallest tower centre on it.
+    pub lo: Point,
+    /// Largest tower centre on it.
+    pub hi: Point,
+}
+
 /// Every tower's spot and the leaf groups newcomers join.
 #[derive(Default)]
 pub struct Placement {
@@ -113,6 +124,38 @@ impl Placement {
         } else {
             (lo, hi)
         }
+    }
+
+    /// Each floor of a stacked block above the ground, as the extent of the slots taken on
+    /// it, in block order. Towers placed outside their block are not part of any.
+    #[must_use]
+    pub fn upper_floors(&self) -> Vec<UpperFloor> {
+        self.lattices
+            .iter()
+            .zip(&self.taken)
+            .filter(|(lattice, taken)| lattice.floor > 0 && !taken.is_empty())
+            .map(|(lattice, taken)| {
+                let mut points = taken.iter().map(|&i| lattice.slot(i));
+                let first = points.next().unwrap_or_default();
+                let (lo, hi) = points.fold((first, first), |(lo, hi), p| {
+                    (
+                        Point {
+                            x: lo.x.min(p.x),
+                            y: lo.y.min(p.y),
+                        },
+                        Point {
+                            x: hi.x.max(p.x),
+                            y: hi.y.max(p.y),
+                        },
+                    )
+                });
+                UpperFloor {
+                    floor: lattice.floor,
+                    lo,
+                    hi,
+                }
+            })
+            .collect()
     }
 
     fn occupy(&mut self, id: ProcessId, spot: Spot) {
@@ -348,6 +391,27 @@ mod tests {
                     || (sa.at.y - sb.at.y).abs() >= CELL.y - 1e-3;
                 assert!(apart, "{a:?} at {sa:?} overlaps {b:?} at {sb:?}");
             }
+        }
+    }
+
+    #[test]
+    fn should_report_each_upper_floor_of_a_stacked_block_around_its_towers() {
+        let mut nodes = vec![node(1, None, "kthreadd", 8)];
+        nodes.extend((0..30).map(|i| node(10 + i, Some(1), &format!("kworker/{i}"), 8)));
+        let placement = Placement::full(&nodes);
+        let floors = placement.upper_floors();
+        assert_eq!(
+            floors.iter().map(|f| f.floor).collect::<Vec<_>>(),
+            [1, 2, 3],
+            "30 leaves stack onto 4 floors"
+        );
+        for (id, spot) in placement.spots().filter(|(_, s)| s.floor > 0) {
+            let f = floors.iter().find(|f| f.floor == spot.floor).unwrap();
+            assert!(
+                (f.lo.x - 1e-3..=f.hi.x + 1e-3).contains(&spot.at.x)
+                    && (f.lo.y - 1e-3..=f.hi.y + 1e-3).contains(&spot.at.y),
+                "{id:?} at {spot:?} outside {f:?}"
+            );
         }
     }
 

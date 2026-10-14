@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use procscape_protocol::ProcessId;
 
 pub use pack::Lattice;
-pub use placement::Placement;
+pub use placement::{Placement, UpperFloor};
 
 use pack::{Part, Style, pack};
 
