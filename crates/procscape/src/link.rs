@@ -20,7 +20,7 @@ use std::{
 };
 
 use bevy::prelude::*;
-use procscape_layout::{Node, Placement, UpperFloor};
+use procscape_layout::{Family, Node, Placement, UpperFloor};
 use procscape_protocol::{
     ClientFrame, Delta, MapState, PROTOCOL_VERSION, PathId, ProcessId, ProcessRecord, ServerFrame,
     Snapshot,
@@ -86,6 +86,8 @@ struct Mirror {
     placement: Placement,
     /// Upper floors last sent to the tower system.
     floors: Vec<UpperFloor>,
+    /// Families last sent to the tower system.
+    families: Vec<Family>,
 }
 
 impl Mirror {
@@ -148,18 +150,26 @@ impl Mirror {
         self.reference = cards::calibrate(&towers);
     }
 
-    /// The upper floors, when they differ from those last sent.
-    fn floors_changed(&mut self) -> Option<FeedEvent> {
+    /// The upper floors and the families, each when it differs from what was last sent.
+    fn layers_changed(&mut self) -> [Option<FeedEvent>; 2] {
         let floors = self.placement.upper_floors();
-        (floors != self.floors).then(|| {
+        let floors = (floors != self.floors).then(|| {
             self.floors.clone_from(&floors);
             FeedEvent::Floors(floors)
-        })
+        });
+        let nodes: Vec<Node> = self.processes.values().map(Self::node).collect();
+        let families = procscape_layout::families(&nodes);
+        let families = (families != self.families).then(|| {
+            self.families.clone_from(&families);
+            FeedEvent::Families(families)
+        });
+        [floors, families]
     }
 
-    /// Lays everything out afresh and returns every tower and the upper floors. The floors
-    /// are always sent, so a viewer that kept another connection's slabs drops them.
-    fn relayout(&mut self) -> [FeedEvent; 2] {
+    /// Lays everything out afresh and returns every tower, the upper floors and the
+    /// families. The last two are always sent, so a viewer that kept another connection's
+    /// slabs and hulls drops them.
+    fn relayout(&mut self) -> [FeedEvent; 3] {
         let mut cards: HashMap<ProcessId, Vec<Card>> = self
             .processes
             .iter()
@@ -169,6 +179,7 @@ impl Mirror {
         self.reference = cards::calibrate(&towers);
         let nodes: Vec<Node> = self.processes.values().map(Self::node).collect();
         self.placement = Placement::full(&nodes);
+        self.families = procscape_layout::families(&nodes);
         let mut ids: Vec<ProcessId> = self.processes.keys().copied().collect();
         ids.sort_unstable();
         let towers = ids
@@ -182,6 +193,7 @@ impl Mirror {
         [
             FeedEvent::Reset(towers),
             FeedEvent::Floors(self.floors.clone()),
+            FeedEvent::Families(self.families.clone()),
         ]
     }
 
@@ -395,7 +407,7 @@ fn stream(
             && laid_out;
         if !alive
             || (rearrange && !send_all(feed, mirror.relayout()))
-            || !send_all(feed, mirror.floors_changed())
+            || !send_all(feed, mirror.layers_changed().into_iter().flatten())
         {
             return Ok(());
         }
@@ -558,12 +570,13 @@ mod tests {
     }
 
     #[test]
-    fn should_send_the_upper_floors_with_every_full_layout_even_when_there_are_none() {
+    fn should_send_floors_and_families_with_every_full_layout_even_when_there_are_none() {
         let mut mirror = Mirror::default();
         let r = record(1, None, "systemd");
         mirror.processes.insert(r.info.id, r);
-        let [reset, floors] = mirror.relayout();
+        let [reset, floors, families] = mirror.relayout();
         assert!(matches!(reset, FeedEvent::Reset(ref t) if t.len() == 1));
         assert!(matches!(floors, FeedEvent::Floors(ref f) if f.is_empty()));
+        assert!(matches!(families, FeedEvent::Families(ref f) if f.is_empty()));
     }
 }
