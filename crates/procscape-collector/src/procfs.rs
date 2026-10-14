@@ -96,6 +96,10 @@ pub struct Observed {
     pub info: ProcessInfo,
     /// Whether `status` could be read; if not, the last known uids should be kept.
     pub uids_read: bool,
+    /// Whether the uids read after `maps` match those read before it. When they differ,
+    /// the process changed identity mid-read (a setuid exec), and the map read between must
+    /// be treated as another user's (SPEC §2).
+    pub uids_stable: bool,
     /// Parent pid, to resolve into an identity.
     pub ppid: u32,
     /// Figures.
@@ -190,6 +194,17 @@ pub fn read_process(
     if parse_stat(pid, &buf.stat)?.id != stat.id {
         return None;
     }
+    // Same identity after the reads, or the map read between may belong to another user.
+    let uids_after = read_into(
+        &format!("/proc/{pid}/status"),
+        &mut buf.status,
+        MAX_SMALL_FILE,
+    )
+    .ok()
+    .and_then(|_| parse_uids(&buf.status));
+    let uids_stable = uids.is_some() && uids_after == uids;
+    // The later read is the newer truth when it differs.
+    let (uid, euid) = uids_after.or(uids).unwrap_or((uid, euid));
 
     Some(Observed {
         info: ProcessInfo {
@@ -200,7 +215,8 @@ pub fn read_process(
             uid,
             euid,
         },
-        uids_read: uids.is_some(),
+        uids_read: uids.is_some() || uids_after.is_some(),
+        uids_stable,
         ppid: stat.ppid,
         stats: ProcessStats {
             rss_bytes: stat.rss_pages * page_size,

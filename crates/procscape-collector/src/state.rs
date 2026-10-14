@@ -26,6 +26,8 @@ struct Entry {
     maps_hash: Option<u64>,
     /// Torn reads in a row; see [`TORN_LIMIT`].
     torn_streak: u8,
+    /// The stored map's addresses are relative to its first region.
+    rebased: bool,
 }
 
 /// Torn reads in a row after which the map is reported unreadable rather than kept: a map
@@ -218,6 +220,18 @@ impl State {
         delta
     }
 
+    /// Torn reads in a row for `id`, counting this one when `torn`.
+    fn torn_streak(&self, id: ProcessId, torn: bool) -> u8 {
+        if torn {
+            self.entries
+                .get(&id)
+                .map_or(0, |e| e.torn_streak)
+                .saturating_add(1)
+        } else {
+            0
+        }
+    }
+
     /// Folds one observed process into the state and records what changed in `delta`.
     /// Returns whether its map was re-parsed.
     fn absorb(&mut self, o: Observed, parent: Option<ProcessId>, delta: &mut Delta) -> bool {
@@ -231,13 +245,16 @@ impl State {
         }
         // `new_hash` is `None` when the map is unchanged, else the hash to remember.
         let parsed = matches!(o.maps, MapsRead::Changed { .. });
+        // Another user's map, or one read while the process changed identity, travels
+        // rebased unless absolute addresses were asked for (SPEC §2).
+        let hide = !self.raw_addresses
+            && (info.uid != self.uid || info.euid != self.uid || !o.uids_stable);
         let (mut maps, mut new_hash, torn) = match o.maps {
             MapsRead::Same => (None, None, false),
             MapsRead::Changed { hash, raw } => {
-                let foreign = info.uid != self.uid || info.euid != self.uid;
                 match parse_maps(&raw, &mut self.paths) {
                     Ok(mut regions) => {
-                        if foreign && !self.raw_addresses {
+                        if hide {
                             rebase(&mut regions);
                         }
                         let state = MapState::Regions(Regions(regions));
@@ -254,20 +271,16 @@ impl State {
             MapsRead::Empty => (Some(MapState::Empty), Some(None), false),
             MapsRead::Unreadable(e) => (Some(MapState::Unreadable(e)), Some(None), false),
         };
-        let torn_streak = if torn {
-            self.entries
-                .get(&id)
-                .map_or(0, |e| e.torn_streak)
-                .saturating_add(1)
-        } else {
-            0
-        };
+        let torn_streak = self.torn_streak(id, torn);
         if torn_streak >= TORN_LIMIT {
             maps = Some(MapState::Unreadable(TORN_REASON.to_owned()));
             // Forget the hash, so the next good read is parsed even if its bytes match the
             // last good map's.
             new_hash = Some(None);
         }
+
+        // Whether a freshly read map was rebased.
+        let fresh_rebased = hide && matches!(maps, Some(MapState::Regions(_)));
 
         let Some(entry) = self.entries.get_mut(&id) else {
             let maps = maps.unwrap_or(MapState::Empty);
@@ -284,6 +297,7 @@ impl State {
                     maps,
                     maps_hash: new_hash.flatten(),
                     torn_streak,
+                    rebased: fresh_rebased,
                 },
             );
             return parsed;
@@ -295,6 +309,27 @@ impl State {
         if entry.stats != o.stats {
             delta.stats.push((id, o.stats));
             entry.stats = o.stats;
+        }
+        let mut rebased = if maps.is_some() {
+            fresh_rebased
+        } else {
+            entry.rebased
+        };
+        if maps.is_none() {
+            if hide && !entry.rebased {
+                // The map's bytes are unchanged but the process now belongs to another user
+                // (a setuid exec): rebase the stored map at once rather than keep sending
+                // its absolute addresses until it next changes.
+                if let MapState::Regions(Regions(regions)) = &entry.maps {
+                    let mut regions = regions.clone();
+                    rebase(&mut regions);
+                    maps = Some(MapState::Regions(Regions(regions)));
+                    rebased = true;
+                }
+            } else if !hide && entry.rebased {
+                // Back to this user: parse again next tick for absolute addresses.
+                new_hash = Some(None);
+            }
         }
         if let Some(maps) = maps
             && maps != entry.maps
@@ -308,6 +343,7 @@ impl State {
             entry.maps_hash = hash;
         }
         entry.torn_streak = torn_streak;
+        entry.rebased = rebased;
         parsed
     }
 
@@ -411,6 +447,7 @@ mod tests {
                 euid: 0,
             },
             uids_read: true,
+            uids_stable: true,
             ppid: 0,
             stats: ProcessStats::default(),
             maps: MapsRead::Changed {
@@ -469,5 +506,57 @@ mod tests {
         assert_eq!(delta.maps.len(), 1);
         assert!(matches!(state.entries[&id].maps, MapState::Regions(_)));
         assert_eq!(state.entries[&id].torn_streak, 0);
+    }
+
+    /// The first region's start, or `None` without regions.
+    fn first_start(state: &State, id: ProcessId) -> Option<u64> {
+        match &state.entries[&id].maps {
+            MapState::Regions(Regions(r)) => r.first().map(|r| r.start),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn should_rebase_a_known_map_when_its_process_becomes_another_users() {
+        let mut state = State::new(1, false);
+        let own = |state: &State, maps: MapsRead, euid: u32| {
+            let mut o = observed(GOOD, 1);
+            (o.info.uid, o.info.euid, o.maps) = (state.uid, euid, maps);
+            o
+        };
+        let id = observed(GOOD, 1).info.id;
+        let me = state.uid;
+        let first = own(
+            &state,
+            MapsRead::Changed {
+                hash: 1,
+                raw: GOOD.to_vec(),
+            },
+            me,
+        );
+        state.absorb(first, None, &mut empty_delta());
+        assert_eq!(
+            first_start(&state, id),
+            Some(0x7f00_0000_1000),
+            "own map is absolute"
+        );
+
+        // A setuid exec: same map bytes, a new effective user.
+        let setuid = own(&state, MapsRead::Same, me.wrapping_add(1));
+        let mut delta = empty_delta();
+        state.absorb(setuid, None, &mut delta);
+        assert_eq!(delta.maps.len(), 1, "the rebased map is sent");
+        assert_eq!(first_start(&state, id), Some(0));
+    }
+
+    #[test]
+    fn should_rebase_a_map_read_while_the_process_changed_identity() {
+        let mut state = State::new(1, false);
+        let mut torn_identity = observed(GOOD, 1);
+        (torn_identity.info.uid, torn_identity.info.euid) = (state.uid, state.uid);
+        torn_identity.uids_stable = false;
+        let id = torn_identity.info.id;
+        state.absorb(torn_identity, None, &mut empty_delta());
+        assert_eq!(first_start(&state, id), Some(0));
     }
 }
