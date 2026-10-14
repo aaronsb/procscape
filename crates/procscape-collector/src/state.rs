@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    hash::RandomState,
     sync::atomic::{AtomicUsize, Ordering},
     thread,
     time::{Instant, SystemTime, UNIX_EPOCH},
@@ -38,10 +39,19 @@ pub struct TickReport {
     pub maps_parsed: usize,
 }
 
+/// The path table is compacted once it holds more entries than this and twice as many
+/// as it held after the last compaction.
+const COMPACT_FLOOR: usize = 4096;
+
 /// Everything the collector knows, plus the sequence number of that state.
 pub struct State {
     entries: HashMap<ProcessId, Entry>,
     paths: PathTable,
+    /// Table size that triggers the next compaction.
+    compact_at: usize,
+    /// Set when the last tick compacted the table; viewers then need a snapshot, not a delta.
+    compacted: bool,
+    hasher: RandomState,
     seq: u64,
     threads: usize,
     page_size: u64,
@@ -71,6 +81,9 @@ impl State {
         Self {
             entries: HashMap::new(),
             paths: PathTable::default(),
+            compact_at: COMPACT_FLOOR,
+            compacted: false,
+            hasher: RandomState::new(),
             seq: 0,
             threads: threads.max(1),
             page_size: rustix::param::page_size() as u64,
@@ -81,6 +94,12 @@ impl State {
     /// Sequence number of the current state.
     pub fn seq(&self) -> u64 {
         self.seq
+    }
+
+    /// Whether the last tick compacted the path table, so its delta's path ids are stale and
+    /// every viewer needs a snapshot instead.
+    pub fn compacted(&self) -> bool {
+        self.compacted
     }
 
     /// Number of distinct paths seen so far.
@@ -107,9 +126,13 @@ impl State {
                         loop {
                             let i = next.fetch_add(1, Ordering::Relaxed);
                             let Some(&pid) = pids.get(i) else { break };
-                            if let Some(o) =
-                                procfs::read_process(pid, self.page_size, previous, &mut buf)
-                            {
+                            if let Some(o) = procfs::read_process(
+                                pid,
+                                self.page_size,
+                                &self.hasher,
+                                previous,
+                                &mut buf,
+                            ) {
                                 found.push(o);
                             }
                         }
@@ -163,6 +186,15 @@ impl State {
         });
         delta.new_paths = self.paths.take_new();
         self.seq = delta.seq;
+        self.compacted = self.paths.len() > self.compact_at;
+        if self.compacted {
+            let regions = self.entries.values_mut().flat_map(|e| match &mut e.maps {
+                MapState::Regions(r) => r.0.iter_mut(),
+                _ => [].iter_mut(),
+            });
+            self.paths = self.paths.compacted(regions);
+            self.compact_at = (self.paths.len() * 2).max(COMPACT_FLOOR);
+        }
         self.report = TickReport {
             read_ms: (read_done - started).as_secs_f64() * 1e3,
             apply_ms: read_done.elapsed().as_secs_f64() * 1e3,

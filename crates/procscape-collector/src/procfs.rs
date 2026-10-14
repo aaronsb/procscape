@@ -5,7 +5,7 @@
 
 use std::{
     fs::File,
-    hash::{DefaultHasher, Hasher},
+    hash::{BuildHasher, RandomState},
     io::{self, Read},
 };
 
@@ -104,6 +104,13 @@ pub struct Observed {
     pub maps: MapsRead,
 }
 
+/// Largest `stat`, `status` or `cmdline` read; another user's process controls their size.
+const MAX_SMALL_FILE: usize = 64 << 10;
+/// Largest `maps` read: about 120k regions. A bigger map is reported unreadable, not cut.
+pub const MAX_MAPS_BYTES: usize = 16 << 20;
+/// Appended to a command line cut at [`MAX_SMALL_FILE`].
+pub const TRUNCATED: &str = "[truncated]";
+
 /// Reusable buffers for one reader thread.
 #[derive(Default)]
 pub struct Buffers {
@@ -113,41 +120,58 @@ pub struct Buffers {
     maps: Vec<u8>,
 }
 
-fn read_into(path: &str, buf: &mut Vec<u8>) -> io::Result<()> {
+/// Reads at most `limit` bytes into `buf`; returns whether the file was longer.
+fn read_into(path: &str, buf: &mut Vec<u8>, limit: usize) -> io::Result<bool> {
     buf.clear();
-    File::open(path)?.read_to_end(buf)?;
-    Ok(())
+    File::open(path)?.take(limit as u64 + 1).read_to_end(buf)?;
+    let longer = buf.len() > limit;
+    buf.truncate(limit);
+    Ok(longer)
 }
 
-fn hash(bytes: &[u8]) -> u64 {
-    let mut h = DefaultHasher::new();
-    h.write(bytes);
-    h.finish()
-}
-
-/// Reads one process. `previous_hash` is the hash of its map at the last read, if any.
+/// Reads one process. `previous_hash` is the hash of its map at the last read, if any, made
+/// with `hasher`, whose keys are random per run so no process can aim for a collision.
 /// Returns `None` when the process vanished or its pid was reused during the read.
 pub fn read_process(
     pid: u32,
     page_size: u64,
+    hasher: &RandomState,
     previous_hash: impl Fn(ProcessId) -> Option<u64>,
     buf: &mut Buffers,
 ) -> Option<Observed> {
-    read_into(&format!("/proc/{pid}/stat"), &mut buf.stat).ok()?;
+    let stat_path = format!("/proc/{pid}/stat");
+    if read_into(&stat_path, &mut buf.stat, MAX_SMALL_FILE).ok()? {
+        return None;
+    }
     let stat = parse_stat(pid, &buf.stat)?;
 
-    let uids = read_into(&format!("/proc/{pid}/status"), &mut buf.status)
-        .ok()
-        .and_then(|()| parse_uids(&buf.status));
+    let uids = read_into(
+        &format!("/proc/{pid}/status"),
+        &mut buf.status,
+        MAX_SMALL_FILE,
+    )
+    .ok()
+    .and_then(|_| parse_uids(&buf.status));
     let (uid, euid) = uids.unwrap_or((u32::MAX, u32::MAX));
-    let cmdline = read_into(&format!("/proc/{pid}/cmdline"), &mut buf.cmdline)
-        .map(|()| parse_cmdline(&buf.cmdline))
-        .unwrap_or_default();
+    let cmdline = read_into(
+        &format!("/proc/{pid}/cmdline"),
+        &mut buf.cmdline,
+        MAX_SMALL_FILE,
+    )
+    .map(|longer| {
+        let mut args = parse_cmdline(&buf.cmdline);
+        if longer {
+            args.push(TRUNCATED.to_owned());
+        }
+        args
+    })
+    .unwrap_or_default();
 
-    let maps = match read_into(&format!("/proc/{pid}/maps"), &mut buf.maps) {
-        Ok(()) if buf.maps.is_empty() => MapsRead::Empty,
-        Ok(()) => {
-            let h = hash(&buf.maps);
+    let maps = match read_into(&format!("/proc/{pid}/maps"), &mut buf.maps, MAX_MAPS_BYTES) {
+        Ok(true) => MapsRead::Unreadable(format!("map larger than {} MiB", MAX_MAPS_BYTES >> 20)),
+        Ok(false) if buf.maps.is_empty() => MapsRead::Empty,
+        Ok(false) => {
+            let h = hasher.hash_one(buf.maps.as_slice());
             if previous_hash(stat.id) == Some(h) {
                 MapsRead::Same
             } else {
@@ -162,7 +186,7 @@ pub fn read_process(
     };
 
     // Same start time after the reads, or this was a different process.
-    read_into(&format!("/proc/{pid}/stat"), &mut buf.stat).ok()?;
+    read_into(&stat_path, &mut buf.stat, MAX_SMALL_FILE).ok()?;
     if parse_stat(pid, &buf.stat)?.id != stat.id {
         return None;
     }
@@ -235,17 +259,31 @@ mod tests {
     }
 
     #[test]
+    fn should_cap_reads_and_report_the_overflow() {
+        let path = std::env::temp_dir().join(format!("procscape-cap-{}", std::process::id()));
+        std::fs::write(&path, vec![b'x'; 100]).unwrap();
+        let mut buf = Vec::new();
+        let path = path.to_str().unwrap();
+        assert!(read_into(path, &mut buf, 64).unwrap());
+        assert_eq!(buf.len(), 64);
+        assert!(!read_into(path, &mut buf, 100).unwrap());
+        assert_eq!(buf.len(), 100);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn should_read_this_process_with_a_stable_identity() {
         let pid = std::process::id();
         let mut buf = Buffers::default();
-        let first = read_process(pid, 4096, |_| None, &mut buf).unwrap();
+        let hasher = RandomState::new();
+        let first = read_process(pid, 4096, &hasher, |_| None, &mut buf).unwrap();
         assert_eq!(first.info.id.pid, pid);
         let MapsRead::Changed { hash, .. } = first.maps else {
             panic!("expected a fresh map, got {:?}", first.maps);
         };
         assert!(first.stats.rss_bytes > 0);
         // Re-reading with the previous hash reports the map unchanged, unless it really moved.
-        let again = read_process(pid, 4096, |_| Some(hash), &mut buf).unwrap();
+        let again = read_process(pid, 4096, &hasher, |_| Some(hash), &mut buf).unwrap();
         assert_eq!(again.info.id, first.info.id);
     }
 }
