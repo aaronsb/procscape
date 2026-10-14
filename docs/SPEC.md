@@ -73,7 +73,7 @@ Guard regions hold no memory, so the volume rule draws each at the minimum card 
 
 Measured in one run on the reference desktop without privileges: 854 of 950 processes readable (597 of them kernel threads with no map), 150k regions; reading every `maps` file took ~67 ms on one thread, almost all of it in the kernel; only **6 of 852** surviving processes' maps changed in one second; raw maps text was 15 MB. The 395k-region figure in section 16 came from a privileged run with ~1,070 processes; unprivileged, the other users' maps are unreadable. `scripts/probe-proc.py` repeats the measurement.
 
-- **Landscape tier, every process, every second:** read `stat`, `status` and `cmdline`, and read `maps` as raw bytes. Hash the raw bytes and parse only when the hash differs from the last read. Work is spread across a small thread pool so a pass at full scale (~395k regions, ~180 ms of CPU) never delays the next tick.
+- **Landscape tier, every process, every second:** read `stat`, `status` and `cmdline`, and read `maps` as raw bytes. Hash the raw bytes and parse only when the hash differs from the last read. Work is spread across a small thread pool; with four threads the collector reads 950 processes in 20–25 ms and applies the changes in 1–2 ms.
 - **Focus tier, one process, about once a second:** when the viewer selects a process, the collector reads its `smaps` and adds resident, proportional, swap and anonymous bytes per region. On the measured 6,930-region process `smaps` took 22 ms and 5.5 MB; reading it for every process every second would not be affordable.
 
 ### 3.3 Protocol
@@ -82,11 +82,11 @@ Frames travel over the Unix socket as a little-endian `u32` length followed by a
 
 - **Hello (collector → viewer):** protocol version and collector pid. A version mismatch closes the connection with a message.
 - **Snapshot:** sequence number, capture time, every process with its full map, and the path table.
-- **Delta:** sequence number and the base sequence it applies to; processes that appeared or whose fields changed; identities that exited; for each process whose raw maps hash changed, its whole new map; new path-table entries. Unchanged processes are not sent. A viewer that receives a delta whose base is not its current sequence asks for a snapshot.
+- **Delta:** sequence number and the base sequence it applies to; processes that appeared, sent whole; facts (name, command line, users, parent) that changed; figures (state, threads, RSS, faults) that moved; map changes; identities that exited; new path-table entries. Unchanged processes are not sent. A map change is a **splice**: how many regions at the front and back are unchanged, and the regions between them, since a change usually touches a few regions of a long map. A viewer that receives a delta whose base is not its current sequence, or a splice that does not fit, asks for a snapshot.
 - **Requests (viewer → collector):** *resync* (send a fresh snapshot: on a sequence gap, on demand, and when a capture starts), and *focus* `<identity>` or *focus none*.
 - **Focus detail:** the focused process's per-region `smaps` figures, sent each time they are read.
 - **Paths:** each distinct path is sent once per connection and then referred to by a numeric id; a snapshot restarts the table.
-- **Regions:** each region's start is encoded as its distance from the previous region's end, its size as a length, and its device in the kernel's compact form, so a typical region costs 12–14 bytes. Estimated full snapshot at the reference scale: ~5 MB; a typical one-second delta: tens of kilobytes.
+- **Regions:** each region's start is encoded as its distance from the previous region's end, its size as a length, and its device in the kernel's compact form, so a typical region costs 12–14 bytes. Measured unprivileged with 152k regions: a snapshot of 2.1 MiB, and one-second deltas of 8–50 KB, with spikes of ~150 KB when large processes start (an added process is sent whole). Splicing cut the typical delta from 151 KB to 30 KB. Expected at the reference scale: a ~5 MB snapshot.
 - There is no periodic full snapshot; the reference variant's 60-second refresh caused multi-megabyte spikes.
 
 ## 4. Scene graph and update model
