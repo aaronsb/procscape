@@ -317,9 +317,10 @@ impl State {
         };
         if maps.is_none() {
             if hide && !entry.rebased {
-                // The map's bytes are unchanged but the process now belongs to another user
-                // (a setuid exec): rebase the stored map at once rather than keep sending
-                // its absolute addresses until it next changes.
+                // The map's bytes are unchanged but it must now be hidden: the process
+                // belongs to another user (a setuid exec), or changed identity mid-read.
+                // Rebase the stored map at once rather than keep sending its absolute
+                // addresses until it next changes.
                 if let MapState::Regions(Regions(regions)) = &entry.maps {
                     let mut regions = regions.clone();
                     rebase(&mut regions);

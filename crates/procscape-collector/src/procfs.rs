@@ -94,7 +94,8 @@ pub enum MapsRead {
 pub struct Observed {
     /// Facts, with `parent` unset and uids as read (see `uids_read`).
     pub info: ProcessInfo,
-    /// Whether `status` could be read; if not, the last known uids should be kept.
+    /// Whether either `status` read worked; if neither did, the last known uids should be
+    /// kept.
     pub uids_read: bool,
     /// Whether the uids read after `maps` match those read before it. When they differ,
     /// the process changed identity mid-read (a setuid exec), and the map read between must
@@ -114,6 +115,13 @@ const MAX_SMALL_FILE: usize = 64 << 10;
 pub const MAX_MAPS_BYTES: usize = 16 << 20;
 /// Appended to a command line cut at [`MAX_SMALL_FILE`].
 pub const TRUNCATED: &str = "[truncated]";
+
+/// The uids to record from the reads before and after `maps`, and whether they agree. The
+/// later read is the newer truth when it differs; any failed read counts as a change, so a
+/// map read across it is hidden (fails closed).
+fn judge_uids(before: Option<(u32, u32)>, after: Option<(u32, u32)>) -> (Option<(u32, u32)>, bool) {
+    (after.or(before), before.is_some() && after == before)
+}
 
 /// Reusable buffers for one reader thread.
 #[derive(Default)]
@@ -189,12 +197,7 @@ pub fn read_process(
         Err(e) => MapsRead::Unreadable(e.to_string()),
     };
 
-    // Same start time after the reads, or this was a different process.
-    read_into(&stat_path, &mut buf.stat, MAX_SMALL_FILE).ok()?;
-    if parse_stat(pid, &buf.stat)?.id != stat.id {
-        return None;
-    }
-    // Same identity after the reads, or the map read between may belong to another user.
+    // Same identity after the map read, or the map read between may belong to another user.
     let uids_after = read_into(
         &format!("/proc/{pid}/status"),
         &mut buf.status,
@@ -202,9 +205,13 @@ pub fn read_process(
     )
     .ok()
     .and_then(|_| parse_uids(&buf.status));
-    let uids_stable = uids.is_some() && uids_after == uids;
-    // The later read is the newer truth when it differs.
-    let (uid, euid) = uids_after.or(uids).unwrap_or((uid, euid));
+    // Same start time after all the reads, or this was a different process.
+    read_into(&stat_path, &mut buf.stat, MAX_SMALL_FILE).ok()?;
+    if parse_stat(pid, &buf.stat)?.id != stat.id {
+        return None;
+    }
+    let (judged, uids_stable) = judge_uids(uids, uids_after);
+    let (uid, euid) = judged.unwrap_or((uid, euid));
 
     Some(Observed {
         info: ProcessInfo {
@@ -301,5 +308,20 @@ mod tests {
         // Re-reading with the previous hash reports the map unchanged, unless it really moved.
         let again = read_process(pid, 4096, &hasher, |_| Some(hash), &mut buf).unwrap();
         assert_eq!(again.info.id, first.info.id);
+    }
+
+    #[test]
+    fn should_judge_uids_stable_only_when_both_reads_agree() {
+        let own = Some((1000, 1000));
+        let root = Some((1000, 0));
+        assert_eq!(judge_uids(own, own), (own, true));
+        assert_eq!(judge_uids(own, root), (root, false), "the later read wins");
+        assert_eq!(
+            judge_uids(own, None),
+            (own, false),
+            "a failed read fails closed"
+        );
+        assert_eq!(judge_uids(None, own), (own, false));
+        assert_eq!(judge_uids(None, None), (None, false));
     }
 }
