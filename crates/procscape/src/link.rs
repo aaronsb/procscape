@@ -215,9 +215,11 @@ fn stream(feed: &Sender<FeedEvent>, link: &Link) -> io::Result<()> {
     let mut buf = Vec::new();
     let mut out = Vec::new();
 
+    // Whether other users' addresses are absolute matters once the details panel shows them.
     let ServerFrame::Hello {
         version,
         collector_pid,
+        raw_addresses: _,
     } = framing::read_frame(&mut reader, &mut buf, MAX_FRAME)?
     else {
         return Err(invalid("collector did not say hello"));
