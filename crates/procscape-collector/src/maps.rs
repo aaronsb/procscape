@@ -1,0 +1,207 @@
+//! Parses `/proc/PID/maps` text into regions, interning paths in a [`PathTable`].
+
+use std::collections::HashMap;
+
+use procscape_protocol::{PathId, Perms, Region, encode_dev};
+
+/// Interned paths. Entry `i` is [`PathId`] `i + 1`; the table only grows.
+#[derive(Default)]
+pub struct PathTable {
+    ids: HashMap<String, PathId>,
+    paths: Vec<String>,
+    sent: usize,
+}
+
+impl PathTable {
+    /// The id for `path`, adding it if new.
+    pub fn intern(&mut self, path: &str) -> PathId {
+        if path.is_empty() {
+            return PathId::NONE;
+        }
+        if let Some(&id) = self.ids.get(path) {
+            return id;
+        }
+        let id = PathId(u32::try_from(self.paths.len() + 1).expect("fewer than 2^32 paths"));
+        self.paths.push(path.to_owned());
+        self.ids.insert(path.to_owned(), id);
+        id
+    }
+
+    /// The path for `id`; empty for [`PathId::NONE`].
+    pub fn get(&self, id: PathId) -> &str {
+        id.0.checked_sub(1)
+            .and_then(|i| self.paths.get(i as usize))
+            .map_or("", String::as_str)
+    }
+
+    /// Every path, for a snapshot.
+    pub fn all(&self) -> &[String] {
+        &self.paths
+    }
+
+    /// Paths added since the last call, for a delta.
+    pub fn take_new(&mut self) -> Vec<String> {
+        let new = self.paths[self.sent..].to_vec();
+        self.sent = self.paths.len();
+        new
+    }
+
+    /// Number of distinct paths.
+    pub fn len(&self) -> usize {
+        self.paths.len()
+    }
+}
+
+/// Decodes the kernel's `\ooo` octal escapes (`seq_path` writes a newline as `\012`).
+fn unescape(raw: &[u8]) -> String {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        let octal = raw.get(i + 1..i + 4).filter(|d| {
+            raw[i] == b'\\' && d.iter().all(|c| (b'0'..=b'7').contains(c)) && d[0] <= b'3'
+        });
+        if let Some(d) = octal {
+            out.push((d[0] - b'0') << 6 | (d[1] - b'0') << 3 | (d[2] - b'0'));
+            i += 4;
+        } else {
+            out.push(raw[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex(field: &[u8]) -> Option<u64> {
+    u64::from_str_radix(std::str::from_utf8(field).ok()?, 16).ok()
+}
+
+/// Parses one `maps` line: `start-end perms offset major:minor inode   path`.
+fn parse_line(line: &[u8], paths: &mut PathTable) -> Option<Region> {
+    let mut rest = line;
+    let mut next_field = || {
+        let start = rest.iter().position(|b| *b != b' ')?;
+        let len = rest[start..]
+            .iter()
+            .position(|b| *b == b' ')
+            .unwrap_or(rest.len() - start);
+        let field = &rest[start..start + len];
+        rest = &rest[start + len..];
+        Some(field)
+    };
+    let range = next_field()?;
+    let perms = next_field()?;
+    let offset = next_field()?;
+    let dev = next_field()?;
+    let inode = next_field()?;
+    let path_start = rest.iter().position(|b| *b != b' ').unwrap_or(rest.len());
+    let path = unescape(&rest[path_start..]);
+
+    let dash = range.iter().position(|b| *b == b'-')?;
+    let colon = dev.iter().position(|b| *b == b':')?;
+    let flag = |i: usize, c: u8, bit: u8| if perms.get(i) == Some(&c) { bit } else { 0 };
+    let major = u32::try_from(hex(&dev[..colon])?).ok()?;
+    let minor = u32::try_from(hex(&dev[colon + 1..])?).ok()?;
+
+    Some(Region {
+        start: hex(&range[..dash])?,
+        end: hex(&range[dash + 1..])?,
+        perms: Perms(
+            flag(0, b'r', Perms::READ)
+                | flag(1, b'w', Perms::WRITE)
+                | flag(2, b'x', Perms::EXEC)
+                | flag(3, b's', Perms::SHARED),
+        ),
+        offset: hex(offset)?,
+        dev: encode_dev(major, minor),
+        inode: std::str::from_utf8(inode).ok()?.parse().ok()?,
+        path: paths.intern(&path),
+    })
+}
+
+/// Parses a whole `maps` file. Fails on the first malformed line, naming it.
+pub fn parse_maps(text: &[u8], paths: &mut PathTable) -> Result<Vec<Region>, String> {
+    text.split(|b| *b == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            parse_line(line, paths)
+                .ok_or_else(|| format!("unparsable maps line: {}", String::from_utf8_lossy(line)))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use procscape_protocol::decode_dev;
+
+    const MAPS: &[u8] = b"\
+55d0c0a00000-55d0c0a28000 r--p 00000000 103:02 1311089                   /usr/bin/zsh
+55d0c0a28000-55d0c0b00000 r-xp 00028000 103:02 1311089                   /usr/bin/zsh
+55d0c2000000-55d0c2200000 rw-p 00000000 00:00 0                          [heap]
+7f1e00000000-7f1e04000000 ---p 00000000 00:00 0
+7f1e10000000-7f1e10001000 rw-s 00000000 00:01 5150                       /memfd:pipewire-memfd:flags=0x0000000f (deleted)
+7f1e20000000-7f1e20001000 r--p 00000000 103:02 77                         /home/u/odd\\012name
+7ffd5a000000-7ffd5a021000 rw-p 00000000 00:00 0                          [stack]
+";
+
+    #[test]
+    fn should_parse_every_field() {
+        let mut paths = PathTable::default();
+        let regions = parse_maps(MAPS, &mut paths).unwrap();
+        assert_eq!(regions.len(), 7);
+        let code = regions[1];
+        assert_eq!((code.start, code.end), (0x55d0_c0a2_8000, 0x55d0_c0b0_0000));
+        assert_eq!(code.perms.to_string(), "r-xp");
+        assert_eq!(code.offset, 0x28000);
+        assert_eq!(decode_dev(code.dev), (0x103, 0x02));
+        assert_eq!(code.inode, 1_311_089);
+        assert_eq!(paths.get(code.path), "/usr/bin/zsh");
+        assert_eq!(
+            regions[0].path, code.path,
+            "same path interns to the same id"
+        );
+    }
+
+    #[test]
+    fn should_handle_pathless_shared_deleted_and_escaped_regions() {
+        let mut paths = PathTable::default();
+        let regions = parse_maps(MAPS, &mut paths).unwrap();
+        assert_eq!(regions[3].path, PathId::NONE);
+        assert_eq!(regions[3].perms.to_string(), "---p");
+        assert!(regions[4].perms.shared());
+        assert_eq!(
+            paths.get(regions[4].path),
+            "/memfd:pipewire-memfd:flags=0x0000000f (deleted)"
+        );
+        assert_eq!(paths.get(regions[5].path), "/home/u/odd\nname");
+        assert_eq!(paths.get(regions[6].path), "[stack]");
+    }
+
+    #[test]
+    fn should_report_new_paths_once() {
+        let mut paths = PathTable::default();
+        parse_maps(MAPS, &mut paths).unwrap();
+        let first = paths.take_new();
+        assert_eq!(first.len(), paths.len());
+        parse_maps(MAPS, &mut paths).unwrap();
+        assert!(paths.take_new().is_empty());
+    }
+
+    #[test]
+    fn should_name_a_malformed_line() {
+        let err = parse_maps(b"not a maps line\n", &mut PathTable::default()).unwrap_err();
+        assert!(err.contains("not a maps line"));
+    }
+
+    #[test]
+    fn should_parse_this_process_maps() {
+        let raw = std::fs::read("/proc/self/maps").unwrap();
+        let mut paths = PathTable::default();
+        let regions = parse_maps(&raw, &mut paths).unwrap();
+        assert!(
+            regions.windows(2).all(|w| w[0].end <= w[1].start),
+            "sorted, disjoint"
+        );
+        assert!(paths.all().iter().any(|p| p == "[stack]"));
+    }
+}

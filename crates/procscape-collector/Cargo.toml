@@ -10,6 +10,7 @@ license.workspace = true
 [dependencies]
 procscape-protocol.workspace = true
 rustix.workspace = true
+clap.workspace = true
 
 [lints]
 workspace = true

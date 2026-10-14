@@ -4893,6 +4893,7 @@ dependencies = [
 name = "procscape-collector"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "procscape-protocol",
  "rustix 1.1.5",
 ]

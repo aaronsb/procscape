@@ -36,7 +36,7 @@ impl PathId {
     pub const NONE: Self = Self(0);
 }
 
-/// Everything about a process except its memory map.
+/// The slow-changing facts about a process; they change on `exec` or reparenting.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct ProcessInfo {
     /// Identity of this process.
@@ -51,6 +51,11 @@ pub struct ProcessInfo {
     pub uid: u32,
     /// Effective user id.
     pub euid: u32,
+}
+
+/// The fast-changing figures about a process, sent only when they move.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ProcessStats {
     /// Scheduler state letter from `stat` (`R`, `S`, `D`, ...).
     pub state: u8,
     /// Number of threads.
@@ -74,22 +79,83 @@ pub enum MapState {
     Regions(Regions),
 }
 
-/// A process and its map, as carried in a snapshot.
+/// How a process's map changed. Most changes touch a few regions in the middle of a long
+/// map, so the collector sends only what differs between an unchanged front and back.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
-pub struct ProcessRecord {
-    /// Process fields.
-    pub info: ProcessInfo,
-    /// Memory map.
-    pub maps: MapState,
+pub enum MapChange {
+    /// The whole new state.
+    Replace(MapState),
+    /// Keep the first `keep_front` and last `keep_back` regions; replace the rest with `middle`.
+    Splice {
+        /// Unchanged regions at the start.
+        keep_front: u32,
+        /// Unchanged regions at the end.
+        keep_back: u32,
+        /// The regions between them.
+        middle: Regions,
+    },
 }
 
-/// A process that appeared or changed since the base sequence.
+impl MapChange {
+    /// The smallest change that turns `old` into `new`.
+    #[must_use]
+    pub fn between(old: &MapState, new: &MapState) -> Self {
+        let (MapState::Regions(old), MapState::Regions(new)) = (old, new) else {
+            return Self::Replace(new.clone());
+        };
+        let (old, new) = (&old.0, &new.0);
+        let front = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        let back = old[front..]
+            .iter()
+            .rev()
+            .zip(new[front..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        match (u32::try_from(front), u32::try_from(back)) {
+            (Ok(keep_front), Ok(keep_back)) => Self::Splice {
+                keep_front,
+                keep_back,
+                middle: Regions(new[front..new.len() - back].to_vec()),
+            },
+            _ => Self::Replace(MapState::Regions(Regions(new.clone()))),
+        }
+    }
+
+    /// Applies this change to `current`.
+    ///
+    /// # Errors
+    /// Fails if a splice does not fit the current map; the viewer then resyncs.
+    pub fn apply(self, current: &mut MapState) -> Result<(), &'static str> {
+        match self {
+            Self::Replace(state) => *current = state,
+            Self::Splice {
+                keep_front,
+                keep_back,
+                middle,
+            } => {
+                let MapState::Regions(Regions(regions)) = current else {
+                    return Err("splice onto a map without regions");
+                };
+                let (front, back) = (keep_front as usize, keep_back as usize);
+                if front + back > regions.len() {
+                    return Err("splice keeps more regions than the map has");
+                }
+                regions.splice(front..regions.len() - back, middle.0);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A whole process: in a snapshot, and in a delta for a process that appeared.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
-pub struct ProcessUpdate {
-    /// Current process fields.
+pub struct ProcessRecord {
+    /// Slow-changing facts.
     pub info: ProcessInfo,
-    /// The whole new map when it changed (always present for a process new to the viewer).
-    pub maps: Option<MapState>,
+    /// Fast-changing figures.
+    pub stats: ProcessStats,
+    /// Memory map.
+    pub maps: MapState,
 }
 
 /// The full state, sent on connect and on every resync.
@@ -116,8 +182,14 @@ pub struct Delta {
     pub captured_at_ms: u64,
     /// Paths appended to the table, continuing its numbering.
     pub new_paths: Vec<String>,
-    /// Processes that appeared or changed.
-    pub updated: Vec<ProcessUpdate>,
+    /// Processes that appeared.
+    pub added: Vec<ProcessRecord>,
+    /// Existing processes whose facts changed.
+    pub info: Vec<ProcessInfo>,
+    /// Existing processes whose figures moved.
+    pub stats: Vec<(ProcessId, ProcessStats)>,
+    /// Existing processes whose map changed.
+    pub maps: Vec<(ProcessId, MapChange)>,
     /// Processes that exited.
     pub exited: Vec<ProcessId>,
 }
@@ -144,6 +216,82 @@ pub struct FocusDetail {
     pub usage: Vec<RegionUsage>,
     /// Sequence of the map these figures align with.
     pub seq: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(starts: &[u64]) -> MapState {
+        MapState::Regions(Regions(
+            starts
+                .iter()
+                .map(|&s| Region {
+                    start: s * 0x1000,
+                    end: s * 0x1000 + 0x800,
+                    perms: Perms(Perms::READ),
+                    offset: 0,
+                    dev: 0,
+                    inode: 0,
+                    path: PathId::NONE,
+                })
+                .collect(),
+        ))
+    }
+
+    #[test]
+    fn should_splice_only_the_changed_middle() {
+        let (old, new) = (map(&[1, 2, 3, 4, 5]), map(&[1, 2, 9, 10, 4, 5]));
+        let change = MapChange::between(&old, &new);
+        let MapChange::Splice {
+            keep_front,
+            keep_back,
+            ref middle,
+        } = change
+        else {
+            panic!("expected a splice, got {change:?}");
+        };
+        assert_eq!((keep_front, keep_back, middle.0.len()), (2, 2, 2));
+        let mut current = old;
+        change.apply(&mut current).unwrap();
+        assert_eq!(current, new);
+    }
+
+    #[test]
+    fn should_handle_growth_shrinkage_and_identity() {
+        for (old, new) in [
+            (map(&[1, 2]), map(&[1, 2, 3])),
+            (map(&[1, 2, 3]), map(&[2])),
+            (map(&[1, 2, 3]), map(&[1, 2, 3])),
+            (map(&[]), map(&[7])),
+        ] {
+            let mut current = old.clone();
+            MapChange::between(&old, &new).apply(&mut current).unwrap();
+            assert_eq!(current, new);
+        }
+    }
+
+    #[test]
+    fn should_replace_when_either_side_has_no_regions() {
+        let change = MapChange::between(&MapState::Empty, &map(&[1]));
+        assert_eq!(change, MapChange::Replace(map(&[1])));
+    }
+
+    #[test]
+    fn should_refuse_a_splice_that_does_not_fit() {
+        let change = MapChange::Splice {
+            keep_front: 3,
+            keep_back: 3,
+            middle: Regions::default(),
+        };
+        assert!(change.apply(&mut map(&[1, 2])).is_err());
+        let change = MapChange::Splice {
+            keep_front: 0,
+            keep_back: 0,
+            middle: Regions::default(),
+        };
+        assert!(change.apply(&mut MapState::Empty).is_err());
+    }
 }
 
 /// Frames from collector to viewer. `Hello` stays the first variant in every version.

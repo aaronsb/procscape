@@ -38,18 +38,22 @@ pub fn write_frame<W: Write, T: Serialize>(
     result
 }
 
-/// Reads one frame into `buf` and decodes it.
+/// Largest frame a collector accepts from a viewer; client frames are a few bytes.
+pub const MAX_CLIENT_FRAME: usize = 1024;
+
+/// Reads one frame of at most `limit` bytes into `buf` and decodes it.
 ///
 /// # Errors
-/// Fails on end of stream, a frame over [`MAX_FRAME`], or a payload that does not decode.
+/// Fails on end of stream, a frame over `limit`, or a payload that does not decode.
 pub fn read_frame<R: Read, T: DeserializeOwned>(
     reader: &mut R,
     buf: &mut Vec<u8>,
+    limit: usize,
 ) -> io::Result<T> {
     let mut prefix = [0; 4];
     reader.read_exact(&mut prefix)?;
     let len = u32::from_le_bytes(prefix) as usize;
-    if len > MAX_FRAME {
+    if len > limit {
         return Err(invalid(format!("frame of {len} bytes exceeds the limit")));
     }
     buf.resize(len, 0);
@@ -78,8 +82,8 @@ mod tests {
         write_frame(&mut wire, &focus, &mut buf).unwrap();
 
         let mut reader = wire.as_slice();
-        let a: ServerFrame = read_frame(&mut reader, &mut buf).unwrap();
-        let b: ClientFrame = read_frame(&mut reader, &mut buf).unwrap();
+        let a: ServerFrame = read_frame(&mut reader, &mut buf, MAX_FRAME).unwrap();
+        let b: ClientFrame = read_frame(&mut reader, &mut buf, MAX_FRAME).unwrap();
         assert_eq!((a, b), (hello, focus));
         assert!(reader.is_empty());
     }
@@ -88,7 +92,8 @@ mod tests {
     fn should_refuse_oversized_length_prefix() {
         let bogus = u32::MAX.to_le_bytes();
         let mut reader = bogus.as_slice();
-        let err = read_frame::<_, ClientFrame>(&mut reader, &mut Vec::new()).unwrap_err();
+        let err = read_frame::<_, ClientFrame>(&mut reader, &mut Vec::new(), MAX_CLIENT_FRAME)
+            .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
@@ -97,7 +102,8 @@ mod tests {
         let mut wire = Vec::new();
         write_frame(&mut wire, &ClientFrame::Resync, &mut Vec::new()).unwrap();
         wire.truncate(wire.len() - 1);
-        let err = read_frame::<_, ClientFrame>(&mut wire.as_slice(), &mut Vec::new()).unwrap_err();
+        let err = read_frame::<_, ClientFrame>(&mut wire.as_slice(), &mut Vec::new(), MAX_FRAME)
+            .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
     }
 
