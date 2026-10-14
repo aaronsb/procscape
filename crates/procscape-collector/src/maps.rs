@@ -54,6 +54,9 @@ impl PathTable {
 
 /// Decodes the kernel's `\ooo` octal escapes (`seq_path` writes a newline as `\012`).
 fn unescape(raw: &[u8]) -> String {
+    if !raw.contains(&b'\\') {
+        return String::from_utf8_lossy(raw).into_owned();
+    }
     let mut out = Vec::with_capacity(raw.len());
     let mut i = 0;
     while i < raw.len() {
@@ -118,15 +121,25 @@ fn parse_line(line: &[u8], paths: &mut PathTable) -> Option<Region> {
     })
 }
 
-/// Parses a whole `maps` file. Fails on the first malformed line, naming it.
+/// Parses a whole `maps` file. Fails on the first malformed line, naming it, and on regions
+/// out of order or overlapping: the kernel writes `maps` in chunks, so a map that changes
+/// mid-read can come back torn. The next tick reads it again.
 pub fn parse_maps(text: &[u8], paths: &mut PathTable) -> Result<Vec<Region>, String> {
-    text.split(|b| *b == b'\n')
-        .filter(|line| !line.is_empty())
-        .map(|line| {
-            parse_line(line, paths)
-                .ok_or_else(|| format!("unparsable maps line: {}", String::from_utf8_lossy(line)))
-        })
-        .collect()
+    let mut regions = Vec::new();
+    let mut previous_end = 0;
+    for line in text.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
+        let region = parse_line(line, paths)
+            .ok_or_else(|| format!("unparsable maps line: {}", String::from_utf8_lossy(line)))?;
+        if region.start < previous_end || region.end < region.start {
+            return Err(format!(
+                "torn maps read: region at {:#x} overlaps the previous one",
+                region.start
+            ));
+        }
+        previous_end = region.end;
+        regions.push(region);
+    }
+    Ok(regions)
 }
 
 #[cfg(test)]
@@ -185,6 +198,16 @@ mod tests {
         assert_eq!(first.len(), paths.len());
         parse_maps(MAPS, &mut paths).unwrap();
         assert!(paths.take_new().is_empty());
+    }
+
+    #[test]
+    fn should_refuse_a_torn_read() {
+        let torn = b"\
+7f0000002000-7f0000004000 rw-p 00000000 00:00 0
+7f0000001000-7f0000003000 rw-p 00000000 00:00 0
+";
+        let err = parse_maps(torn, &mut PathTable::default()).unwrap_err();
+        assert!(err.contains("torn"), "{err}");
     }
 
     #[test]

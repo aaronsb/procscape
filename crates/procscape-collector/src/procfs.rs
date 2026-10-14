@@ -92,8 +92,10 @@ pub enum MapsRead {
 /// One process as read this tick; `info.parent` is resolved later against all reads.
 #[derive(Debug)]
 pub struct Observed {
-    /// Facts, with `parent` unset.
+    /// Facts, with `parent` unset and uids as read (see `uids_read`).
     pub info: ProcessInfo,
+    /// Whether `status` could be read; if not, the last known uids should be kept.
+    pub uids_read: bool,
     /// Parent pid, to resolve into an identity.
     pub ppid: u32,
     /// Figures.
@@ -134,10 +136,10 @@ pub fn read_process(
     read_into(&format!("/proc/{pid}/stat"), &mut buf.stat).ok()?;
     let stat = parse_stat(pid, &buf.stat)?;
 
-    let (uid, euid) = read_into(&format!("/proc/{pid}/status"), &mut buf.status)
+    let uids = read_into(&format!("/proc/{pid}/status"), &mut buf.status)
         .ok()
-        .and_then(|()| parse_uids(&buf.status))
-        .unwrap_or((u32::MAX, u32::MAX));
+        .and_then(|()| parse_uids(&buf.status));
+    let (uid, euid) = uids.unwrap_or((u32::MAX, u32::MAX));
     let cmdline = read_into(&format!("/proc/{pid}/cmdline"), &mut buf.cmdline)
         .map(|()| parse_cmdline(&buf.cmdline))
         .unwrap_or_default();
@@ -174,6 +176,7 @@ pub fn read_process(
             uid,
             euid,
         },
+        uids_read: uids.is_some(),
         ppid: stat.ppid,
         stats: ProcessStats {
             rss_bytes: stat.rss_pages * page_size,

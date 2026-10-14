@@ -13,6 +13,30 @@ fn invalid(e: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, e.to_string())
 }
 
+/// Encodes `value` as one length-prefixed frame, replacing the contents of `buf`.
+///
+/// # Errors
+/// Fails if encoding fails or the frame exceeds [`MAX_FRAME`].
+pub fn encode_frame<T: Serialize>(value: &T, buf: &mut Vec<u8>) -> io::Result<()> {
+    buf.clear();
+    buf.extend_from_slice(&[0; 4]);
+    let mut encoded = postcard::to_extend(value, std::mem::take(buf)).map_err(invalid)?;
+    let len = encoded.len() - 4;
+    let prefix = u32::try_from(len)
+        .ok()
+        .filter(|_| len <= MAX_FRAME)
+        .map(u32::to_le_bytes);
+    if let Some(prefix) = prefix {
+        encoded[..4].copy_from_slice(&prefix);
+    }
+    *buf = encoded;
+    if prefix.is_none() {
+        buf.clear();
+        return Err(invalid(format!("frame of {len} bytes exceeds the limit")));
+    }
+    Ok(())
+}
+
 /// Encodes `value` into `buf` and writes it as one frame.
 ///
 /// # Errors
@@ -22,20 +46,8 @@ pub fn write_frame<W: Write, T: Serialize>(
     value: &T,
     buf: &mut Vec<u8>,
 ) -> io::Result<()> {
-    buf.clear();
-    buf.extend_from_slice(&[0; 4]);
-    let buf_owned = std::mem::take(buf);
-    let mut encoded = postcard::to_extend(value, buf_owned).map_err(invalid)?;
-    let len = encoded.len() - 4;
-    if len > MAX_FRAME {
-        *buf = encoded;
-        return Err(invalid(format!("frame of {len} bytes exceeds the limit")));
-    }
-    let prefix = u32::try_from(len).map_err(invalid)?.to_le_bytes();
-    encoded[..4].copy_from_slice(&prefix);
-    let result = writer.write_all(&encoded);
-    *buf = encoded;
-    result
+    encode_frame(value, buf)?;
+    writer.write_all(buf)
 }
 
 /// Largest frame a collector accepts from a viewer; client frames are a few bytes.
