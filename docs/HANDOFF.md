@@ -34,7 +34,7 @@ Continue work on **procscape** (`/home/aaron/Projects/viz/graph/procscape`), a n
 
 **HOSTING.** Private GitHub repo `aaronsb/procscape`; licensed `MIT OR Apache-2.0`.
 
-**CONVENTIONS.** Branch per feature, PR, review, merge. Markdown prose one line per paragraph. Commit messages: conventional commits focused on why, no attribution trailers. Measure before optimizing: named timing spans plus a profiler, against the real-scale data above.
+**CONVENTIONS.** Branch per feature, PR, review, then a regular merge commit (no squash or rebase merges for now). Markdown prose one line per paragraph. Commit messages: conventional commits focused on why, no attribution trailers. Measure before optimizing: named timing spans plus a profiler, against the real-scale data above.
 
 **KEY FILES.** `docs/SPEC.md` (the spec, 17 sections). Reference only: `../procinsh` branch `feat/space-structured-layout` (`web/src/space/*.ts`), and the kg faceted material named above.
 
