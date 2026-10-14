@@ -61,6 +61,17 @@ One classifier, in the shared protocol crate, assigns each region a **role** tha
 | writable | writable | `#347d91` |
 | read-only | anything else | `#244b5e` |
 
+Every role is drawn in plain color. Memory worth singling out carries a **mark**: a pattern in a fixed ink from outside the card colors' families, so it reads from afar. A region carries at most one, in this order of precedence:
+
+| Mark | Rule | Pattern | Ink |
+|---|---|---|---|
+| write + exec | writable and executable (JIT code, or a security smell) | diagonal stripes, rising | `#ffb020` |
+| deleted file | a real file deleted since it was mapped (an upgrade under a running process, or a hidden binary); not `memfd`s, System V, `/dev/zero`, `/anon_hugepage` or `/dev/shm` names, which the kernel names deleted or which programs routinely unlink | cross-hatch | `#ff4060` |
+| shared | the shared role | dots | `#f2f2f2` |
+| address cage | a guard reservation of at least 1 GiB | upright stripes | `#9fe8ff` |
+
+The legend lists the marks under the roles, and the details panel totals each mark present.
+
 | Object | Rule |
 |---|---|
 | library | file name ending in `.so` or `.so.` plus a version number (`libc.so.6`, not `ld.so.cache`), or ending in `.node` (native Node addons) |
@@ -162,9 +173,9 @@ The look is an old mainframe's racks of memory cards, stacked and stylized, neve
 
 - **Cards:** cards stack in address order from the floor, separated by a thin gap (0.12, at most 40% of a card's slot so the thinnest cards stay visible); address gaps between regions are not drawn. Card size follows the volume rule below.
 - **One card per mapped object:** consecutive regions mapping the same file, by device and inode (a library's read-only, code, read-only and writable mappings, typically four or five), form one card; a path alone is not enough, since distinct `memfd`s share names. The card is striped by role with each stripe's thickness proportional to its region's share of the volume. Every other region is its own card. This replaces striding as the main reduction of the ~370 regions an average process maps.
-- **Card cap:** if a tower still has more than 64 cards at its layout, consecutive cards merge evenly by count into 64 striped cards, and each merged card owns the address range from its first card's start to the next merged card's (ADR-300). A merged card shows one stripe for every role inside it, never just the first, in role order so the same members always draw alike.
+- **Card cap:** if a tower still has more than 64 cards at its layout, consecutive cards merge evenly by count into 64 striped cards, and each merged card owns the address range from its first card's start to the next merged card's (ADR-300). A merged card shows one stripe for every role and mark inside it, never just the first, ordered by role and then mark, so the same members always draw alike.
 - **Selected tower:** expands to one card per region, and with the focus tier (section 3.2) shows resident memory as a solid core inside each card, its volume the resident share and the rest of the card translucent.
-- **Card color:** the role color from section 3.1, blended 50/50 toward the tower's category color.
+- **Card color:** the role color from section 3.1, blended 50/50 toward the tower's category color. A card splits into stripes by role and mark, and a marked stripe carries its mark's pattern (section 3.1). A pattern repeats every 0.4 units on the plane of each face, measured from the box's centre so it moves with its tower and centres on thin stripes; it is antialiased and fades out between 6 and 3 pixels per repeat, so distant towers do not shimmer. Lids, joins and kernel-thread blocks are plain.
 - **Stable slots** (ADR-300): a tower's slots and its fit under the volume rule are fixed at its layout: when it first appears, on Rearrange, and when it no longer fits. In a merged tower every card joins the slot whose address range holds it. Otherwise a card keeps its slot while its first region's start survives, and newcomers take the empty slots between their surviving address neighbors, lowest first; a newcomer that took a slot keeps it from then on. A slot changes height only when its own memory does; an unmapped card leaves an empty slot of its height until the next Rearrange. A tower laid out afresh is one whose newcomers outnumber the empty slots between their neighbors, or whose height would pass the cap. Activity at an address therefore lights the same spot every time. Under `--conceal`, another user's start addresses shift when an earlier region changes, so those towers relay out more often (#31).
 - Kernel threads have no map: one solid card in their category color.
 - A category-colored lid, slightly overhanging (+0.3), height 0.35.
@@ -251,7 +262,7 @@ From the knowledge-graph explorer this project borrows its look, re-implemented 
   - totals by role as one horizontal stacked bar with a legend: each role's virtual size and region count, the bar weighing a guard region as one page as the tower does (section 7);
   - an address-space strip with the gaps compressed, linked to the tower so hovering either highlights both;
   - a region table grouped by mapped object, collapsible, sortable by address, size or resident size, with resident and proportional sizes once the focus tier has read them.
-- **Memory legend:** the role colors from section 3.1 next to the category legend.
+- **Memory legend:** the role colors and the marks from section 3.1 next to the category legend.
 - **Search** by PID or name filters what is drawn.
 - **Pause (P)** and **Rearrange**.
 - **Fault glow:** until activity probes exist, minor and major page faults per second from `stat` drive a glow at the tower base, so busy processes read from a distance.

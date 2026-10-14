@@ -492,6 +492,7 @@ mod tests {
                 start: i as u64 * 4096,
                 stripes: vec![Stripe {
                     role: Role::Heap,
+                    mark: crate::cards::Mark::None,
                     bytes: 4096,
                 }],
             })

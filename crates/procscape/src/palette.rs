@@ -6,6 +6,8 @@ use bevy::color::Color;
 use procscape_layout::Family;
 use procscape_protocol::ProcessId;
 
+use crate::{cards::Mark, faceted::Pattern};
+
 /// Scene background (SPEC §13).
 pub const BACKGROUND: Color = Color::srgb_u8(0x03, 0x09, 0x0e);
 
@@ -37,6 +39,18 @@ pub const SLAB: Color = Color::srgb_u8(0x10, 0x26, 0x33);
 
 /// The outline around the selected tower (SPEC §15), the pale green of the reference's.
 pub const SELECTION: Color = Color::srgb_u8(0xd1, 0xff, 0xce);
+
+/// Each mark's pattern (SPEC §3.1); unmarked memory is plain.
+#[must_use]
+pub fn mark_pattern(mark: Mark) -> Pattern {
+    match mark {
+        Mark::None => Pattern::Solid,
+        Mark::WriteExec => Pattern::Diagonal,
+        Mark::Deleted => Pattern::Crosshatch,
+        Mark::Shared => Pattern::Dots,
+        Mark::Cage => Pattern::Vertical,
+    }
+}
 
 /// How far a family's ramp reaches either side of the base brightness (SPEC §8).
 const RAMP: f32 = 1.0 / 6.0;
@@ -85,5 +99,20 @@ mod tests {
             let got = shades[&member];
             assert!((got - eighteenths / 18.0).abs() < 1e-6, "{member:?}: {got}");
         }
+    }
+
+    #[test]
+    fn should_pattern_each_mark_its_own_way_and_leave_plain_memory_plain() {
+        assert_eq!(mark_pattern(Mark::None), Pattern::Solid);
+        let patterns = Mark::ALL.map(mark_pattern);
+        assert_eq!(
+            patterns,
+            [
+                Pattern::Diagonal,
+                Pattern::Crosshatch,
+                Pattern::Dots,
+                Pattern::Vertical
+            ]
+        );
     }
 }

@@ -140,7 +140,7 @@ fn machine() -> Vec<Node> {
 }
 
 /// Paths the synthetic maps refer to; entry `i` is path id `i + 1`.
-const PATHS: [&str; 12] = [
+const PATHS: [&str; 15] = [
     "/usr/bin/demo",
     "[heap]",
     "[stack]",
@@ -153,6 +153,9 @@ const PATHS: [&str; 12] = [
     "/usr/lib/libQt6Core.so.6",
     "/usr/lib/libgtk-4.so.1",
     "/usr/lib/locale/locale-archive",
+    "/usr/lib/libicu.so.74 (deleted)",
+    "/dev/shm/demo-buffers",
+    "/memfd:wayland-shm (deleted)",
 ];
 const EXE: u32 = 1;
 const HEAP: u32 = 2;
@@ -163,6 +166,33 @@ const FIRST_LIBRARY: u32 = 6;
 /// Libraries in [`PATHS`], from [`FIRST_LIBRARY`].
 const LIBRARIES: u32 = 6;
 const LOCALE: u32 = 12;
+const DELETED_LIBRARY: u32 = 13;
+const SHM: u32 = 14;
+const MEMFD: u32 = 15;
+
+/// What a demo process maps beyond its common shape, so every mark (SPEC §3.1) shows.
+#[derive(Clone, Copy, Default)]
+struct Extras {
+    /// A JIT region, writable and executable.
+    jit: bool,
+    /// A shared-memory buffer.
+    shared: bool,
+    /// A library deleted since it was mapped (an upgrade under a running process).
+    deleted: bool,
+}
+
+/// A demo process's extras, by name.
+fn extras(name: &str) -> Extras {
+    let program = name.split('/').next().unwrap_or(name);
+    Extras {
+        jit: matches!(program, "node" | "code" | "chrome"),
+        shared: matches!(
+            program,
+            "pipewire" | "wireplumber" | "Xwayland" | "kwin_wayland" | "plasmashell"
+        ),
+        deleted: matches!(program, "NetworkManager" | "baloo_file"),
+    }
+}
 
 fn path(id: PathId) -> &'static str {
     id.0.checked_sub(1).map_or("", |i| PATHS[i as usize])
@@ -221,7 +251,7 @@ impl MapBuilder {
 
 /// A synthetic memory map; `weight` scales how much a process maps (1 for a daemon, more
 /// for a browser or an editor).
-fn map(pid: u32, weight: u64) -> Vec<Region> {
+fn map(pid: u32, weight: u64, extras: Extras) -> Vec<Region> {
     const RW: u8 = Perms::READ | Perms::WRITE;
     let mut m = MapBuilder {
         regions: Vec::new(),
@@ -248,6 +278,20 @@ fn map(pid: u32, weight: u64) -> Vec<Region> {
     let libraries = u32::try_from(m.size(4, 6 * weight)).map_or(LIBRARIES, |n| n.min(LIBRARIES));
     for i in 0..libraries {
         m.file(100 + u64::from(i), FIRST_LIBRARY + i, weight.min(8));
+    }
+    if extras.jit {
+        let len = m.size(1 << 20, 16 << 20);
+        m.region(len, RW | Perms::EXEC, 0, 0);
+    }
+    if extras.shared {
+        let len = m.size(2 << 20, 32 << 20);
+        m.region(len, RW | Perms::SHARED, 77, SHM);
+        // A compositor buffer: shared, and named deleted by the kernel as every memfd is.
+        let len = m.size(1 << 20, 8 << 20);
+        m.region(len, RW | Perms::SHARED, 78, MEMFD);
+    }
+    if extras.deleted {
+        m.file(300, DELETED_LIBRARY, 2);
     }
     let locale = m.size(1 << 20, 4 << 20);
     m.region(locale, Perms::READ, 99, LOCALE);
@@ -323,7 +367,7 @@ pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCo
         .iter()
         .map(|n| {
             let kernel = Some(n.id) == kthreadd || n.parent == kthreadd;
-            (!kernel).then(|| map(n.id.pid, weight(&n.name)))
+            (!kernel).then(|| map(n.id.pid, weight(&n.name), extras(&n.name)))
         })
         .collect();
     let cards: Vec<Vec<Card>> = maps
