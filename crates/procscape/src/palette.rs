@@ -35,6 +35,9 @@ pub const CATEGORIES: [Color; 13] = [
 /// Slabs under stacked floors: a shade above the floor so they read against it.
 pub const SLAB: Color = Color::srgb_u8(0x10, 0x26, 0x33);
 
+/// The outline around the selected tower (SPEC §15), the pale green of the reference's.
+pub const SELECTION: Color = Color::srgb_u8(0xd1, 0xff, 0xce);
+
 /// How far a family's ramp reaches either side of the base brightness (SPEC §8).
 const RAMP: f32 = 1.0 / 6.0;
 

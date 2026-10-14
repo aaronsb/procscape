@@ -2,9 +2,10 @@
 //!
 //! Labels are drawn in screen space with egui each frame. A process label fades out between
 //! 90 and 140 units from the camera; a tower inside a hull shows its label only within 45,
-//! since the hull's label names it. Hull labels reach farther. Nearer labels win: a label that
-//! would overlap one already placed is skipped, and the same text is drawn at most once per
-//! 120 pixels.
+//! since the hull's label names it. Hull labels reach farther. The selected tower's label is
+//! always drawn in full and placed first. Otherwise nearer labels win: a label that would
+//! overlap one already placed is skipped, and the same text is drawn at most once per 120
+//! pixels.
 //!
 //! Text is laid out without a color, so egui's layout cache keeps each galley across frames
 //! while the fade changes; the color and fade are applied when painting.
@@ -17,7 +18,7 @@ use std::{
 use bevy::{camera::CameraUpdateSystems, prelude::*, transform::TransformSystems};
 use bevy_egui::{EguiContexts, EguiPostUpdateSet, EguiPrimaryContextPass, egui};
 
-use crate::{camera::OrbitCamera, hulls::HullLabels, palette, towers::Tower};
+use crate::{camera::OrbitCamera, hulls::HullLabels, palette, select::Selected, towers::Tower};
 
 /// Process labels fade between these distances.
 const TOWER_FADE: (f32, f32) = (90.0, 140.0);
@@ -103,6 +104,16 @@ fn fade(distance: f32, (near, far): (f32, f32)) -> f32 {
     ((far - distance) / (far - near)).clamp(0.0, 1.0)
 }
 
+/// A tower label's placement depth and opacity at `distance`, or `None` when it is not
+/// drawn. The selected tower's label is drawn in full and placed before every other.
+fn tower_label(distance: f32, selected: bool, hulled: bool) -> Option<(f32, f32)> {
+    if selected {
+        return Some((f32::NEG_INFINITY, 1.0));
+    }
+    let alpha = fade(distance, TOWER_FADE);
+    (alpha > 0.0 && (distance < MEMBER_REACH || !hulled)).then_some((distance, alpha))
+}
+
 fn text_hash(text: &str) -> u64 {
     let mut h = DefaultHasher::new();
     text.hash(&mut h);
@@ -137,6 +148,7 @@ fn draw(
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
     towers: Query<(&Tower, &Name, &GlobalTransform)>,
     hulls: Res<HullLabels>,
+    selected: Res<Selected>,
     mut scratch: Local<Scratch>,
 ) -> Result {
     let Ok((camera, view)) = cameras.single() else {
@@ -159,44 +171,61 @@ fn draw(
     items.clear();
     slots.clear();
 
-    let mut consider = |text: &str, anchor: Vec3, category: usize, alpha: f32, font: f32| {
-        let Ok(at) = camera.world_to_viewport(view, anchor) else {
-            return;
+    // `depth` orders placement: nearest first.
+    let mut consider =
+        |text: &str, anchor: Vec3, depth: f32, category: usize, alpha: f32, font: f32| {
+            let Ok(at) = camera.world_to_viewport(view, anchor) else {
+                return;
+            };
+            if !reach.contains(at) {
+                return;
+            }
+            let galley = ctx.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    text.to_owned(),
+                    egui::FontId::proportional(font),
+                    egui::Color32::PLACEHOLDER,
+                )
+            });
+            let size = Vec2::new(galley.size().x, galley.size().y) * zoom;
+            let slot = Slot::new(at, size, depth, text_hash(text));
+            if slot.rect.intersect(viewport).is_empty() {
+                return;
+            }
+            slots.push(slot);
+            items.push(Item {
+                galley,
+                category,
+                alpha,
+            });
         };
-        if !reach.contains(at) {
-            return;
-        }
-        let galley = ctx.fonts_mut(|f| {
-            f.layout_no_wrap(
-                text.to_owned(),
-                egui::FontId::proportional(font),
-                egui::Color32::PLACEHOLDER,
-            )
-        });
-        let size = Vec2::new(galley.size().x, galley.size().y) * zoom;
-        let slot = Slot::new(at, size, eye.distance(anchor), text_hash(text));
-        if slot.rect.intersect(viewport).is_empty() {
-            return;
-        }
-        slots.push(slot);
-        items.push(Item {
-            galley,
-            category,
-            alpha,
-        });
-    };
     for (tower, name, at) in &towers {
         let anchor = at.translation() + Vec3::Y * (tower.height + LIFT);
-        let distance = eye.distance(anchor);
-        let alpha = fade(distance, TOWER_FADE);
-        if alpha > 0.0 && (distance < MEMBER_REACH || !hulls.hulled.contains(&tower.id)) {
-            consider(name.as_str(), anchor, tower.category, alpha, TOWER_FONT);
+        let chosen = selected.0.is_some_and(|s| s.id == tower.id);
+        let hulled = hulls.hulled.contains(&tower.id);
+        if let Some((depth, alpha)) = tower_label(eye.distance(anchor), chosen, hulled) {
+            consider(
+                name.as_str(),
+                anchor,
+                depth,
+                tower.category,
+                alpha,
+                TOWER_FONT,
+            );
         }
     }
     for (text, anchor, category) in &hulls.labels {
         let alpha = fade(eye.distance(*anchor), HULL_FADE);
         if alpha > 0.0 {
-            consider(text, *anchor + Vec3::Y * LIFT, *category, alpha, HULL_FONT);
+            let anchor = *anchor + Vec3::Y * LIFT;
+            consider(
+                text,
+                anchor,
+                eye.distance(anchor),
+                *category,
+                alpha,
+                HULL_FONT,
+            );
         }
     }
 
@@ -264,5 +293,16 @@ mod tests {
         assert!((fade(80.0, TOWER_FADE) - 1.0).abs() < 1e-6);
         assert!((fade(115.0, TOWER_FADE) - 0.5).abs() < 1e-6);
         assert!(fade(150.0, TOWER_FADE).abs() < 1e-6);
+    }
+
+    #[test]
+    fn should_draw_the_selected_label_in_full_first_at_any_distance() {
+        assert_eq!(
+            tower_label(1_000.0, true, true),
+            Some((f32::NEG_INFINITY, 1.0))
+        );
+        assert_eq!(tower_label(1_000.0, false, false), None);
+        assert_eq!(tower_label(60.0, false, true), None, "a hull names it");
+        assert_eq!(tower_label(60.0, false, false), Some((60.0, 1.0)));
     }
 }

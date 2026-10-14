@@ -245,6 +245,8 @@ From the knowledge-graph explorer this project borrows its look, re-implemented 
 - **Fly mode** (F): pointer-lock mouse-look; W/S along the view, A/D strafe, E/Q up/down, Shift ×4; speed scales with world size; Esc returns to orbit with the target placed ahead of the camera.
 - **Hover** highlights the card under the cursor and shows a tooltip: object name or path, role, permissions, size in binary units (KiB, MiB, GiB), address range, file offset, and resident size when the focus tier has it. Picking tests the ray in the tower's own coordinates, so towers on upper floors report the right card.
 - **Select** a tower, card, bus, hull member, file tile or network marker; selecting a tower also focuses the collector on it (section 3.2).
+  - A left click that travels 5 px or less selects; a longer press is a drag and orbits. A click on empty floor or `Esc` while orbiting clears the selection, and so does the selected process exiting.
+  - The selected tower is outlined by a pale wireframe box (`#d1ffce`, 2 px) standing 0.3 clear of it on every side, and its label is drawn in full at any distance and placed before every other.
 - **Details panel** (egui) for the selected process: PID, users, command line, and a memory section:
   - totals by role as one horizontal stacked bar with a legend;
   - an address-space strip with the gaps compressed, linked to the tower so hovering either highlights both;
