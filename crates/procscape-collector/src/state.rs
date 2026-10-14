@@ -14,7 +14,7 @@ use procscape_protocol::{
 };
 
 use crate::{
-    maps::{PathTable, parse_maps, rebase},
+    maps::{MapsError, PathTable, parse_maps, rebase},
     procfs::{self, Buffers, MapsRead, Observed},
 };
 
@@ -227,16 +227,20 @@ impl State {
             MapsRead::Same => (None, None),
             MapsRead::Changed { hash, raw } => {
                 let foreign = info.uid != self.uid || info.euid != self.uid;
-                let state = match parse_maps(&raw, &mut self.paths) {
+                match parse_maps(&raw, &mut self.paths) {
                     Ok(mut regions) => {
                         if foreign && !self.raw_addresses {
                             rebase(&mut regions);
                         }
-                        MapState::Regions(Regions(regions))
+                        (Some(MapState::Regions(Regions(regions))), Some(Some(hash)))
                     }
-                    Err(e) => MapState::Unreadable(e),
-                };
-                (Some(state), Some(Some(hash)))
+                    // A torn read says nothing about the map: keep the last one, and forget
+                    // the hash so the next tick parses again.
+                    Err(MapsError::Torn(_)) => (None, Some(None)),
+                    Err(MapsError::Malformed(e)) => {
+                        (Some(MapState::Unreadable(e)), Some(Some(hash)))
+                    }
+                }
             }
             MapsRead::Empty => (Some(MapState::Empty), Some(None)),
             MapsRead::Unreadable(e) => (Some(MapState::Unreadable(e)), Some(None)),
@@ -317,7 +321,9 @@ mod tests {
             .iter()
             .find(|p| p.info.id.pid == me)
             .expect("this process");
-        assert!(matches!(mine.maps, MapState::Regions(_)));
+        // Other test threads map memory meanwhile, so a read can tear; a torn read leaves the
+        // map as it was (empty for a newcomer) and the next tick reads it again.
+        assert!(matches!(mine.maps, MapState::Regions(_) | MapState::Empty));
         assert_eq!((first.base, first.seq), (0, 1));
         assert!(!first.new_paths.is_empty());
 
@@ -331,6 +337,18 @@ mod tests {
             second.added.len() < first.added.len() / 2,
             "most processes are already known"
         );
+        let mapped = (0..10).any(|_| {
+            let found = state
+                .snapshot()
+                .processes
+                .into_iter()
+                .any(|p| p.info.id.pid == me && matches!(p.maps, MapState::Regions(_)));
+            if !found {
+                state.tick();
+            }
+            found
+        });
+        assert!(mapped, "this process's map is read within a few ticks");
     }
 
     #[test]

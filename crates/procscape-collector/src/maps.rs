@@ -143,20 +143,45 @@ pub fn rebase(regions: &mut [Region]) {
     }
 }
 
-/// Parses a whole `maps` file. Fails on the first malformed line, naming it, and on regions
-/// out of order or overlapping: the kernel writes `maps` in chunks, so a map that changes
-/// mid-read can come back torn. The next tick reads it again.
-pub fn parse_maps(text: &[u8], paths: &mut PathTable) -> Result<Vec<Region>, String> {
+/// Why a `maps` file could not be parsed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MapsError {
+    /// Regions out of order or overlapping: the kernel writes `maps` in chunks, so a map
+    /// that changes mid-read can come back torn. It says nothing about the map; reading
+    /// again will do.
+    Torn(String),
+    /// A line the parser does not understand.
+    Malformed(String),
+}
+
+impl std::fmt::Display for MapsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Torn(e) | Self::Malformed(e) => f.write_str(e),
+        }
+    }
+}
+
+/// Parses a whole `maps` file. Fails on the first malformed line, naming it, and on a torn
+/// read (see [`MapsError::Torn`]).
+///
+/// # Errors
+/// [`MapsError`] says which.
+pub fn parse_maps(text: &[u8], paths: &mut PathTable) -> Result<Vec<Region>, MapsError> {
     let mut regions = Vec::new();
     let mut previous_end = 0;
     for line in text.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
-        let region = parse_line(line, paths)
-            .ok_or_else(|| format!("unparsable maps line: {}", String::from_utf8_lossy(line)))?;
+        let region = parse_line(line, paths).ok_or_else(|| {
+            MapsError::Malformed(format!(
+                "unparsable maps line: {}",
+                String::from_utf8_lossy(line)
+            ))
+        })?;
         if region.start < previous_end || region.end < region.start {
-            return Err(format!(
+            return Err(MapsError::Torn(format!(
                 "torn maps read: region at {:#x} overlaps the previous one",
                 region.start
-            ));
+            )));
         }
         previous_end = region.end;
         regions.push(region);
@@ -245,7 +270,7 @@ mod tests {
 7f0000001000-7f0000003000 rw-p 00000000 00:00 0
 ";
         let err = parse_maps(torn, &mut PathTable::default()).unwrap_err();
-        assert!(err.contains("torn"), "{err}");
+        assert!(matches!(err, MapsError::Torn(_)), "{err}");
     }
 
     #[test]
@@ -270,14 +295,20 @@ mod tests {
     #[test]
     fn should_name_a_malformed_line() {
         let err = parse_maps(b"not a maps line\n", &mut PathTable::default()).unwrap_err();
-        assert!(err.contains("not a maps line"));
+        assert!(matches!(&err, MapsError::Malformed(e) if e.contains("not a maps line")));
     }
 
     #[test]
     fn should_parse_this_process_maps() {
-        let raw = std::fs::read("/proc/self/maps").unwrap();
+        // Other test threads map memory while this one reads, which can tear a read; the
+        // parser rejects a torn read, and like the collector the test reads again.
         let mut paths = PathTable::default();
-        let regions = parse_maps(&raw, &mut paths).unwrap();
+        let regions = (0..20)
+            .find_map(|_| {
+                let raw = std::fs::read("/proc/self/maps").unwrap();
+                parse_maps(&raw, &mut paths).ok()
+            })
+            .expect("an untorn read within 20 tries");
         assert!(
             regions.windows(2).all(|w| w[0].end <= w[1].start),
             "sorted, disjoint"
