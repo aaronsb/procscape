@@ -432,6 +432,11 @@ mod tests {
         assert_eq!(mark(R | W | X, MIB, 1), Mark::WriteExec, "over deleted");
         assert_eq!(mark(R | X, MIB, 1), Mark::Deleted);
         assert_eq!(mark(R | W | Perms::SHARED, MIB, 2), Mark::Shared);
+        assert_eq!(
+            mark(R | W | Perms::SHARED, MIB, 1),
+            Mark::Deleted,
+            "a shared mapping of a deleted file is marked deleted"
+        );
         assert_eq!(mark(0, 4 << 30, 0), Mark::Cage);
         assert_eq!(mark(0, 4096, 0), Mark::None, "a small guard is not a cage");
         assert_eq!(mark(R | W, MIB, 0), Mark::None);
@@ -441,9 +446,12 @@ mod tests {
     fn should_split_a_file_card_into_stripes_by_role_and_mark() {
         let paths = ["/lib/libx.so.1 (deleted)"];
         let path = |id: PathId| id.0.checked_sub(1).map_or("", |i| paths[i as usize]);
+        // One file mapped as code and then as writable code: the same role twice, only the
+        // second marked write + exec.
         let regions = [
             region(0x1000, MIB, R, 9, 1),
             region(0x1000 + MIB, MIB, R | X, 9, 1),
+            region(0x1000 + 2 * MIB, MIB, R | W | X, 9, 1),
         ];
         let cards = cards(&regions, path);
         assert_eq!(cards.len(), 1, "one file, one card");
@@ -451,7 +459,11 @@ mod tests {
             cards[0].stripes.iter().map(|s| (s.role, s.mark)).collect();
         assert_eq!(
             stripes,
-            [(Role::ReadOnly, Mark::Deleted), (Role::Code, Mark::Deleted)]
+            [
+                (Role::ReadOnly, Mark::Deleted),
+                (Role::Code, Mark::Deleted),
+                (Role::Code, Mark::WriteExec)
+            ]
         );
     }
 }
