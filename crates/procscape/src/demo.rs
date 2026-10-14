@@ -10,7 +10,7 @@ use procscape_protocol::{PathId, Perms, ProcessId, Region};
 
 use crate::{
     cards::{self, Card},
-    category,
+    category, palette,
     slots::Layout,
     towers::{FeedEvent, TowerSpec},
 };
@@ -272,6 +272,8 @@ pub fn feed(tx: &Sender<FeedEvent>) {
     let towers: Vec<&[Card]> = cards.iter().map(Vec::as_slice).collect();
     // The demo always maps some processes, so it always has a reference.
     let reference = cards::calibrate(&towers).unwrap_or(1.0);
+    let families = procscape_layout::families(&nodes);
+    let shades = palette::family_shades(&families);
     let towers = nodes
         .iter()
         .zip(cards)
@@ -284,10 +286,11 @@ pub fn feed(tx: &Sender<FeedEvent>) {
                 cards: stacked.cards,
                 stack: stacked.stack,
                 at: placement.spot(n.id)?,
+                shade: shades.get(&n.id).copied().unwrap_or(1.0),
             })
         })
         .collect();
     let _ = tx.send(FeedEvent::Reset(towers));
     let _ = tx.send(FeedEvent::Floors(placement.upper_floors()));
-    let _ = tx.send(FeedEvent::Families(procscape_layout::families(&nodes)));
+    let _ = tx.send(FeedEvent::Families(families));
 }

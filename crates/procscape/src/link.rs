@@ -30,7 +30,7 @@ use procscape_protocol::{
 
 use crate::{
     cards::{self, Card},
-    category,
+    category, palette,
     slots::{Layout, Stacked},
     towers::{FeedEvent, TowerSpec},
 };
@@ -91,6 +91,8 @@ struct Mirror {
     floors: Vec<UpperFloor>,
     /// Families last sent to the tower system.
     families: Vec<Family>,
+    /// Each family member's brightness, from `families` (SPEC §8).
+    shades: HashMap<ProcessId, f32>,
     /// Membership may have changed since `families` was computed: a process arrived,
     /// exited, was renamed or was reparented.
     families_stale: bool,
@@ -145,6 +147,7 @@ impl Mirror {
             cards: stacked.cards,
             stack: stacked.stack,
             at: self.placement.place(&node),
+            shade: self.shades.get(&id).copied().unwrap_or(1.0),
         })
     }
 
@@ -174,25 +177,51 @@ impl Mirror {
         self.layouts.clear();
     }
 
-    /// The upper floors and the families, each when it differs from what was last sent.
-    fn layers_changed(&mut self) -> [Option<FeedEvent>; 2] {
+    /// Takes new families: keeps them and their shades, and returns the processes whose
+    /// shade changed.
+    fn set_families(&mut self, families: Vec<Family>) -> Vec<ProcessId> {
+        let shades = palette::family_shades(&families);
+        let mut changed: Vec<ProcessId> = shades
+            .iter()
+            .filter(|&(id, s)| self.shades.get(id) != Some(s))
+            .map(|(&id, _)| id)
+            .chain(
+                self.shades
+                    .keys()
+                    .filter(|id| !shades.contains_key(id))
+                    .copied(),
+            )
+            .collect();
+        changed.sort_unstable();
+        self.families = families;
+        self.shades = shades;
+        changed
+    }
+
+    /// The upper floors, the families, and the towers whose shade the families changed,
+    /// each when it differs from what was last sent.
+    fn layers_changed(&mut self) -> [Option<FeedEvent>; 3] {
         let floors = self.placement.upper_floors();
         let floors = (floors != self.floors).then(|| {
             self.floors.clone_from(&floors);
             FeedEvent::Floors(floors)
         });
+        let mut shaded = None;
         let families = if self.families_stale {
             self.families_stale = false;
             let nodes: Vec<Node> = self.processes.values().map(Self::node).collect();
             let families = procscape_layout::families(&nodes);
             (families != self.families).then(|| {
-                self.families.clone_from(&families);
+                let changed = self.set_families(families.clone());
+                let specs: Vec<TowerSpec> =
+                    changed.into_iter().filter_map(|id| self.spec(id)).collect();
+                shaded = Some(FeedEvent::Upsert(specs));
                 FeedEvent::Families(families)
             })
         } else {
             None
         };
-        [floors, families]
+        [floors, families, shaded]
     }
 
     /// Lays everything out afresh and returns every tower, the upper floors and the
@@ -209,7 +238,7 @@ impl Mirror {
         self.layouts.clear();
         let nodes: Vec<Node> = self.processes.values().map(Self::node).collect();
         self.placement = Placement::full(&nodes);
-        self.families = procscape_layout::families(&nodes);
+        self.set_families(procscape_layout::families(&nodes));
         self.families_stale = false;
         let mut ids: Vec<ProcessId> = self.processes.keys().copied().collect();
         ids.sort_unstable();
@@ -719,17 +748,24 @@ mod tests {
     }
 
     #[test]
-    fn should_resend_families_only_after_membership_changes() {
+    fn should_resend_families_and_restyle_their_members_only_after_membership_changes() {
         let mut mirror = Mirror::default();
         mirror.processes.insert(pid(1), record(1, None, "systemd"));
         for n in 10..13 {
             let r = record(n, Some(1), &format!("agetty/{n}"));
             mirror.processes.insert(r.info.id, r);
         }
-        let [_, _, FeedEvent::Families(families)] = mirror.relayout() else {
-            panic!("a full layout sends the families");
+        let [FeedEvent::Reset(towers), _, FeedEvent::Families(families)] = mirror.relayout() else {
+            panic!("a full layout sends the towers and the families");
         };
         assert_eq!(families.len(), 1);
+        let shade =
+            |towers: &[TowerSpec], n: u32| towers.iter().find(|t| t.id == pid(n)).map(|t| t.shade);
+        // Members step through the ramp in PID order; others keep the base brightness.
+        assert_eq!(shade(&towers, 10), Some(5.0 / 6.0));
+        assert_eq!(shade(&towers, 11), Some(1.0));
+        assert_eq!(shade(&towers, 12), Some(7.0 / 6.0));
+        assert_eq!(shade(&towers, 1), Some(1.0));
         let unchanged = mirror.layers_changed();
         assert!(unchanged.iter().all(Option::is_none), "nothing changed");
 
@@ -745,7 +781,13 @@ mod tests {
             maps: Vec::new(),
             exited: vec![pid(12)],
         });
-        let [_, families] = mirror.layers_changed();
+        let [_, families, shaded] = mirror.layers_changed();
         assert!(matches!(families, Some(FeedEvent::Families(ref f)) if f.is_empty()));
+        // The two left return to the base brightness, and are sent again.
+        let Some(FeedEvent::Upsert(towers)) = shaded else {
+            panic!("former members are restyled: {shaded:?}");
+        };
+        let ids: Vec<(ProcessId, f32)> = towers.iter().map(|t| (t.id, t.shade)).collect();
+        assert_eq!(ids, [(pid(10), 1.0), (pid(11), 1.0)]);
     }
 }

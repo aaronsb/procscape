@@ -1,6 +1,10 @@
-//! Colors from SPEC §6 and §13.
+//! Colors from SPEC §6, §8 and §13.
+
+use std::collections::HashMap;
 
 use bevy::color::Color;
+use procscape_layout::Family;
+use procscape_protocol::ProcessId;
 
 /// Scene background (SPEC §13).
 pub const BACKGROUND: Color = Color::srgb_u8(0x03, 0x09, 0x0e);
@@ -30,3 +34,24 @@ pub const CATEGORIES: [Color; 13] = [
 
 /// Slabs under stacked floors: a shade above the floor so they read against it.
 pub const SLAB: Color = Color::srgb_u8(0x10, 0x26, 0x33);
+
+/// How far a family's ramp reaches either side of the base brightness (SPEC §8).
+const RAMP: f32 = 1.0 / 6.0;
+
+/// Each family member's brightness: members in PID order step evenly from `1 − 1/6` to
+/// `1 + 1/6`, so identical towers read as a sequence (SPEC §8). Processes outside a family
+/// are absent and keep brightness 1.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn family_shades(families: &[Family]) -> HashMap<ProcessId, f32> {
+    let mut shades = HashMap::new();
+    for family in families {
+        let mut members = family.members.clone();
+        members.sort_unstable();
+        let last = members.len().saturating_sub(1).max(1) as f32;
+        for (i, id) in members.into_iter().enumerate() {
+            shades.insert(id, 1.0 + RAMP * (2.0 * i as f32 / last - 1.0));
+        }
+    }
+    shades
+}

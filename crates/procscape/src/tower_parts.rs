@@ -62,24 +62,51 @@ fn rgb(color: Color) -> [u8; 3] {
     [r, g, b]
 }
 
-/// A role's color blended halfway toward the tower's category (SPEC §7).
-fn stripe_rgb(role: Role, category: [u8; 3]) -> [u8; 3] {
-    let role = role.rgb();
-    std::array::from_fn(|i| {
-        u8::try_from((u16::from(role[i]) + u16::from(category[i])).div_ceil(2)).unwrap_or(u8::MAX)
-    })
+/// A tower's colors: its category, at its brightness in a family's ramp (SPEC §7, §8).
+#[derive(Clone, Copy)]
+struct Tone {
+    category: [u8; 3],
+    shade: f32,
+}
+
+impl Tone {
+    fn of(spec: &TowerSpec) -> Self {
+        Self {
+            category: rgb(palette::CATEGORIES[spec.category]),
+            shade: spec.shade,
+        }
+    }
+
+    /// The category color, for a solid card and the lid.
+    fn body(self) -> [u8; 3] {
+        self.shaded(self.category)
+    }
+
+    /// A role's color blended halfway toward the category.
+    fn stripe(self, role: Role) -> [u8; 3] {
+        let role = role.rgb();
+        self.shaded(std::array::from_fn(|i| {
+            u8::try_from((u16::from(role[i]) + u16::from(self.category[i])).div_ceil(2))
+                .unwrap_or(u8::MAX)
+        }))
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn shaded(self, rgb: [u8; 3]) -> [u8; 3] {
+        rgb.map(|c| (f32::from(c) * self.shade).round().clamp(0.0, 255.0) as u8)
+    }
 }
 
 /// The boxes of one tower, bottom to top, into `out`.
 pub fn parts(spec: &TowerSpec, out: &mut Vec<Part>) {
     out.clear();
-    let category = rgb(palette::CATEGORIES[spec.category]);
+    let tone = Tone::of(spec);
     let (top_width, height) = if spec.cards.is_empty() {
         let w = FOOTPRINT * SOLID_WIDTH;
         out.push(Part {
             centre: Vec3::Y * SOLID_HEIGHT * 0.5,
             size: Vec3::new(w, SOLID_HEIGHT, w),
-            tag: faceted::tag_value(category, 0),
+            tag: faceted::tag_value(tone.body(), 0),
             finish: Finish::Solid,
         });
         (w, SOLID_HEIGHT)
@@ -94,7 +121,7 @@ pub fn parts(spec: &TowerSpec, out: &mut Vec<Part>) {
         for (card, slot) in held() {
             let width = FOOTPRINT * slot.width;
             let drawn = slot.height - CARD_GAP.min(slot.height * CARD_GAP_SHARE);
-            card_parts(card, slot.bottom, drawn, width, slot.broken, category, out);
+            card_parts(card, slot.bottom, drawn, width, slot.broken, tone, out);
         }
         let top = held()
             .next_back()
@@ -110,7 +137,7 @@ pub fn parts(spec: &TowerSpec, out: &mut Vec<Part>) {
     out.push(Part {
         centre: Vec3::Y * (height + lid_height * 0.5),
         size: Vec3::new(lid, lid_height, lid),
-        tag: faceted::tag_value(category, 0),
+        tag: faceted::tag_value(tone.body(), 0),
         finish: Finish::Lid,
     });
 }
@@ -125,7 +152,7 @@ fn card_parts(
     drawn: f32,
     width: f32,
     broken: bool,
-    category: [u8; 3],
+    tone: Tone,
     out: &mut Vec<Part>,
 ) {
     let windows: &[(f32, f32)] = if broken {
@@ -158,13 +185,7 @@ fn card_parts(
                 if b < hi {
                     flags |= HIDE_TOP;
                 }
-                boxed(
-                    a,
-                    b,
-                    stripe_rgb(stripe.role, category),
-                    flags,
-                    Finish::Solid,
-                );
+                boxed(a, b, tone.stripe(stripe.role), flags, Finish::Solid);
             }
             start = end;
         }
@@ -173,7 +194,7 @@ fn card_parts(
         boxed(
             BROKEN_END,
             1.0 - BROKEN_END,
-            stripe_rgb(largest.role, category),
+            tone.stripe(largest.role),
             0,
             Finish::Join,
         );
@@ -208,6 +229,7 @@ mod tests {
                 at: Point::default(),
                 floor: 0,
             },
+            shade: 1.0,
         }
     }
 
@@ -234,6 +256,26 @@ mod tests {
             width: 1.0,
             broken,
         }
+    }
+
+    #[test]
+    fn should_scale_every_color_of_a_tower_by_its_shade() {
+        let colors = |shade: f32| -> Vec<u32> {
+            let mut tower = spec(vec![library()], vec![slot(0.0, 2.0, false)]);
+            tower.shade = shade;
+            let mut out = Vec::new();
+            parts(&tower, &mut out);
+            out.iter().map(|p| p.tag & 0xff_ffff).collect()
+        };
+        let (base, dim, bright) = (colors(1.0), colors(0.5), colors(1.5));
+        // The lid in the graphics category, #ff5fa8: halved, and raised to at most 255.
+        assert_eq!(base.last(), Some(&0xff_5f_a8));
+        assert_eq!(dim.last(), Some(&0x80_30_54));
+        assert_eq!(bright.last(), Some(&0xff_8f_fc));
+        assert!(
+            base.iter().zip(&dim).all(|(b, d)| b != d),
+            "the stripes dim too"
+        );
     }
 
     #[test]
@@ -295,7 +337,14 @@ mod tests {
         assert!((covered - drawn).abs() < 1e-4);
         assert_eq!(
             joins[0].tag & 0xff_ffff,
-            faceted::tag_value(stripe_rgb(Role::Code, rgb(palette::CATEGORIES[0])), 0)
+            faceted::tag_value(
+                Tone {
+                    category: rgb(palette::CATEGORIES[0]),
+                    shade: 1.0,
+                }
+                .stripe(Role::Code),
+                0
+            )
         );
     }
 

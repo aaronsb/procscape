@@ -58,6 +58,8 @@ pub struct TowerSpec {
     pub stack: Stack,
     /// Where the layout put it.
     pub at: Spot,
+    /// Brightness in its family's ramp, 1 outside a family (SPEC §8).
+    pub shade: f32,
 }
 
 /// A change to the set of towers.
@@ -479,6 +481,7 @@ mod tests {
             },
             cards: cards.into_iter().map(Some).collect(),
             at,
+            shade: 1.0,
         }
     }
 
