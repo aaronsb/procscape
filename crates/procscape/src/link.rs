@@ -30,7 +30,9 @@ use procscape_protocol::{
 
 use crate::{
     cards::{self, Card},
-    category, palette,
+    category,
+    details::{self, Details},
+    palette,
     slots::{Layout, Stacked},
     towers::{FeedEvent, TowerSpec},
 };
@@ -64,15 +66,29 @@ pub enum LinkStatus {
 pub enum LinkCommand {
     /// Lay everything out afresh.
     Rearrange,
+    /// Keep [`Link::details`] on this process, or empty it.
+    Select(Option<ProcessId>),
 }
 
-/// Shared link status, and the way to ask the link for a Rearrange.
+/// Shared link status and details, and the way to ask the link for a Rearrange or a
+/// selection.
 #[derive(Resource, Clone)]
 pub struct Link {
     /// Latest status.
     pub status: Arc<Mutex<LinkStatus>>,
-    /// Commands to the link thread; ignored when there is none (the demo).
+    /// The selected process's details, rewritten after each frame the link applies.
+    pub details: Arc<Mutex<Option<Details>>>,
+    /// Commands to the link thread, or to the demo's.
     pub commands: Sender<LinkCommand>,
+}
+
+impl Link {
+    /// Replaces the details the panel shows.
+    pub fn publish(&self, details: Option<Details>) {
+        if let Ok(mut slot) = self.details.lock() {
+            *slot = details;
+        }
+    }
 }
 
 /// The collector's state as mirrored here, and where each process stands.
@@ -368,11 +384,14 @@ pub fn spawn(feed: Sender<FeedEvent>, link: Link, commands: Receiver<LinkCommand
     let spawned = thread::Builder::new()
         .name("collector-link".into())
         .spawn(move || {
+            // The selection outlives a connection; its details do not.
+            let mut selected = None;
             loop {
-                let reason = match stream(&feed, &link, &commands) {
+                let reason = match stream(&feed, &link, &commands, &mut selected) {
                     Ok(()) => "collector closed the connection".to_owned(),
                     Err(e) => e.to_string(),
                 };
+                link.publish(None);
                 if let Ok(mut status) = link.status.lock() {
                     *status = LinkStatus::Down(reason);
                 }
@@ -402,6 +421,7 @@ fn stream(
     feed: &Sender<FeedEvent>,
     link: &Link,
     commands: &Receiver<LinkCommand>,
+    selected: &mut Option<ProcessId>,
 ) -> io::Result<()> {
     let path = local_socket::default_path("PROCSCAPE_SOCKET", "collector.sock")?;
     let mut writer = local_socket::connect(&path)?;
@@ -424,6 +444,7 @@ fn stream(
         )));
     }
 
+    let users = details::users();
     let mut mirror = Mirror::default();
     let mut laid_out = false;
     let mut synced = false;
@@ -472,13 +493,12 @@ fn stream(
             }
             ServerFrame::Hello { .. } | ServerFrame::Focus(_) => true,
         };
-        // Drain every queued press: several presses ask for one Rearrange.
-        let rearrange = commands
-            .try_iter()
-            .filter(|&c| c == LinkCommand::Rearrange)
-            .count()
-            > 0
-            && laid_out;
+        let rearrange = drain(commands, selected) && laid_out;
+        link.publish(
+            selected
+                .and_then(|id| mirror.processes.get(&id))
+                .map(|record| Details::new(record, |id| mirror.path(id), &users)),
+        );
         if !alive
             || (rearrange && !send_all(feed, mirror.relayout()))
             || !send_all(feed, mirror.layers_changed().into_iter().flatten())
@@ -494,6 +514,19 @@ fn stream(
             };
         }
     }
+}
+
+/// Takes every queued command, keeping the last selection in `selected`; whether any asked
+/// for a Rearrange, since several presses ask for one.
+fn drain(commands: &Receiver<LinkCommand>, selected: &mut Option<ProcessId>) -> bool {
+    let mut rearrange = false;
+    for command in commands.try_iter() {
+        match command {
+            LinkCommand::Rearrange => rearrange = true,
+            LinkCommand::Select(id) => *selected = id,
+        }
+    }
+    rearrange
 }
 
 /// Shows the link status in the window title.
@@ -527,10 +560,11 @@ pub fn start(demo: bool) -> (Receiver<FeedEvent>, Link) {
     let (commands, commands_rx) = mpsc::channel();
     let link = Link {
         status: Arc::default(),
+        details: Arc::default(),
         commands,
     };
     if demo {
-        crate::demo::feed(&tx);
+        crate::demo::feed(&tx, link.clone(), commands_rx);
     } else {
         spawn(tx, link.clone(), commands_rx);
     }
@@ -864,5 +898,26 @@ mod tests {
             None,
             "placed by the resync instead"
         );
+    }
+
+    #[test]
+    fn should_keep_the_last_selection_and_collapse_rearranges() {
+        let (tx, rx) = mpsc::channel();
+        let mut selected = Some(pid(1));
+        assert!(!drain(&rx, &mut selected), "nothing queued");
+        assert_eq!(selected, Some(pid(1)));
+        for command in [
+            LinkCommand::Select(Some(pid(2))),
+            LinkCommand::Rearrange,
+            LinkCommand::Select(Some(pid(3))),
+            LinkCommand::Rearrange,
+        ] {
+            tx.send(command).unwrap();
+        }
+        assert!(drain(&rx, &mut selected));
+        assert_eq!(selected, Some(pid(3)));
+        tx.send(LinkCommand::Select(None)).unwrap();
+        assert!(!drain(&rx, &mut selected));
+        assert_eq!(selected, None);
     }
 }

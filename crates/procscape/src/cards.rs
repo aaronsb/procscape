@@ -31,7 +31,7 @@ pub const TOWER_CAP: f32 = 16.0;
 /// Median tower height after calibration.
 const NOMINAL_HEIGHT: f64 = 8.0;
 /// Guard regions hold no memory; each counts as one page so it reads as present.
-const GUARD_BYTES: u64 = 4096;
+pub(crate) const GUARD_BYTES: u64 = 4096;
 /// Bisection steps for the searches below; each halves a bracket far wider than needed.
 const SEARCH_STEPS: u32 = 40;
 

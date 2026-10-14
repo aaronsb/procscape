@@ -15,6 +15,8 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowFocused},
 };
 
+use bevy_egui::input::egui_wants_any_pointer_input;
+
 use crate::{ViewTarget, scene};
 
 /// Orbit state; the camera transform is derived from it each frame.
@@ -66,7 +68,10 @@ impl Plugin for OrbitCameraPlugin {
                 (
                     fly_keys,
                     switch_mode,
-                    orbit_input.run_if(not_flying),
+                    // A drag or scroll over an egui panel is the panel's.
+                    orbit_input
+                        .run_if(not_flying)
+                        .run_if(not(egui_wants_any_pointer_input)),
                     fly_input,
                     apply_orbit.run_if(not_flying),
                     follow_key_light,

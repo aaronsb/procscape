@@ -1,19 +1,33 @@
 //! A synthetic machine of about 1,040 processes (the reference count) for previews without a
 //! collector: `kthreadd` with its kernel workers, and `systemd` with services, a desktop
 //! session, a browser and a few shells. Each user process gets a synthetic memory map shaped
-//! like a real one. It is laid out and fed like live data.
+//! like a real one. It is laid out and fed like live data, and a thread answers selections
+//! with each process's details as the link would.
 
-use std::sync::mpsc::Sender;
+use std::{
+    collections::HashMap,
+    sync::mpsc::{Receiver, Sender},
+    thread,
+};
 
+use bevy::log::error;
 use procscape_layout::{Node, Placement};
-use procscape_protocol::{PathId, Perms, ProcessId, Region};
+use procscape_protocol::{
+    MapState, PathId, Perms, ProcessId, ProcessInfo, ProcessRecord, ProcessStats, Region, Regions,
+};
 
 use crate::{
     cards::{self, Card},
-    category, palette,
+    category,
+    details::Details,
+    link::{Link, LinkCommand},
+    palette,
     slots::Layout,
     towers::{FeedEvent, TowerSpec},
 };
+
+/// The demo's user ids: the desktop session runs as [`SESSION_UID`], the rest as root.
+const SESSION_UID: u32 = 1000;
 
 /// Deterministic hash for demo content (the `SplitMix64` finalizer).
 fn hash(mut x: u64) -> u64 {
@@ -253,21 +267,68 @@ fn weight(name: &str) -> u64 {
     }
 }
 
-/// Sends one reset holding the whole demo machine.
-pub fn feed(tx: &Sender<FeedEvent>) {
+/// What the collector would report for a demo process with this map.
+fn record(node: &Node, session: bool, regions: Option<Vec<Region>>) -> ProcessRecord {
+    let h = hash(u64::from(node.id.pid) ^ 0x5eed);
+    let resident: u64 = regions
+        .iter()
+        .flatten()
+        .filter(|r| r.perms.read())
+        .map(|r| r.len() / 4)
+        .sum();
+    let program = node.name.split('/').next().unwrap_or(&node.name);
+    let uid = if session { SESSION_UID } else { 0 };
+    ProcessRecord {
+        info: ProcessInfo {
+            id: node.id,
+            parent: node.parent,
+            name: node.name.clone(),
+            cmdline: regions
+                .as_ref()
+                .map(|_| {
+                    vec![
+                        format!("/usr/bin/{program}"),
+                        format!("--instance={}", node.id.pid),
+                    ]
+                })
+                .unwrap_or_default(),
+            uid,
+            euid: uid,
+        },
+        stats: ProcessStats {
+            state: if h.is_multiple_of(7) { b'R' } else { b'S' },
+            threads: 1 + u32::try_from(h % 24).unwrap_or(0),
+            rss_bytes: resident & !4095,
+            minor_faults: h % 200_000,
+            major_faults: (h >> 20) % 300,
+        },
+        maps: regions.map_or(MapState::Empty, |r| MapState::Regions(Regions(r))),
+    }
+}
+
+/// Sends one reset holding the whole demo machine, then answers selections on `commands`
+/// with details into `link` until the viewer goes.
+pub fn feed(tx: &Sender<FeedEvent>, link: Link, commands: Receiver<LinkCommand>) {
     let nodes = machine();
     let placement = Placement::full(&nodes);
     let kthreadd = nodes.iter().find(|n| n.name == "kthreadd").map(|n| n.id);
-    let cards: Vec<Vec<Card>> = nodes
+    // The session's processes are the ones added after its user manager.
+    let session = nodes
+        .iter()
+        .filter(|n| n.name == "systemd")
+        .map(|n| n.id.pid)
+        .max()
+        .unwrap_or(u32::MAX);
+    let maps: Vec<Option<Vec<Region>>> = nodes
         .iter()
         .map(|n| {
             let kernel = Some(n.id) == kthreadd || n.parent == kthreadd;
-            if kernel {
-                Vec::new()
-            } else {
-                cards::cards(&map(n.id.pid, weight(&n.name)), path)
-            }
+            (!kernel).then(|| map(n.id.pid, weight(&n.name)))
         })
+        .collect();
+    let cards: Vec<Vec<Card>> = maps
+        .iter()
+        .map(|m| m.as_ref().map_or_else(Vec::new, |m| cards::cards(m, path)))
         .collect();
     let towers: Vec<&[Card]> = cards.iter().map(Vec::as_slice).collect();
     // The demo always maps some processes, so it always has a reference.
@@ -293,4 +354,81 @@ pub fn feed(tx: &Sender<FeedEvent>) {
     let _ = tx.send(FeedEvent::Reset(towers));
     let _ = tx.send(FeedEvent::Floors(placement.upper_floors()));
     let _ = tx.send(FeedEvent::Families(families));
+
+    let records: HashMap<ProcessId, ProcessRecord> = nodes
+        .iter()
+        .zip(maps)
+        .map(|(n, m)| (n.id, record(n, n.id.pid >= session, m)))
+        .collect();
+    let users = HashMap::from([(0, "root".to_owned()), (SESSION_UID, "demo".to_owned())]);
+    let answering = thread::Builder::new()
+        .name("demo-details".into())
+        .spawn(move || {
+            for command in commands {
+                if let LinkCommand::Select(id) = command {
+                    link.publish(
+                        id.and_then(|id| records.get(&id))
+                            .map(|r| Details::new(r, path, &users)),
+                    );
+                }
+            }
+        });
+    if let Err(e) = answering {
+        error!("cannot start the demo's details: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::details::Memory;
+    use std::{
+        sync::{Arc, mpsc},
+        time::{Duration, Instant},
+    };
+
+    /// Waits up to a second for the demo to publish details meeting `done`.
+    fn published(link: &Link, done: impl Fn(&Option<Details>) -> bool) -> Option<Details> {
+        let until = Instant::now() + Duration::from_secs(1);
+        loop {
+            let details = link.details.lock().unwrap().clone();
+            if done(&details) || Instant::now() > until {
+                return details;
+            }
+            thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn should_answer_selections_with_details() {
+        let (feed_tx, _feed_rx) = mpsc::channel();
+        let (commands, commands_rx) = mpsc::channel();
+        let link = Link {
+            status: Arc::default(),
+            details: Arc::default(),
+            commands: commands.clone(),
+        };
+        feed(&feed_tx, link.clone(), commands_rx);
+        let id = |pid| ProcessId {
+            pid,
+            start_ticks: u64::from(pid),
+        };
+        let nodes = machine();
+        let kwin = nodes.iter().find(|n| n.name == "kwin_wayland").unwrap().id;
+        let kworker = nodes.iter().find(|n| n.name == "kworker/0").unwrap().id;
+
+        commands.send(LinkCommand::Select(Some(kwin))).unwrap();
+        let d = published(&link, Option::is_some).expect("details for kwin_wayland");
+        assert_eq!((d.id, d.user.as_str()), (kwin, "demo (1000)"));
+        assert!(matches!(d.memory, Memory::Mapped(_)));
+
+        commands.send(LinkCommand::Select(Some(kworker))).unwrap();
+        let d = published(&link, |d| d.as_ref().is_some_and(|d| d.id == kworker)).unwrap();
+        assert_eq!((d.user.as_str(), d.memory), ("root (0)", Memory::None));
+
+        commands
+            .send(LinkCommand::Select(Some(id(999_999))))
+            .unwrap();
+        assert_eq!(published(&link, Option::is_none), None, "no such process");
+    }
 }
