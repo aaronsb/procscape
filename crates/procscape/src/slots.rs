@@ -390,8 +390,11 @@ mod tests {
             at(&mut layout, &[0x1000, 0x6000, 0x9000]),
             Some(vec![Some(0x1000), Some(0x6000), None, Some(0x9000)])
         );
-        // 0x6000 now holds slot 1: a card below it finds no empty slot there.
+        // 0x6000 now holds slot 1: a card below it finds no empty slot there, and the
+        // refusal leaves the layout as it was.
+        let before = layout.clone();
         assert_eq!(at(&mut layout, &[0x1000, 0x2000, 0x6000, 0x9000]), None);
+        assert_eq!(layout, before);
         // An unmap below leaves it in place, and a card above takes the slot above it.
         assert_eq!(
             at(&mut layout, &[0x6000, 0x9000]),
@@ -432,6 +435,7 @@ mod tests {
                 .map(|s| s.role)
                 .collect()
         };
+        assert_eq!(roles(&first), [Role::Writable, Role::ReadOnly]);
         assert_eq!(roles(&after), roles(&first));
         assert_eq!(after.cards[0].as_ref().unwrap().start, 0x10_0000);
         assert_eq!(
@@ -583,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn should_hold_a_crowded_tower_to_the_cap_and_mark_it_clipped() {
+    fn should_hold_a_crowded_tower_to_its_fit_height_and_mark_it_clipped() {
         let cards = vec![card(1 << 40); MAX_CARDS];
         let s = stack(&cards, 1.0);
         assert!((s.height - 14.4).abs() < 1e-3, "{}", s.height);

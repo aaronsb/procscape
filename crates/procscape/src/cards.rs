@@ -169,9 +169,9 @@ pub(crate) fn search(fails: f64, holds: f64, ok: impl Fn(f64) -> bool) -> f64 {
     good
 }
 
-/// A tower's height before [`TOWER_CAP`] applies. The cap only shortens towers taller than
-/// it, which is above the nominal height, so this compares to the nominal height exactly as
-/// the capped height does, for a fraction of the work.
+/// A tower's height before a layout fits it (`slots::FIT_HEIGHT`). Fitting only shortens
+/// towers taller than that, which is above the nominal height, so this compares to the
+/// nominal height exactly as the fitted height does, for a fraction of the work.
 fn uncapped_height(cards: &[Card], reference: f64) -> f64 {
     cards
         .iter()
