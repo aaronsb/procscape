@@ -14,7 +14,7 @@ use procscape_protocol::{
 };
 
 use crate::{
-    maps::{PathTable, parse_maps, rebase},
+    maps::{MapsError, PathTable, parse_maps, rebase},
     procfs::{self, Buffers, MapsRead, Observed},
 };
 
@@ -24,7 +24,15 @@ struct Entry {
     stats: ProcessStats,
     maps: MapState,
     maps_hash: Option<u64>,
+    /// Torn reads in a row; see [`TORN_LIMIT`].
+    torn_streak: u8,
 }
+
+/// Torn reads in a row after which the map is reported unreadable rather than kept: a map
+/// that tears on every read must not stand stale forever (SPEC §3: never silently).
+const TORN_LIMIT: u8 = 3;
+/// The reason sent then. It names no address, since the map may be another user's.
+const TORN_REASON: &str = "the map changed during every read";
 
 /// How long the last tick took and what it found, for logs and `--dump`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -223,24 +231,43 @@ impl State {
         }
         // `new_hash` is `None` when the map is unchanged, else the hash to remember.
         let parsed = matches!(o.maps, MapsRead::Changed { .. });
-        let (maps, new_hash) = match o.maps {
-            MapsRead::Same => (None, None),
+        let (mut maps, mut new_hash, torn) = match o.maps {
+            MapsRead::Same => (None, None, false),
             MapsRead::Changed { hash, raw } => {
                 let foreign = info.uid != self.uid || info.euid != self.uid;
-                let state = match parse_maps(&raw, &mut self.paths) {
+                match parse_maps(&raw, &mut self.paths) {
                     Ok(mut regions) => {
                         if foreign && !self.raw_addresses {
                             rebase(&mut regions);
                         }
-                        MapState::Regions(Regions(regions))
+                        let state = MapState::Regions(Regions(regions));
+                        (Some(state), Some(Some(hash)), false)
                     }
-                    Err(e) => MapState::Unreadable(e),
-                };
-                (Some(state), Some(Some(hash)))
+                    // A torn read says nothing about the map: keep the last one and the hash
+                    // that produced it. Changed bytes next tick are parsed again.
+                    Err(MapsError::Torn(_)) => (None, None, true),
+                    Err(MapsError::Malformed(e)) => {
+                        (Some(MapState::Unreadable(e)), Some(Some(hash)), false)
+                    }
+                }
             }
-            MapsRead::Empty => (Some(MapState::Empty), Some(None)),
-            MapsRead::Unreadable(e) => (Some(MapState::Unreadable(e)), Some(None)),
+            MapsRead::Empty => (Some(MapState::Empty), Some(None), false),
+            MapsRead::Unreadable(e) => (Some(MapState::Unreadable(e)), Some(None), false),
         };
+        let torn_streak = if torn {
+            self.entries
+                .get(&id)
+                .map_or(0, |e| e.torn_streak)
+                .saturating_add(1)
+        } else {
+            0
+        };
+        if torn_streak >= TORN_LIMIT {
+            maps = Some(MapState::Unreadable(TORN_REASON.to_owned()));
+            // Forget the hash, so the next good read is parsed even if its bytes match the
+            // last good map's.
+            new_hash = Some(None);
+        }
 
         let Some(entry) = self.entries.get_mut(&id) else {
             let maps = maps.unwrap_or(MapState::Empty);
@@ -256,6 +283,7 @@ impl State {
                     stats: o.stats,
                     maps,
                     maps_hash: new_hash.flatten(),
+                    torn_streak,
                 },
             );
             return parsed;
@@ -279,6 +307,7 @@ impl State {
         if let Some(hash) = new_hash {
             entry.maps_hash = hash;
         }
+        entry.torn_streak = torn_streak;
         parsed
     }
 
@@ -317,7 +346,9 @@ mod tests {
             .iter()
             .find(|p| p.info.id.pid == me)
             .expect("this process");
-        assert!(matches!(mine.maps, MapState::Regions(_)));
+        // Other test threads map memory meanwhile, so a read can tear; a torn read leaves the
+        // map as it was (empty for a newcomer) and the next tick reads it again.
+        assert!(matches!(mine.maps, MapState::Regions(_) | MapState::Empty));
         assert_eq!((first.base, first.seq), (0, 1));
         assert!(!first.new_paths.is_empty());
 
@@ -331,6 +362,18 @@ mod tests {
             second.added.len() < first.added.len() / 2,
             "most processes are already known"
         );
+        let mapped = (0..10).any(|_| {
+            let found = state
+                .snapshot()
+                .processes
+                .into_iter()
+                .any(|p| p.info.id.pid == me && matches!(p.maps, MapState::Regions(_)));
+            if !found {
+                state.tick();
+            }
+            found
+        });
+        assert!(mapped, "this process's map is read within a few ticks");
     }
 
     #[test]
@@ -346,5 +389,85 @@ mod tests {
             .unwrap();
         let parent = me.info.parent.expect("the test runner's parent is visible");
         assert!(snap.processes.iter().any(|p| p.info.id == parent));
+    }
+
+    const GOOD: &[u8] = b"7f0000001000-7f0000002000 r--p 00000000 00:00 0\n";
+    const TORN: &[u8] = b"\
+7f0000002000-7f0000004000 rw-p 00000000 00:00 0
+7f0000001000-7f0000003000 rw-p 00000000 00:00 0
+";
+
+    fn observed(raw: &[u8], hash: u64) -> Observed {
+        Observed {
+            info: ProcessInfo {
+                id: ProcessId {
+                    pid: 4242,
+                    start_ticks: 7,
+                },
+                parent: None,
+                name: "busy".into(),
+                cmdline: Vec::new(),
+                uid: 0,
+                euid: 0,
+            },
+            uids_read: true,
+            ppid: 0,
+            stats: ProcessStats::default(),
+            maps: MapsRead::Changed {
+                hash,
+                raw: raw.to_vec(),
+            },
+        }
+    }
+
+    fn empty_delta() -> Delta {
+        Delta {
+            seq: 0,
+            base: 0,
+            captured_at_ms: 0,
+            new_paths: Vec::new(),
+            added: Vec::new(),
+            info: Vec::new(),
+            stats: Vec::new(),
+            maps: Vec::new(),
+            exited: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn should_keep_the_last_map_through_torn_reads_until_the_tearing_lasts() {
+        let mut state = State::new(1, false);
+        let id = observed(GOOD, 1).info.id;
+        let absorb = |state: &mut State, raw: &[u8], hash: u64| {
+            let mut delta = empty_delta();
+            state.absorb(observed(raw, hash), None, &mut delta);
+            delta
+        };
+        let first = absorb(&mut state, GOOD, 1);
+        assert!(matches!(first.added[0].maps, MapState::Regions(_)));
+
+        // Torn reads below the limit change nothing and send nothing.
+        for hash in 2..=u64::from(TORN_LIMIT) {
+            let delta = absorb(&mut state, TORN, hash);
+            assert!(delta.maps.is_empty(), "a torn read sends no change");
+            assert!(matches!(state.entries[&id].maps, MapState::Regions(_)));
+            assert_eq!(
+                state.entries[&id].maps_hash,
+                Some(1),
+                "the good map's hash stays"
+            );
+        }
+        // One more and the map is reported unreadable, with no address in the reason.
+        let delta = absorb(&mut state, TORN, 99);
+        assert_eq!(delta.maps.len(), 1);
+        assert_eq!(
+            state.entries[&id].maps,
+            MapState::Unreadable(TORN_REASON.into())
+        );
+        // A good read, even of the very bytes seen before, brings the map back.
+        let delta = absorb(&mut state, GOOD, 1);
+        assert_eq!(delta.maps.len(), 1);
+        assert!(matches!(state.entries[&id].maps, MapState::Regions(_)));
+        assert_eq!(state.entries[&id].torn_streak, 0);
     }
 }

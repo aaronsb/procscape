@@ -58,15 +58,6 @@ impl Placement {
     pub fn full(nodes: &[Node]) -> Self {
         let forest = Tree::new(nodes).forest();
         let mut placement = Self::default();
-        for p in &forest.placed {
-            placement.occupy(
-                p.id,
-                Spot {
-                    at: p.at,
-                    floor: p.floor,
-                },
-            );
-        }
         for lattice in forest.lattices {
             let index = placement.lattices.len();
             let mut taken = HashSet::new();
@@ -81,6 +72,29 @@ impl Placement {
                 .or_default()
                 .push(index);
             placement.lattices.push(lattice);
+        }
+        for p in &forest.placed {
+            // A slot-grid member stands exactly at its slot centre, the same point a later
+            // newcomer given that slot is placed at; the packer's own sum can differ from it
+            // by float rounding.
+            let spot = placement.slots.get(&p.id).map_or(
+                Spot {
+                    at: p.at,
+                    floor: p.floor,
+                },
+                |&(l, i)| {
+                    let lattice = &placement.lattices[l];
+                    debug_assert_eq!(
+                        p.floor, lattice.floor,
+                        "a member stands on its grid's floor"
+                    );
+                    Spot {
+                        at: lattice.slot(i),
+                        floor: lattice.floor,
+                    }
+                },
+            );
+            placement.occupy(p.id, spot);
         }
         placement
     }
@@ -583,11 +597,27 @@ mod tests {
     }
 
     #[test]
-    fn should_match_lattice_slots_to_laid_out_positions() {
-        let p = Placement::full(&machine(11, 400));
-        for (lattice, members) in p.lattices.iter().map(|l| (l, &l.members)) {
-            for (i, member) in (0..).zip(members) {
-                let placed = p.spot(*member).unwrap();
+    fn should_match_lattice_slots_to_where_the_packer_put_members() {
+        // Members stand at their slot centres, so check the grid against the packer's own
+        // positions: a grid that disagreed would move members off their packed spots.
+        let nodes = machine(11, 400);
+        let forest = Tree::new(&nodes).forest();
+        let packed: HashMap<ProcessId, Spot> = forest
+            .placed
+            .iter()
+            .map(|p| {
+                (
+                    p.id,
+                    Spot {
+                        at: p.at,
+                        floor: p.floor,
+                    },
+                )
+            })
+            .collect();
+        for lattice in &forest.lattices {
+            for (i, member) in (0..).zip(&lattice.members) {
+                let placed = packed[member];
                 let expected = lattice.slot(i);
                 assert!(
                     (placed.at.x - expected.x).abs() < 1e-3
