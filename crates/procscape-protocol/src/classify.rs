@@ -9,7 +9,7 @@ pub enum Role {
     Guard,
     /// Kernel-provided pages (`[vdso]`, `[vvar]`, ...).
     Kernel,
-    /// A thread stack.
+    /// The main thread's stack; the kernel no longer names other threads' stacks.
     Stack,
     /// The `brk` heap.
     Heap,
@@ -106,12 +106,20 @@ pub fn object_path(path: &str) -> &str {
     path.strip_suffix(DELETED_SUFFIX).unwrap_or(path)
 }
 
-/// Whether a file name names a shared library: `.so` followed by `.` or the end.
+/// Whether a file name names a shared library: ending in `.so`, in `.so.` plus a version
+/// (`libc.so.6`, not `ld.so.cache`), or in `.node` for native Node addons.
 fn is_library(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
-    name.match_indices(".so").any(|(i, m)| {
-        let rest = &name[i + m.len()..];
-        rest.is_empty() || rest.starts_with('.')
+    let extension = std::path::Path::new(name).extension();
+    if matches!(
+        extension.and_then(std::ffi::OsStr::to_str),
+        Some("so" | "node")
+    ) {
+        return true;
+    }
+    name.match_indices(".so.").any(|(i, m)| {
+        let version = &name[i + m.len()..];
+        !version.is_empty() && version.chars().all(|c| c.is_ascii_digit() || c == '.')
     })
 }
 
@@ -119,12 +127,9 @@ fn is_kernel_page(path: &str) -> bool {
     matches!(path, "[vdso]" | "[vvar]" | "[vvar_vclock]" | "[vsyscall]")
 }
 
-fn is_stack(path: &str) -> bool {
-    path == "[stack]" || (path.starts_with("[stack:") && path.ends_with(']'))
-}
-
+/// POSIX and System V shared memory; a private `memfd` (JIT code, for one) follows its perms.
 fn is_shared_memory(path: &str) -> bool {
-    path.starts_with("/dev/shm/") || path.starts_with("/memfd:") || path.starts_with("/SYSV")
+    path.starts_with("/dev/shm/") || path.starts_with("/SYSV")
 }
 
 /// Classifies a region from its permissions, path (empty if none) and size.
@@ -138,7 +143,7 @@ pub fn classify(perms: Perms, path: &str, len: u64) -> Class {
         Role::Guard
     } else if is_kernel_page(path) {
         Role::Kernel
-    } else if is_stack(path) {
+    } else if path == "[stack]" {
         Role::Stack
     } else if path == "[heap]" {
         Role::Heap
@@ -156,7 +161,7 @@ pub fn classify(perms: Perms, path: &str, len: u64) -> Class {
         Object::Anonymous
     } else if path.starts_with("[anon:") || path.starts_with("[anon_shmem:") {
         Object::NamedAnonymous
-    } else if path.starts_with('[') {
+    } else if path.starts_with('[') || path.starts_with("anon_inode:") {
         Object::Pseudo
     } else if is_library(path) {
         Object::Library
@@ -195,10 +200,15 @@ mod tests {
         assert_eq!(role(R | X, "[vdso]"), Role::Kernel);
         assert_eq!(role(R, "[vvar]"), Role::Kernel);
         assert_eq!(role(R | W, "[stack]"), Role::Stack);
-        assert_eq!(role(R | W, "[stack:1234]"), Role::Stack);
+        // The kernel stopped naming thread stacks in 2016; they read as writable.
+        assert_eq!(role(R | W, "[stack:1234]"), Role::Writable);
         assert_eq!(role(R | W, "[heap]"), Role::Heap);
         assert_eq!(role(R | W | S, "/home/u/.cache/x.db"), Role::Shared);
-        assert_eq!(role(R | W, "/memfd:wayland-shm (deleted)"), Role::Shared);
+        assert_eq!(
+            role(R | W | S, "/memfd:wayland-shm (deleted)"),
+            Role::Shared
+        );
+        assert_eq!(role(R | X, "/memfd:JITCode:QtQml (deleted)"), Role::Code);
         assert_eq!(role(R | W, "/dev/shm/pulse-shm-1"), Role::Shared);
         assert_eq!(role(R | W, "/SYSV00000000"), Role::Shared);
         assert_eq!(role(R | X, "/usr/bin/zsh"), Role::Code);
@@ -213,10 +223,13 @@ mod tests {
             "/usr/lib/libfoo.so",
             "/opt/x/libbar.so.1.2.3",
             "/usr/lib/ld-linux-x86-64.so.2",
+            "/opt/discord/discord_voice.node",
+            "/usr/lib/python3.14/lib-dynload/_pickle.cpython-314-x86_64-linux-gnu.so (deleted)",
         ] {
             assert_eq!(object(lib), Object::Library, "{lib}");
         }
         for not_lib in [
+            "/etc/ld.so.cache",
             "/run/user/1000/x.socket",
             "/usr/share/foo.sock",
             "/data/also.sources",
@@ -232,6 +245,7 @@ mod tests {
         assert_eq!(object("[anon:v8]"), Object::NamedAnonymous);
         assert_eq!(object("[anon_shmem:shared]"), Object::NamedAnonymous);
         assert_eq!(object("[heap]"), Object::Pseudo);
+        assert_eq!(object("anon_inode:[io_uring]"), Object::Pseudo);
         assert_eq!(object("/usr/share/fonts/x.ttf"), Object::File);
     }
 
