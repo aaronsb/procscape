@@ -22,6 +22,21 @@ pub struct OrbitCamera {
 }
 
 impl OrbitCamera {
+    /// Whether every field is finite and pitch and distance lie in the allowed ranges.
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))] // only the dev socket sets orbits directly
+    pub fn is_valid(&self) -> bool {
+        self.target.is_finite()
+            && self.yaw.is_finite()
+            && (MIN_PITCH..=MAX_PITCH).contains(&self.pitch)
+            && (MIN_DISTANCE..=MAX_DISTANCE).contains(&self.distance)
+    }
+
+    /// Clamps pitch and distance to the ranges the mouse controls allow.
+    pub fn clamp_limits(&mut self) {
+        self.pitch = self.pitch.clamp(MIN_PITCH, MAX_PITCH);
+        self.distance = self.distance.clamp(MIN_DISTANCE, MAX_DISTANCE);
+    }
+
     /// The camera transform this orbit state describes.
     pub fn transform(&self) -> Transform {
         let rotation = Quat::from_euler(EulerRot::YXZ, self.yaw, -self.pitch, 0.0);
@@ -59,6 +74,8 @@ fn spawn_camera(mut commands: Commands, target: Res<ViewTarget>) {
 const ORBIT_SPEED: f32 = 0.005;
 const MIN_PITCH: f32 = 0.05;
 const MAX_PITCH: f32 = 1.5;
+const MIN_DISTANCE: f32 = 5.0;
+const MAX_DISTANCE: f32 = 5_000.0;
 
 fn orbit_input(
     buttons: Res<ButtonInput<MouseButton>>,
@@ -72,7 +89,8 @@ fn orbit_input(
     let delta = motion.delta;
     if buttons.pressed(MouseButton::Left) && delta != Vec2::ZERO {
         orbit.yaw -= delta.x * ORBIT_SPEED;
-        orbit.pitch = (orbit.pitch + delta.y * ORBIT_SPEED).clamp(MIN_PITCH, MAX_PITCH);
+        orbit.pitch += delta.y * ORBIT_SPEED;
+        orbit.clamp_limits();
     }
     if buttons.pressed(MouseButton::Right) && delta != Vec2::ZERO {
         let rotation = Quat::from_rotation_y(orbit.yaw);
@@ -85,11 +103,13 @@ fn orbit_input(
         MouseScrollUnit::Pixel => scroll.delta.y / 40.0,
     };
     if lines != 0.0 {
-        orbit.distance = (orbit.distance * 0.9_f32.powf(lines)).clamp(5.0, 5_000.0);
+        orbit.distance *= 0.9_f32.powf(lines);
+        orbit.clamp_limits();
     }
 }
 
-fn apply_orbit(mut cameras: Query<(&OrbitCamera, &mut Transform), Changed<OrbitCamera>>) {
+/// Derives the camera transform from changed orbit state; requests that edit the orbit run before it.
+pub fn apply_orbit(mut cameras: Query<(&OrbitCamera, &mut Transform), Changed<OrbitCamera>>) {
     for (orbit, mut transform) in &mut cameras {
         *transform = orbit.transform();
     }

@@ -1,20 +1,38 @@
 #!/usr/bin/env bash
-# One-shot capture: start a headless viewer, let it settle, screenshot, quit.
-# Usage: scripts/capture OUT.png [WIDTHxHEIGHT] [orbit <yaw> <pitch> <distance> [<x> <y> <z>]]
+# One-shot capture: start a private headless viewer, let it settle, screenshot, quit.
+# Usage: scripts/capture [--size WIDTHxHEIGHT] OUT.png [orbit <yaw> <pitch> <distance> [<x> <y> <z>]]
 set -euo pipefail
-out=$(realpath -m "${1:?usage: scripts/capture OUT.png [WIDTHxHEIGHT] [orbit ...]}")
-size=${2:-1600x900}
-shift $(( $# >= 2 ? 2 : 1 ))
-bin=target/debug/procscape
+
+size=1600x900
+if [[ ${1:-} == --size ]]; then
+    size=${2:?--size needs WIDTHxHEIGHT}
+    shift 2
+fi
+out=$(realpath -m -- "${1:?usage: scripts/capture [--size WxH] OUT.png [orbit ...]}")
+shift
+
+cd "$(dirname -- "${BASH_SOURCE[0]}")/.."
+bin=$PWD/target/debug/procscape
 cargo build -q -p procscape --features dev
+
+# A socket of our own, so this run can never reach another viewer.
+run=$(mktemp -d)
+export PROCSCAPE_DEV_SOCKET=$run/viewer.sock
 "$bin" --headless "$size" >"${out%.*}.log" 2>&1 &
 viewer=$!
-trap 'kill "$viewer" 2>/dev/null || true' EXIT
-timeout 30 bash -c "until '$bin' dev ping >/dev/null 2>&1; do sleep 0.2; done"
+trap 'kill "$viewer" 2>/dev/null || true; rm -rf "$run"' EXIT
+
+for _ in $(seq 150); do
+    "$bin" dev ping >/dev/null 2>&1 && break
+    kill -0 "$viewer" 2>/dev/null || { echo "viewer exited during startup; see ${out%.*}.log" >&2; exit 1; }
+    sleep 0.2
+done
+state=$("$bin" dev state)
+[[ $state == *"\"pid\":$viewer,"* ]] || { echo "unexpected viewer answered: $state" >&2; exit 1; }
+
 if [[ $# -gt 0 ]]; then "$bin" dev "$@" >/dev/null; fi
 "$bin" dev wait 30 >/dev/null
 "$bin" dev state
 "$bin" dev screenshot "$out"
 "$bin" dev quit >/dev/null
 wait "$viewer"
-trap - EXIT
