@@ -132,26 +132,38 @@ fn parse_line(line: &[u8], paths: &mut PathTable) -> Option<Region> {
     })
 }
 
-/// The gap a concealed map shows wherever the real map has any gap. Nonzero, so separate
-/// regions stay distinguishable from touching ones; one page, the smallest gap a real map
-/// can have.
+/// The gap a concealed map shows between any two regions that are not consecutive pieces
+/// of one file mapping. Nonzero, so those pieces stay distinguishable as one object; one
+/// page, the smallest gap a real map can have.
 pub const CONCEALED_GAP: u64 = 0x1000;
 
-/// Hides a map's addresses (ADR-400). The first region starts at zero, touching regions
-/// still touch, and every other gap becomes [`CONCEALED_GAP`], so only sizes, order and
-/// adjacency remain: no fixed region, known first mapping or gap length can give back an
-/// address. Concealing a concealed map changes nothing.
+/// Whether `next` continues the file mapping `previous` ends: touching, the same file, and
+/// the file offset carrying on. The pieces of one mapped file sit at distances its own
+/// layout fixes, so their adjacency gives nothing away.
+fn continues(previous: &Region, next: &Region) -> bool {
+    previous.end == next.start
+        && next.inode != 0
+        && (previous.dev, previous.inode) == (next.dev, next.inode)
+        && previous.offset + previous.len() == next.offset
+}
+
+/// Hides a map's addresses (ADR-400). The first region starts at zero, consecutive pieces
+/// of one file mapping still touch, and every other boundary becomes [`CONCEALED_GAP`], so
+/// only sizes, order and each file's own layout remain. Any other adjacency would chain an
+/// aligned region (a 2 MiB-aligned library, a 64 MiB-aligned malloc arena) to its
+/// neighbours and give back low bits of their randomized bases. Concealing a concealed map
+/// changes nothing.
 pub fn conceal(regions: &mut [Region]) {
     let mut next = 0;
-    let mut previous_end = None;
+    let mut previous: Option<Region> = None;
     for region in regions {
-        let len = region.len();
-        if previous_end.is_some_and(|end| end != region.start) {
+        let original = *region;
+        if previous.is_some_and(|p| !continues(&p, &original)) {
             next += CONCEALED_GAP;
         }
-        previous_end = Some(region.end);
+        previous = Some(original);
         region.start = next;
-        region.end = next + len;
+        region.end = next + original.len();
         next = region.end;
     }
 }
@@ -258,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    fn should_conceal_keeping_sizes_order_and_adjacency() {
+    fn should_conceal_keeping_sizes_order_and_each_files_own_layout() {
         let mut paths = PathTable::default();
         let original = parse_maps(MAPS, &mut paths).unwrap();
         let mut concealed = original.clone();
@@ -270,33 +282,38 @@ mod tests {
                 (b.len(), b.perms, b.offset, b.dev, b.inode, b.path)
             );
         }
-        for (a, b) in original.windows(2).zip(concealed.windows(2)) {
-            let gap = if a[1].start == a[0].end {
-                0
-            } else {
-                CONCEALED_GAP
-            };
-            assert_eq!(b[1].start - b[0].end, gap);
-        }
+        let gaps: Vec<u64> = concealed
+            .windows(2)
+            .map(|w| w[1].start - w[0].end)
+            .collect();
+        assert_eq!(
+            gaps,
+            [0, 0x1000, 0x1000, 0x1000, 0x1000, 0x1000],
+            "only the two pieces of zsh still touch"
+        );
         let once = concealed.clone();
         conceal(&mut concealed);
         assert_eq!(concealed, once, "idempotent");
         conceal(&mut []);
     }
 
-    /// One layout, its randomized bases chosen by `bases`: a non-PIE executable at its
-    /// conventional address with the brk heap after it, two touching libraries in the mmap
-    /// area, the stack, the vDSO, and `[vsyscall]` at its fixed address.
-    fn layout(heap: u64, mmap: u64, stack: u64, vdso: u64) -> Vec<u8> {
+    /// One layout as kernel 7.2 places it, its randomized bases chosen by the arguments: a
+    /// non-PIE executable at its conventional address, the brk heap, libc with an anonymous
+    /// region touching its end, the vDSO touching the dynamic loader in the mmap area, the
+    /// stack, and `[vsyscall]` at its fixed address.
+    fn layout(heap: u64, mmap: u64, stack: u64) -> Vec<u8> {
         format!(
             "\
 0000000000400000-0000000000401000 r--p 00000000 103:02 10 /usr/bin/static
 0000000000401000-0000000000480000 r-xp 00001000 103:02 10 /usr/bin/static
 {:016x}-{:016x} rw-p 00000000 00:00 0 [heap]
-{:016x}-{:016x} r-xp 00000000 103:02 11 /usr/lib/libc.so.6
+{:016x}-{:016x} r--p 00000000 103:02 11 /usr/lib/libc.so.6
+{:016x}-{:016x} r-xp 00001000 103:02 11 /usr/lib/libc.so.6
 {:016x}-{:016x} rw-p 00000000 00:00 0
-{:016x}-{:016x} rw-p 00000000 00:00 0 [stack]
+{:016x}-{:016x} r--p 00000000 00:00 0 [vvar]
 {:016x}-{:016x} r-xp 00000000 00:00 0 [vdso]
+{:016x}-{:016x} r--p 00000000 103:02 12 /usr/lib/ld-linux-x86-64.so.2
+{:016x}-{:016x} rw-p 00000000 00:00 0 [stack]
 ffffffffff600000-ffffffffff601000 --xp 00000000 00:00 0 [vsyscall]
 ",
             heap,
@@ -305,10 +322,16 @@ ffffffffff600000-ffffffffff601000 --xp 00000000 00:00 0 [vsyscall]
             mmap + 0x1000,
             mmap + 0x1000,
             mmap + 0x3000,
+            mmap + 0x3000,
+            mmap + 0x4000,
+            mmap + 0x10000,
+            mmap + 0x14000,
+            mmap + 0x14000,
+            mmap + 0x16000,
+            mmap + 0x16000,
+            mmap + 0x17000,
             stack,
             stack + 0x21000,
-            vdso,
-            vdso + 0x2000,
         )
         .into_bytes()
     }
@@ -317,22 +340,12 @@ ffffffffff600000-ffffffffff601000 --xp 00000000 00:00 0 [vsyscall]
     fn should_conceal_every_randomized_base() {
         let mut paths = PathTable::default();
         let mut a = parse_maps(
-            &layout(
-                0x0049_3000,
-                0x7f12_3456_7000,
-                0x7ffc_8000_0000,
-                0x7ffc_9000_0000,
-            ),
+            &layout(0x0049_3000, 0x7f12_3420_0000, 0x7ffc_8000_0000),
             &mut paths,
         )
         .unwrap();
         let mut b = parse_maps(
-            &layout(
-                0x01a0_0000,
-                0x7fa0_0000_0000,
-                0x7ffe_1234_5000,
-                0x7ffe_2000_0000,
-            ),
+            &layout(0x01a0_0000, 0x7fa0_0000_0000, 0x7ffe_1234_5000),
             &mut paths,
         )
         .unwrap();
@@ -343,7 +356,25 @@ ffffffffff600000-ffffffffff601000 --xp 00000000 00:00 0 [vsyscall]
             a, b,
             "a concealed map says nothing about where anything was"
         );
-        assert_eq!(a[3].end, a[4].start, "touching regions still touch");
+        let spans: Vec<(u64, u64)> = a.iter().map(|r| (r.start, r.end)).collect();
+        assert_eq!(
+            spans,
+            [
+                (0, 0x1000),
+                (0x1000, 0x8_0000),
+                (0x8_1000, 0xa_2000),
+                (0xa_3000, 0xa_4000),
+                (0xa_4000, 0xa_6000),
+                (0xa_7000, 0xa_8000),
+                (0xa_9000, 0xa_d000),
+                (0xa_e000, 0xb_0000),
+                (0xb_1000, 0xb_2000),
+                (0xb_3000, 0xd_4000),
+                (0xd_5000, 0xd_6000),
+            ],
+            "only each file's own pieces touch: not libc and the region after it, nor the \
+             vDSO and the loader"
+        );
     }
 
     #[test]

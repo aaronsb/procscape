@@ -14,6 +14,7 @@ basis:
     via: session reply to the ADR-400 probes, then choosing 'Raw by default' over 'Conceal, flag for raw (Recommended)' after being told that any process of the user can read the socket
   - evidence: "Issue #26: the security review of PR #24 recovered every absolute address of a rebased map from the fixed [vsyscall] region with a scratch probe"
   - evidence: "SPEC §7: towers do not draw address gaps; SPEC §15: the memory panel compresses them"
+  - evidence: "Security review of PR #29, probing the operator's own processes: keeping every zero gap chained aligned regions (2 MiB-aligned libraries, 64 MiB-aligned glibc arenas) to their neighbours, recovering ld.so's base mod 2 MiB in 163 of 260 maps; keeping only file-piece adjacency left no such chain (0 of 260)"
 observable:
   - 'run: cargo test -p procscape-collector conceal'
   - 'see: in a privileged run, procscape-collector --conceal --dump --pid <another user''s pid> shows every nonzero gap as one page'
@@ -36,7 +37,7 @@ related: []
 
 ## Summary
 
-- **Decided:** By default the collector sends every process's map with absolute addresses, other users' included. With `--conceal`, another user's map is sent with its first region at zero and every nonzero gap replaced by one page; sizes, order, adjacency, permissions, offsets and files are kept, and every address and gap length is dropped.
+- **Decided:** By default the collector sends every process's map with absolute addresses, other users' included. With `--conceal`, another user's map is sent with its first region at zero, consecutive pieces of one file mapping still touching, and one page at every other boundary; sizes, order, permissions, offsets and files are kept, and every address, gap length and other adjacency is dropped.
 - **Trades away:** By default, other users' address-space randomization against every process of the operator's user while the collector runs. Under `--conceal`, exact gap lengths, stable start addresses, and small deltas (#30, #31).
 - **One-way?** No. A collector flag and a collector-side transform with no stored data; reversible in one session.
 - **Probes:** *Confident (secrecy):* you wanted other users' address layouts kept from same-user clients; is losing their exact gap sizes in the view fine for that? *Not confident (slots):* is it fine if another user's towers reshuffle their cards more often until stable slots get a better key?
@@ -54,7 +55,7 @@ The earlier rule hid other users' maps by default, shifting each to start at zer
 
 1. By default every map is sent with absolute addresses.
 2. With `--conceal`, a map is concealed when the process's real or effective user differs from the collector's, or changed during the read. A known process that becomes another user's has its stored map concealed at once.
-3. A concealed map's first region starts at zero. Every gap of zero stays zero; every other gap becomes exactly one page (`0x1000`). One page keeps touching and separate regions distinguishable at the smallest gap a real map can have.
+3. A concealed map's first region starts at zero. A region that continues the file mapping before it (touching, same device and inode, file offset carrying on) still touches it; every other boundary, touching or not, becomes exactly one page (`0x1000`). A file's pieces sit at distances its own layout fixes, so their adjacency is no secret. Any other adjacency can chain an aligned region to randomized neighbours.
 4. Every region keeps its length, permissions, file offset, device, inode, path and order. Fixed kernel regions such as `[vsyscall]` stay in the map as ordinary regions.
 5. Concealing is idempotent, so a stored map concealed again is unchanged.
 
@@ -63,12 +64,13 @@ The earlier rule hid other users' maps by default, shifting each to start at zer
 ### Positive
 
 - Default runs show every process's real layout, and start addresses there are stable, so card slots hold.
-- Under `--conceal`, no region's position depends on any address or gap length, so fixed regions, conventional first mappings and kept gaps reveal nothing. The rule needs no knowledge of how the kernel or a program randomizes its layout.
+- Under `--conceal`, no region's position depends on any address, gap length or chance adjacency, so fixed regions, conventional first mappings, kept gaps and alignment chains reveal nothing. The rule needs no knowledge of how the kernel or a program randomizes its layout.
 
 ### Negative
 
 - By default, any process of the operator's user can read other users' layouts while the collector runs. Running with `--conceal` is the remedy when the operator's session is not trusted.
-- Under `--conceal`, adjacency is kept. Two independently randomized regions touch only by chance (for the brk heap after the executable, 1 in 8,192), and when they do, their relative offset of zero is visible.
+- Under `--conceal`, order and region sizes still depend weakly on randomization: in a few tenths of a percent of fresh processes, a hole above an aligned library is small enough to change allocation order, which places the mmap base within a few pages mod 2 MiB. A canonical order would remove it, at the cost of address order in the tower.
+- Under `--conceal`, "another user's" means a different real or effective uid. Same-uid processes the kernel shields (non-dumpable agents, setgid and file-capability programs) still go out absolute until #27 lands.
 - Under `--conceal`, start addresses shift whenever an earlier region grows, appears or disappears. Stable card slots (SPEC §7) key on start addresses, so another user's towers relay out more often (#31), and a delta resends every region after the change (#30).
 - The memory panel's address strip (SPEC §15) cannot show how far apart a concealed map's groups are, and the hover tooltip's address range shows synthetic addresses.
 
@@ -84,4 +86,5 @@ The earlier rule hid other users' maps by default, shifting each to start at zer
 - **Shift each randomization group separately, splitting at gaps over 1 GiB and around `[heap]`, `[stack]`, `[vdso]`, `[vvar]` and `[vsyscall]`.** Keeps exact gaps within a group and more stable starts. Rejected as the concealed rule: it is safe only while the list of randomization sources is complete, gaps under the threshold between independent bases (mmap top to stack can be under 1 GiB) still leak, and nothing drawn needs exact gaps.
 - **The same split with fixed kernel regions dropped.** Rejected for the same reasons; dropping also makes concealed towers differ from raw ones by a card.
 - **Quantize gaps (for example to a power of two).** Rejected: every bucket boundary leaks bits of a randomized offset.
-- **Replace every gap, zero included.** Removes the adjacency residual. Rejected for now: the residual is a chance event of about 2⁻¹³, and adjacency is what lets the address strip show contiguous runs.
+- **Keep every zero gap.** Lets the address strip show every contiguous run. Rejected: alignment rules make some regions anchors, and touching chains carry their alignment to randomized neighbours (see the basis).
+- **Replace every gap, zero included.** Rejected: a file's pieces touching reveals nothing, and keeping them lets the address strip show a library as one object.
