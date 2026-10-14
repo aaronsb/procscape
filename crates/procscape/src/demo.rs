@@ -277,6 +277,7 @@ pub fn feed(tx: &Sender<FeedEvent>) {
         .filter_map(|(n, cards)| {
             Some(TowerSpec {
                 id: n.id,
+                name: n.name.clone(),
                 category: n.category,
                 stack: cards::stack(&cards, reference),
                 cards,

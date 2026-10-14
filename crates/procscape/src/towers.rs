@@ -46,7 +46,9 @@ const GLIDE_SECONDS: f32 = 0.6;
 pub struct TowerSpec {
     /// Process identity.
     pub id: ProcessId,
-    /// Category index into [`palette::CATEGORIES`].
+    /// Process name, for its label.
+    pub name: String,
+    /// Category index into [`crate::palette::CATEGORIES`].
     pub category: usize,
     /// Cards bottom to top; empty for a process without a readable map.
     pub cards: Vec<Card>,
@@ -82,6 +84,8 @@ pub struct Tower {
     pub id: ProcessId,
     /// Where the layout put it.
     pub at: Spot,
+    /// Category index into [`crate::palette::CATEGORIES`].
+    pub category: usize,
     /// Widest box, lid included, as of the last change larger than [`SIZE_SLACK`].
     pub width: f32,
     /// Top of the lid above the tower's floor, as of the last change larger than
@@ -102,6 +106,7 @@ impl Tower {
         Self {
             id: spec.id,
             at: spec.at,
+            category: spec.category,
             width,
             height,
         }
@@ -110,6 +115,7 @@ impl Tower {
     /// Whether `next` differs enough to be worth a change.
     fn moved(&self, next: &Self) -> bool {
         self.at != next.at
+            || self.category != next.category
             || (self.width - next.width).abs() > SIZE_SLACK
             || (self.height - next.height).abs() > SIZE_SLACK
     }
@@ -290,6 +296,7 @@ fn apply_feed(
     mut families: ResMut<Families>,
     mut roots: Roots,
     mut boxes: Boxes,
+    mut names: Query<&mut Name, With<Tower>>,
     mut cameras: Query<&mut OrbitCamera>,
     mut wanted: Local<Vec<Part>>,
 ) {
@@ -340,11 +347,21 @@ fn apply_feed(
             if let Some(placed) = towers.placed.get_mut(&spec.id) {
                 let tower = Tower::new(spec, &wanted);
                 move_root(&mut commands, &mut roots, placed.root, tower, glide);
+                if let Ok(mut name) = names.get_mut(placed.root) {
+                    if name.as_str() != spec.name {
+                        name.set(spec.name.clone());
+                    }
+                } else {
+                    commands
+                        .entity(placed.root)
+                        .insert(Name::new(spec.name.clone()));
+                }
                 restyle(&mut commands, &mut boxes, &faceted, placed, &wanted);
             } else {
                 let root = commands
                     .spawn((
                         Tower::new(spec, &wanted),
+                        Name::new(spec.name.clone()),
                         Transform::from_translation(ground(spec.at)),
                         Visibility::default(),
                     ))
@@ -450,6 +467,7 @@ mod tests {
             .collect();
         TowerSpec {
             id: id(),
+            name: "demo".into(),
             category: 0,
             stack: Stack {
                 height: slots.len() as f32 * 0.5,
@@ -526,6 +544,7 @@ mod tests {
         let committed = Tower {
             id: id(),
             at: spot(0.0),
+            category: 0,
             width: 2.0,
             height: 8.0,
         };
@@ -542,5 +561,24 @@ mod tests {
             at: spot(1.0),
             ..committed
         }));
+    }
+
+    #[test]
+    fn should_rename_a_tower_spawned_earlier_in_the_same_frame() {
+        let first = tower(1, spot(0.0));
+        let renamed = TowerSpec {
+            name: "after-exec".into(),
+            ..first.clone()
+        };
+        let mut app = frame(vec![
+            FeedEvent::Upsert(vec![first]),
+            FeedEvent::Upsert(vec![renamed]),
+        ]);
+        let name = app
+            .world_mut()
+            .query_filtered::<&Name, With<Tower>>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(name.as_str(), "after-exec");
     }
 }
