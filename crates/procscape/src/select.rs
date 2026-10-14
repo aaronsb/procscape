@@ -33,6 +33,9 @@ use crate::{
 const CLICK_SLOP: f32 = 5.0;
 /// How far the outline stands off the tower on every side.
 const OUTLINE_MARGIN: f32 = 0.3;
+/// How far the outline's base hovers above the tower's floor, so its bottom edges are never
+/// buried in it.
+const OUTLINE_LIFT: f32 = 0.1;
 /// Outline line width, in pixels.
 const OUTLINE_WIDTH: f32 = 2.0;
 
@@ -239,8 +242,13 @@ fn spawn_outline(mut commands: Commands, mut assets: ResMut<Assets<GizmoAsset>>)
 /// The outline's transform around a tower of `size` standing at `ground`: a unit cube scaled
 /// to the tower and its margin.
 fn around(ground: Vec3, size: Extent) -> Transform {
-    let scale = Vec3::new(size.width, size.height, size.width) + 2.0 * OUTLINE_MARGIN;
-    Transform::from_translation(ground + Vec3::Y * size.height * 0.5).with_scale(scale)
+    let (bottom, top) = (OUTLINE_LIFT, size.height + OUTLINE_MARGIN);
+    let across = size.width + 2.0 * OUTLINE_MARGIN;
+    Transform::from_translation(ground + Vec3::Y * (bottom + top) * 0.5).with_scale(Vec3::new(
+        across,
+        top - bottom,
+        across,
+    ))
 }
 
 /// Keeps the outline on the selected tower, and clears the selection once its tower is gone.
@@ -470,8 +478,13 @@ mod tests {
         assert_eq!(app.world().resource::<Selected>().0, Some(selection));
         let (at, drawn) = outlined(&mut app);
         assert!(drawn);
-        assert_eq!(at.translation, Vec3::new(10.0, 22.0, 4.0));
-        assert_eq!(at.scale, Vec3::new(2.6, 8.6, 2.6));
+        // Sides and top 0.3 clear of the 2 × 8 tower on the floor at 18; the base 0.1 above it.
+        let (lo, hi) = (
+            at.translation - at.scale * 0.5,
+            at.translation + at.scale * 0.5,
+        );
+        assert!(lo.abs_diff_eq(Vec3::new(8.7, 18.1, 2.7), 1e-4), "{lo}");
+        assert!(hi.abs_diff_eq(Vec3::new(11.3, 26.3, 5.3), 1e-4), "{hi}");
     }
 
     #[test]
