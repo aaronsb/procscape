@@ -190,6 +190,7 @@ mod tests {
                 pid: 1,
                 start_ticks: 1,
             },
+            name: "demo".into(),
             category: 0,
             cards,
             stack: Stack {

@@ -60,6 +60,7 @@ pub struct HullPlugin;
 impl Plugin for HullPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Families>()
+            .init_resource::<HullLabels>()
             .add_systems(Startup, load_materials)
             .add_systems(Update, follow_families.after(FeedApplied));
     }
@@ -251,8 +252,27 @@ impl Prism {
     }
 }
 
+/// One hull: its family's category, its label, and its shape.
+#[derive(Clone, Debug, PartialEq)]
+struct Shape {
+    category: usize,
+    /// `family ×N` (SPEC §8).
+    label: String,
+    prism: Prism,
+}
+
+impl Shape {
+    /// Where the label stands: over the middle of the hull's top.
+    #[allow(clippy::cast_precision_loss)]
+    fn anchor(&self) -> Vec3 {
+        let outline = &self.prism.outline;
+        let centre = outline.iter().copied().sum::<Vec2>() / outline.len().max(1) as f32;
+        Vec3::new(centre.x, self.prism.top, centre.y)
+    }
+}
+
 /// Every hull of every family, from the towers standing now.
-fn prisms(families: &[Family], towers: &HashMap<ProcessId, Member>) -> Vec<(usize, Prism)> {
+fn prisms(families: &[Family], towers: &HashMap<ProcessId, Member>) -> Vec<Shape> {
     let mut out = Vec::new();
     for family in families {
         let members: Vec<Member> = family
@@ -263,19 +283,32 @@ fn prisms(families: &[Family], towers: &HashMap<ProcessId, Member>) -> Vec<(usiz
         for cluster in clusters(&members) {
             if cluster.len() >= CLUSTER_MIN {
                 let picked: Vec<Member> = cluster.iter().map(|&i| members[i]).collect();
-                out.push((family.category, prism(&picked)));
+                out.push(Shape {
+                    category: family.category,
+                    label: format!("{} ×{}", family.name, picked.len()),
+                    prism: prism(&picked),
+                });
             }
         }
     }
     out
 }
 
-/// The hulls standing now, and which towers belong to a family.
+/// The hulls standing now.
 #[derive(Default)]
 struct Drawn {
-    /// Category, outline and the fill and edge entities of each hull.
-    hulls: Vec<(usize, Prism, [Entity; 2])>,
-    members: HashSet<ProcessId>,
+    /// Each hull and its fill and edge entities.
+    hulls: Vec<(Shape, [Entity; 2])>,
+}
+
+/// What the labels need from the hulls: one label per hull, and which towers belong to a
+/// family, since members show their own labels only up close (SPEC §8).
+#[derive(Resource, Default)]
+pub struct HullLabels {
+    /// Text, anchor and category of each hull's label.
+    pub labels: Vec<(String, Vec3, usize)>,
+    /// Towers in a family.
+    pub members: HashSet<ProcessId>,
 }
 
 /// Brings the hulls up to date when the families change, a member tower changes, or a
@@ -292,16 +325,17 @@ fn follow_families(
     mut removed: RemovedComponents<Tower>,
     towers: Query<&Tower>,
     mut drawn: Local<Drawn>,
+    mut published: ResMut<HullLabels>,
 ) {
     let left = removed.read().count() > 0;
     if families.is_changed() {
-        drawn.members = families
+        published.members = families
             .0
             .iter()
             .flat_map(|f| f.members.iter().copied())
             .collect();
     }
-    let touched = changed.iter().any(|t| drawn.members.contains(&t.id));
+    let touched = changed.iter().any(|t| published.members.contains(&t.id));
     if !families.is_changed() && !touched && !left {
         return;
     }
@@ -321,17 +355,15 @@ fn follow_families(
         })
         .collect();
     let mut old = std::mem::take(&mut drawn.hulls);
-    for (category, prism) in prisms(&families.0, &standing) {
-        if let Some(i) = old
-            .iter()
-            .position(|(c, p, _)| *c == category && *p == prism)
-        {
+    for shape in prisms(&families.0, &standing) {
+        if let Some(i) = old.iter().position(|(s, _)| *s == shape) {
             drawn.hulls.push(old.swap_remove(i));
             continue;
         }
+        let category = shape.category;
         let entities = [
-            (prism.fill(), &materials.fill[category]),
-            (prism.edges(), &materials.edge[category]),
+            (shape.prism.fill(), &materials.fill[category]),
+            (shape.prism.edges(), &materials.edge[category]),
         ]
         .map(|(mesh, material)| {
             commands
@@ -345,13 +377,20 @@ fn follow_families(
                 ))
                 .id()
         });
-        drawn.hulls.push((category, prism, entities));
+        drawn.hulls.push((shape, entities));
     }
-    for (_, _, entities) in old {
+    for (_, entities) in old {
         for entity in entities {
             commands.entity(entity).despawn();
         }
     }
+    published.labels.clear();
+    published.labels.extend(
+        drawn
+            .hulls
+            .iter()
+            .map(|(s, _)| (s.label.clone(), s.anchor(), s.category)),
+    );
 }
 
 #[cfg(test)]
@@ -467,6 +506,7 @@ mod tests {
                 at: procscape_layout::Point { x, y: 0.0 },
                 floor: 0,
             },
+            category: 0,
             width: 2.0,
             height,
         }

@@ -11,6 +11,7 @@ mod demo;
 mod dev;
 mod faceted;
 mod hulls;
+mod labels;
 mod legend;
 mod link;
 mod palette;
@@ -122,6 +123,7 @@ fn main() -> AppExit {
             hulls::HullPlugin,
             bevy_egui::EguiPlugin::default(),
             legend::LegendPlugin,
+            labels::LabelPlugin,
         ));
     if !cli.demo {
         app.add_systems(Update, (link::show_status, link::rearrange_on_key));

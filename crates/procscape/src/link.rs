@@ -138,6 +138,7 @@ impl Mirror {
         let stack = cards::stack(&cards, self.reference.unwrap_or(1.0));
         Some(TowerSpec {
             id,
+            name: node.name.clone(),
             category: node.category,
             cards,
             stack,
