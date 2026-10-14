@@ -20,7 +20,7 @@ Continue work on **procscape** (`/home/aaron/Projects/viz/graph/procscape`), a n
 - **#18** family hulls (clustered prisms) and the egui legend.
 - **#20** labels: process names and `family ×N`, fade, overlap and repeat rules.
 - **#21** the flaky tests (#17, #19). The collector keeps the last map on a torn read, and malformed lines are reported by number, with no addresses.
-- **#24** the setuid race (#22): uids are re-read after `maps`, and a known process that becomes foreign is rebased in place.
+- **#24** the setuid race (#22): uids are re-read after `maps`, and a known process that becomes foreign is hidden in place.
 - **#25** fly camera, which finishes milestone 2: F, WASD/EQ, Shift; Esc lands on the floor point in view.
 
 **STATE — IN FLIGHT.** Nothing parked; `main` is clean.
@@ -36,7 +36,7 @@ Continue work on **procscape** (`/home/aaron/Projects/viz/graph/procscape`), a n
 - **`/tmp` space:** `/tmp` is a 61 GB tmpfs shared with other sessions. An agent-ways session's cargo `target/` once filled it, and every Bash call failed with ENOSPC. Don't delete other sessions' scratchpads; ask the operator.
 
 **TASKS** — recreate these with the task list tool before starting; they are the working set.
-1. **[OPEN, security] [gh#26] Make hidden maps irreversible (needs an ADR, changes SPEC §2).** `rebase` subtracts the first region's start. `[vsyscall]` sits at the fixed address `0xffffffffff600000`, so a client recovers the base and every absolute address (proven by a review probe). Non-PIE first mappings and kept inter-group gaps leak the same way. Proposed fix: drop or move fixed kernel regions, and rebase each randomization group separately, splitting at gaps over about 1 GiB and replacing each with one fixed synthetic gap. Write the decision record first, then update SPEC §2, then fix `maps.rs`, then a security review.
+1. **[DONE] [gh#26] Hidden maps.** ADR-400: maps are sent raw by default; `--conceal` hides other users' with one page at every boundary except a file's own continuing pieces. Follow-ups #30, #31.
 2. **[OPEN, security] [gh#27] Treat setgid, capability and non-dumpable processes as foreign.** "Foreign" checks real and effective uid only (`state.rs` `hide`, `procfs.rs` `parse_uids`). Fix: also compare the owner of `/proc/PID` (one `statx`; `task_dump_owner` reports root for non-dumpable tasks). Optionally parse all four Uid fields and Gid. Add a synthetic absorb test, then a security review.
 3. **[IN PROGRESS] #5 Finish milestones 4–5.**
    - (a) **Stable card slots** (SPEC §7). A card keeps its slot while its first region's start survives. An unmapped card leaves a hole until Rearrange. A new card takes the nearest empty slot, else that tower is laid out afresh. Today `cards::stack` relays out on every map change. Keep the previous stack per process in the link mirror, keyed by `Card.start`.

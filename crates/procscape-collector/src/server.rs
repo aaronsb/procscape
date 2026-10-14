@@ -264,7 +264,7 @@ pub fn run(
     bound: Bound,
     interval: Duration,
     threads: usize,
-    raw_addresses: bool,
+    conceal: bool,
     verbose: bool,
 ) -> io::Result<()> {
     let (events_tx, events) = mpsc::channel();
@@ -279,12 +279,12 @@ pub fn run(
         &ServerFrame::Hello {
             version: PROTOCOL_VERSION,
             collector_pid: std::process::id(),
-            raw_addresses,
+            raw_addresses: !conceal,
         },
         &mut scratch,
     )?;
     let mut server = Server {
-        state: State::new(threads, raw_addresses),
+        state: State::new(threads, conceal),
         viewers: HashMap::new(),
         next_id: 0,
         scratch,
