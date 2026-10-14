@@ -58,15 +58,6 @@ impl Placement {
     pub fn full(nodes: &[Node]) -> Self {
         let forest = Tree::new(nodes).forest();
         let mut placement = Self::default();
-        for p in &forest.placed {
-            placement.occupy(
-                p.id,
-                Spot {
-                    at: p.at,
-                    floor: p.floor,
-                },
-            );
-        }
         for lattice in forest.lattices {
             let index = placement.lattices.len();
             let mut taken = HashSet::new();
@@ -81,6 +72,16 @@ impl Placement {
                 .or_default()
                 .push(index);
             placement.lattices.push(lattice);
+        }
+        for p in &forest.placed {
+            // A slot-grid member stands exactly at its slot centre, the same point a later
+            // newcomer given that slot is placed at; the packer's own sum can differ from it
+            // by float rounding.
+            let at = placement
+                .slots
+                .get(&p.id)
+                .map_or(p.at, |&(l, i)| placement.lattices[l].slot(i));
+            placement.occupy(p.id, Spot { at, floor: p.floor });
         }
         placement
     }
