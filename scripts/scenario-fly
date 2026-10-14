@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Fly-mode scenario on the demo: an orbit view, fly mode entered from it, orbit again, then an
+# explicit fly pose. Entering and leaving fly mode must not move the view, so the first three
+# frames must match; the script compares them and fails if they differ.
+# Usage: scripts/scenario-fly OUT_DIR
+set -euo pipefail
+
+out=$(realpath -m -- "${1:?usage: scripts/scenario-fly OUT_DIR}")
+mkdir -p "$out"
+cd "$(dirname -- "${BASH_SOURCE[0]}")/.."
+bin=$PWD/target/debug/procscape
+cargo build -q -p procscape --features dev
+
+# A socket of our own, so this run can never reach another viewer.
+run=$(mktemp -d)
+export PROCSCAPE_DEV_SOCKET=$run/viewer.sock
+"$bin" --headless 1280x720 --demo >"$out/fly.log" 2>&1 &
+viewer=$!
+trap 'kill "$viewer" 2>/dev/null || true; rm -rf "$run"' EXIT
+for _ in $(seq 150); do
+    "$bin" dev ping >/dev/null 2>&1 && break
+    kill -0 "$viewer" 2>/dev/null || { echo "viewer exited during startup; see $out/fly.log" >&2; exit 1; }
+    sleep 0.2
+done
+
+d() { "$bin" dev "$@" >/dev/null; }
+d look 804 60 && d wait 30 && d screenshot "$out/fly-a-orbit.png"
+d fly on && d wait 10 && d screenshot "$out/fly-b-flying.png"
+d fly off && d wait 10 && d screenshot "$out/fly-c-back.png"
+d fly 40 30 40 0.8 -0.4 && d wait 10 && d screenshot "$out/fly-d-pose.png"
+d quit
+wait "$viewer"
+
+python3 - "$out" <<'PY'
+import sys
+from PIL import Image, ImageChops
+out = sys.argv[1]
+frames = [Image.open(f"{out}/fly-{n}.png").convert("L") for n in ("a-orbit", "b-flying", "c-back")]
+worst = 0.0
+for name, other in (("flying", frames[1]), ("back", frames[2])):
+    diff = ImageChops.difference(frames[0], other)
+    mean = sum(diff.histogram()[i] * i for i in range(256)) / (diff.width * diff.height)
+    print(f"orbit vs {name}: mean difference {mean:.3f} per pixel")
+    worst = max(worst, mean)
+sys.exit(0 if worst < 0.5 else 1)
+PY

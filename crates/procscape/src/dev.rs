@@ -14,6 +14,7 @@
 //! | `wait <frames>` | sent once that many more frames have run |
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
+//! | `fly <x> <y> <z> <yaw> <pitch>`, `fly on` or `fly off` | enters fly mode at that pose or from the current view (as `F` does), or returns to orbit |
 //! | `look <pid> [<distance>]` | points the camera at that process's tower, from 40 away by default |
 //! | `rearrange` | asks the collector link for a fresh layout |
 //! | `quit` | exits the viewer |
@@ -43,7 +44,7 @@ use procscape_protocol::local_socket::{self, Bound};
 
 use crate::{
     ViewTarget,
-    camera::{OrbitCamera, apply_orbit},
+    camera::{FlyCamera, FlyRequest, OrbitCamera, apply_orbit},
     link::{Link, LinkCommand, LinkStatus},
     towers::Tower,
 };
@@ -260,6 +261,46 @@ fn parse_look(
     Ok(orbit)
 }
 
+/// The collector link's status as JSON.
+fn link_json(link: &Link) -> String {
+    match link.status.lock().map(|s| s.clone()) {
+        Ok(LinkStatus::Live {
+            collector_pid,
+            seq,
+            processes,
+            outside,
+        }) => format!(
+            r#"{{"state":"live","collector_pid":{collector_pid},"seq":{seq},"processes":{processes},"outside":{outside}}}"#
+        ),
+        Ok(LinkStatus::Down(reason)) => {
+            format!(r#"{{"state":"down","reason":{}}}"#, json_string(&reason))
+        }
+        Ok(LinkStatus::Starting) | Err(_) => r#"{"state":"starting"}"#.to_owned(),
+    }
+}
+
+/// Parses `<x> <y> <z> <yaw> <pitch>` into entering fly mode at that pose, `on` into
+/// entering it from the current view, or `off`.
+fn parse_fly(args: &str) -> Result<FlyRequest, String> {
+    const USAGE: &str = "usage: fly <x> <y> <z> <yaw> <pitch> | fly on | fly off";
+    match args {
+        "on" => return Ok(FlyRequest::Enter(None)),
+        "off" => return Ok(FlyRequest::Exit),
+        _ => {}
+    }
+    let v: Vec<f32> = args
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .map_err(|_| USAGE.to_owned())?;
+    match *v.as_slice() {
+        [x, y, z, yaw, pitch] if v.iter().all(|f| f.is_finite()) && pitch.abs() <= 1.5 => Ok(
+            FlyRequest::Enter(Some((Vec3::new(x, y, z), FlyCamera { yaw, pitch }))),
+        ),
+        _ => Err(USAGE.to_owned()),
+    }
+}
+
 /// Encodes a captured frame as an 8-bit RGB image at `path`.
 fn write_png(captured: &ScreenshotCaptured, path: &Path) -> Result<(), String> {
     let image = captured
@@ -283,6 +324,7 @@ fn handle_requests(
     towers: Query<(&Tower, &Transform)>,
     entities: Query<()>,
     mut exit: MessageWriter<AppExit>,
+    mut fly: MessageWriter<FlyRequest>,
 ) {
     let Ok(rx) = requests.0.lock() else { return };
     while let Ok(Request { line, reply }) = rx.try_recv() {
@@ -304,20 +346,7 @@ fn handle_requests(
                         )
                     },
                 );
-                let link = match link.status.lock().map(|s| s.clone()) {
-                    Ok(LinkStatus::Live {
-                        collector_pid,
-                        seq,
-                        processes,
-                        outside,
-                    }) => format!(
-                        r#"{{"state":"live","collector_pid":{collector_pid},"seq":{seq},"processes":{processes},"outside":{outside}}}"#
-                    ),
-                    Ok(LinkStatus::Down(reason)) => {
-                        format!(r#"{{"state":"down","reason":{}}}"#, json_string(&reason))
-                    }
-                    Ok(LinkStatus::Starting) | Err(_) => r#"{"state":"starting"}"#.to_owned(),
-                };
+                let link = link_json(&link);
                 Some(format!(
                     r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera}}}"#,
                     std::process::id(),
@@ -365,6 +394,13 @@ fn handle_requests(
                     Err(e) => error_reply(&e),
                 },
                 Err(_) => error_reply("no orbit camera"),
+            }),
+            ("fly", args) => Some(match parse_fly(args) {
+                Ok(request) => {
+                    fly.write(request);
+                    ok_reply()
+                }
+                Err(e) => error_reply(&e),
             }),
             ("rearrange", "") => Some(if link.commands.send(LinkCommand::Rearrange).is_ok() {
                 ok_reply()
@@ -422,7 +458,7 @@ pub fn client(request: &str) -> AppExit {
 
 #[cfg(test)]
 mod tests {
-    use super::{OrbitCamera, json_string, parse_orbit};
+    use super::{FlyRequest, OrbitCamera, json_string, parse_fly, parse_orbit};
     use bevy::math::Vec3;
 
     const ORBIT: OrbitCamera = OrbitCamera {
@@ -469,6 +505,26 @@ mod tests {
                 parse_orbit(bad, ORBIT).is_err(),
                 "{bad:?} should be refused"
             );
+        }
+    }
+
+    #[test]
+    fn should_parse_a_fly_pose_or_off_and_refuse_the_rest() {
+        assert_eq!(parse_fly("off"), Ok(FlyRequest::Exit));
+        assert_eq!(parse_fly("on"), Ok(FlyRequest::Enter(None)));
+        assert!(matches!(
+            parse_fly("1 2 3 0.5 -0.3"),
+            Ok(FlyRequest::Enter(Some(_)))
+        ));
+        for bad in [
+            "",
+            "1 2 3",
+            "1 2 3 0 2",
+            "1 2 NaN 0 0",
+            "a b c d e",
+            "1 2 3 4 5 6",
+        ] {
+            assert!(parse_fly(bad).is_err(), "{bad:?} should be refused");
         }
     }
 }
