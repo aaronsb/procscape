@@ -37,7 +37,11 @@ fn row(ui: &mut egui::Ui, color: egui::Color32, name: &str) {
 }
 
 fn show(mut contexts: EguiContexts) -> Result {
-    let ctx = contexts.ctx_mut()?;
+    legend(contexts.ctx_mut()?);
+    Ok(())
+}
+
+fn legend(ctx: &egui::Context) {
     egui::Area::new(egui::Id::new("legend"))
         .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -12.0))
         // Interactable, so egui reports the pointer over it and a click there selects nothing.
@@ -71,5 +75,39 @@ fn show(mut contexts: EguiContexts) -> Result {
                     });
                 });
         });
-    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether egui reports the pointer at `at` as over egui after a pass with the legend,
+    /// run the way `bevy_egui` runs the primary context's pass.
+    fn over_egui(at: egui::Pos2) -> bool {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0));
+        let pass = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            // No renderer takes the font atlas; drop it as handled.
+            ctx.run_ui(input, |ui| legend(ui.ctx()))
+                .textures_delta
+                .clear();
+        };
+        pass(Vec::new());
+        pass(vec![egui::Event::PointerMoved(at)]);
+        ctx.is_pointer_over_egui()
+    }
+
+    #[test]
+    fn should_report_the_pointer_over_the_legend_and_not_over_the_scene() {
+        assert!(
+            over_egui(egui::pos2(30.0, 870.0)),
+            "a click on the legend must not reach the scene"
+        );
+        assert!(!over_egui(egui::pos2(800.0, 450.0)));
+    }
 }

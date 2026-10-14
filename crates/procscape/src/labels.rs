@@ -18,7 +18,13 @@ use std::{
 use bevy::{camera::CameraUpdateSystems, prelude::*, transform::TransformSystems};
 use bevy_egui::{EguiContexts, EguiPostUpdateSet, EguiPrimaryContextPass, egui};
 
-use crate::{camera::OrbitCamera, hulls::HullLabels, palette, select::Selected, towers::Tower};
+use crate::{
+    camera::OrbitCamera,
+    hulls::HullLabels,
+    palette,
+    select::Selected,
+    towers::{Extent, Tower},
+};
 
 /// Process labels fade between these distances.
 const TOWER_FADE: (f32, f32) = (90.0, 140.0);
@@ -146,7 +152,7 @@ struct Scratch {
 fn draw(
     mut contexts: EguiContexts,
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
-    towers: Query<(&Tower, &Name, &GlobalTransform)>,
+    towers: Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
     hulls: Res<HullLabels>,
     selected: Res<Selected>,
     mut scratch: Local<Scratch>,
@@ -199,8 +205,8 @@ fn draw(
                 alpha,
             });
         };
-    for (tower, name, at) in &towers {
-        let anchor = at.translation() + Vec3::Y * (tower.height + LIFT);
+    for (tower, size, name, at) in &towers {
+        let anchor = at.translation() + Vec3::Y * (size.height + LIFT);
         let chosen = selected.0.is_some_and(|s| s.id == tower.id);
         let hulled = hulls.hulled.contains(&tower.id);
         if let Some((depth, alpha)) = tower_label(eye.distance(anchor), chosen, hulled) {

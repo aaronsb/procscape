@@ -126,9 +126,10 @@ impl Press {
             };
         }
         let start = self.start?;
+        // A pointer gone from the window has left the slop too.
         if frame
             .cursor
-            .is_some_and(|at| at.distance(start) > CLICK_SLOP)
+            .is_none_or(|at| at.distance(start) > CLICK_SLOP)
         {
             self.strayed = true;
         }
@@ -400,6 +401,18 @@ mod tests {
     }
 
     #[test]
+    fn should_not_click_after_a_drag_out_of_the_window() {
+        let gone = |released| PointerFrame {
+            pressed: false,
+            released,
+            cursor: None,
+            blocked: false,
+        };
+        assert!(clicks(&[frame(true, false, 0.0, false), gone(false), gone(true)]).is_empty());
+        assert!(clicks(&[frame(true, false, 0.0, false), gone(true)]).is_empty());
+    }
+
+    #[test]
     fn should_drop_a_press_on_a_blocked_frame() {
         // Pressed in orbit, released after flying or over a panel.
         assert!(
@@ -506,5 +519,57 @@ mod tests {
         app.world_mut().entity_mut(camera).remove::<FlyCamera>();
         press_escape(&mut app);
         assert_eq!(app.world().resource::<Selected>().0, None);
+    }
+
+    #[test]
+    fn should_not_select_a_tower_the_feed_spawns_in_the_same_frame() {
+        use crate::{
+            faceted::Faceted,
+            hulls::Families,
+            scene::FloorBounds,
+            slabs::UpperFloors,
+            slots::Stack,
+            towers::{Feed, FeedEvent, TowerPlugin, TowerSpec},
+        };
+        use std::sync::{Mutex, mpsc};
+        let (tx, rx) = mpsc::channel();
+        let mut app = app();
+        app.add_plugins(TowerPlugin)
+            .insert_resource(Feed(Mutex::new(rx)))
+            .insert_resource(Faceted {
+                cube: Handle::default(),
+                solid: Handle::default(),
+                lid: Handle::default(),
+                join: Handle::default(),
+                slab: Handle::default(),
+            })
+            .init_resource::<FloorBounds>()
+            .init_resource::<UpperFloors>()
+            .init_resource::<Families>();
+        let (tower, _) = root(9, 2.0, 1.0);
+        tx.send(FeedEvent::Upsert(vec![TowerSpec {
+            id: tower.id,
+            name: "new".into(),
+            category: 0,
+            cards: Vec::new(),
+            stack: Stack {
+                slots: Vec::new(),
+                height: 0.0,
+                clipped: false,
+            },
+            at: tower.at,
+            shade: 0.0,
+        }]))
+        .unwrap();
+        app.world_mut().write_message(SelectRequest::Pid(9));
+        app.update();
+        assert_eq!(
+            app.world().resource::<Selected>().0,
+            None,
+            "selection ran before the feed spawned the tower"
+        );
+        app.world_mut().write_message(SelectRequest::Pid(9));
+        app.update();
+        assert!(app.world().resource::<Selected>().0.is_some());
     }
 }
