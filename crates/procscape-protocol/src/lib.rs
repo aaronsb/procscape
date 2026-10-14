@@ -304,7 +304,7 @@ pub enum ServerFrame {
         /// Collector process id.
         collector_pid: u32,
         /// Whether other users' maps carry absolute addresses; false under `--conceal`, when
-        /// their first region starts at zero and only a file's own pieces touch (SPEC §2,
+        /// their first region starts at zero and only consecutive pieces of one file mapping touch (SPEC §2,
         /// ADR-400).
         raw_addresses: bool,
     },

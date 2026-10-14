@@ -17,7 +17,7 @@ basis:
   - evidence: "Security review of PR #29, probing the operator's own processes: keeping every zero gap chained aligned regions (2 MiB-aligned libraries, 64 MiB-aligned glibc arenas) to their neighbours, recovering ld.so's base mod 2 MiB in 163 of 260 maps; keeping only file-piece adjacency left no such chain (0 of 260)"
 observable:
   - 'run: cargo test -p procscape-collector conceal'
-  - 'see: in a privileged run, procscape-collector --conceal --dump --pid <another user''s pid> shows every nonzero gap as one page'
+  - 'see: in a privileged run, procscape-collector --conceal --dump --pid <another user''s pid> shows one page at every boundary except consecutive pieces of one file mapping'
 agent:
   name: claude-code
   model: claude-opus-5-5

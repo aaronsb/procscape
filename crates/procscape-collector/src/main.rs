@@ -35,9 +35,9 @@ struct Cli {
     threads: usize,
 
     /// Conceal other users' memory maps: keep sizes, order and each file's own layout, and
-    /// put one page at every other boundary, so their address-space randomization stays hidden from every process of this
-    /// user, not only the viewer. By default every map keeps its absolute addresses
-    /// (SPEC §2, ADR-400).
+    /// put one page at every other boundary, so their address-space randomization stays
+    /// hidden from every process of this user, not only the viewer. By default every map
+    /// keeps its absolute addresses (SPEC §2, ADR-400).
     #[arg(long)]
     conceal: bool,
 

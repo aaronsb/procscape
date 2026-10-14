@@ -139,12 +139,14 @@ pub const CONCEALED_GAP: u64 = 0x1000;
 
 /// Whether `next` continues the file mapping `previous` ends: touching, the same file, and
 /// the file offset carrying on. The pieces of one mapped file sit at distances its own
-/// layout fixes, so their adjacency gives nothing away.
+/// layout fixes, so their adjacency gives nothing away. Anonymous regions (inode 0) never
+/// continue one another. An offset that would overflow does not continue either, which
+/// errs toward a gap.
 fn continues(previous: &Region, next: &Region) -> bool {
     previous.end == next.start
         && next.inode != 0
         && (previous.dev, previous.inode) == (next.dev, next.inode)
-        && previous.offset + previous.len() == next.offset
+        && previous.offset.checked_add(previous.len()) == Some(next.offset)
 }
 
 /// Hides a map's addresses (ADR-400). The first region starts at zero, consecutive pieces
@@ -295,6 +297,41 @@ mod tests {
         conceal(&mut concealed);
         assert_eq!(concealed, once, "idempotent");
         conceal(&mut []);
+    }
+
+    #[test]
+    fn should_conceal_every_boundary_that_fails_a_clause_of_continues() {
+        // After the first pair, each boundary fails exactly one clause: not touching, another
+        // device, a broken offset run, anonymous, and an offset that would overflow.
+        let maps = b"\
+0000000000010000-0000000000011000 r--p 00000000 103:02 20 /lib/a.so
+0000000000011000-0000000000012000 r-xp 00001000 103:02 20 /lib/a.so
+0000000000013000-0000000000014000 r--p 00002000 103:02 20 /lib/a.so
+0000000000014000-0000000000015000 r--p 00003000 103:03 20 /lib/a.so
+0000000000015000-0000000000016000 r--p 00009000 103:03 20 /lib/a.so
+0000000000020000-0000000000021000 rw-p 00000000 00:00 0
+0000000000021000-0000000000022000 rw-p 00001000 00:00 0
+0000000000030000-0000000000031000 r--p fffffffffffff000 103:02 21 /dev/odd
+0000000000031000-0000000000032000 r--p 00000000 103:02 21 /dev/odd
+";
+        let mut regions = parse_maps(maps, &mut PathTable::default()).unwrap();
+        conceal(&mut regions);
+        let spans: Vec<(u64, u64)> = regions.iter().map(|r| (r.start, r.end)).collect();
+        let expected = [
+            (0, 0x1000),
+            (0x1000, 0x2000),
+            (0x3000, 0x4000),
+            (0x5000, 0x6000),
+            (0x7000, 0x8000),
+            (0x9000, 0xa000),
+            (0xb000, 0xc000),
+            (0xd000, 0xe000),
+            (0xf000, 0x1_0000),
+        ];
+        assert_eq!(spans, expected);
+        conceal(&mut regions);
+        let again: Vec<(u64, u64)> = regions.iter().map(|r| (r.start, r.end)).collect();
+        assert_eq!(again, expected, "idempotent");
     }
 
     /// One layout as kernel 7.2 places it, its randomized bases chosen by the arguments: a
