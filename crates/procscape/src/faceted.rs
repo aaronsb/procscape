@@ -253,20 +253,29 @@ mod tests {
     #[test]
     fn should_match_the_shader_on_the_pattern_bits_and_inks() {
         let shader = include_str!("faceted.wesl");
-        let ink = |name: &str, pattern: Pattern| {
-            let [r, g, b] = pattern.ink();
-            format!("const INK_{name}: vec3<f32> = vec3<f32>({r}.0, {g}.0, {b}.0);")
-        };
+        let inks = [
+            Pattern::Solid,
+            Pattern::Diagonal,
+            Pattern::Dots,
+            Pattern::Crosshatch,
+            Pattern::Vertical,
+        ]
+        .map(|p| {
+            let [r, g, b] = p.ink();
+            format!("vec3<f32>({r}.0, {g}.0, {b}.0)")
+        })
+        .join(", ");
         for line in [
             format!("const PATTERN_SHIFT: u32 = {PATTERN_SHIFT}u;"),
-            ink("DIAGONAL", Pattern::Diagonal),
-            ink("DOTS", Pattern::Dots),
-            ink("CROSSHATCH", Pattern::Crosshatch),
-            ink("VERTICAL", Pattern::Vertical),
+            format!("const INKS: array<vec3<f32>, 5> = array<vec3<f32>, 5>({inks});"),
             "case 1u: {\n            return band(q.x - q.y, STRIPE, aa);".to_owned(),
             "case 2u: {\n            let d = length(fract(q + 0.5) - 0.5);".to_owned(),
             "case 3u: {\n            return max(band(q.x + q.y, HATCH, aa)".to_owned(),
             "case 4u: {\n            return band(q.x, STRIPE".to_owned(),
+            // Diagonals rise on every side, and patterns hold to their box.
+            "return vec2<f32>(-sign(normal.x) * offset.z, offset.y);".to_owned(),
+            "return vec2<f32>(sign(normal.z) * offset.x, offset.y);".to_owned(),
+            "face_plane(in.world_position.xyz - centre, in.world_normal)".to_owned(),
         ] {
             assert!(shader.contains(&line), "faceted.wesl lacks {line:?}");
         }

@@ -44,11 +44,8 @@ const HATCH: f32 = 0.1;
 const DOT: f32 = 0.22;
 // A pattern is fully drawn above this many pixels per repeat and gone below half of it.
 const PATTERN_PX: f32 = 6.0;
-// Each pattern's ink as sRGB bytes, as in faceted.rs `Pattern::ink`.
-const INK_DIAGONAL: vec3<f32> = vec3<f32>(255.0, 176.0, 32.0);
-const INK_DOTS: vec3<f32> = vec3<f32>(242.0, 242.0, 242.0);
-const INK_CROSSHATCH: vec3<f32> = vec3<f32>(255.0, 64.0, 96.0);
-const INK_VERTICAL: vec3<f32> = vec3<f32>(159.0, 232.0, 255.0);
+// Each pattern's ink as sRGB bytes, indexed by pattern, as in faceted.rs `Pattern::ink`.
+const INKS: array<vec3<f32>, 5> = array<vec3<f32>, 5>(vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(255.0, 176.0, 32.0), vec3<f32>(242.0, 242.0, 242.0), vec3<f32>(255.0, 64.0, 96.0), vec3<f32>(159.0, 232.0, 255.0));
 const FAR: f32 = 1e6;
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
@@ -114,20 +111,8 @@ fn face_plane(offset: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
 
 // A pattern's ink, linear.
 fn ink(kind: u32) -> vec3<f32> {
-    var srgb = INK_DIAGONAL;
-    switch kind {
-        case 2u: {
-            srgb = INK_DOTS;
-        }
-        case 3u: {
-            srgb = INK_CROSSHATCH;
-        }
-        case 4u: {
-            srgb = INK_VERTICAL;
-        }
-        default: {}
-    }
-    return srgb_to_linear(srgb / 255.0);
+    var inks = INKS;
+    return srgb_to_linear(inks[min(kind, 4u)] / 255.0);
 }
 
 @fragment

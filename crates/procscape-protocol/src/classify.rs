@@ -105,8 +105,13 @@ pub struct Class {
     pub role: Role,
     /// Object kind, for grouping and labels.
     pub object: Object,
-    /// The mapped file was deleted.
+    /// The path carries the kernel's ` (deleted)` suffix. The kernel adds it to every
+    /// anonymous shared-memory name too (`memfd`, System V, `/dev/zero`), so see
+    /// [`Class::unlinked_file`] for a file deleted under a running process.
     pub deleted: bool,
+    /// A real file deleted since it was mapped: an upgrade under a running process, or a
+    /// hidden binary. Never set for shared-memory and `memfd` names.
+    pub unlinked_file: bool,
     /// A guard region of at least [`RESERVATION_BYTES`]: an address-space cage.
     pub reservation: bool,
 }
@@ -146,6 +151,16 @@ fn is_kernel_page(path: &str) -> bool {
 /// POSIX and System V shared memory; a private `memfd` (JIT code, for one) follows its perms.
 fn is_shared_memory(path: &str) -> bool {
     path.starts_with("/dev/shm/") || path.starts_with("/SYSV")
+}
+
+/// Names the kernel gives memory that is not a file on disk, and always marks deleted:
+/// `memfd`s, shared anonymous memory (`/dev/zero`, `/anon_hugepage`) and shared memory,
+/// which programs routinely unlink once mapped.
+fn is_memory_object(path: &str) -> bool {
+    path.starts_with("/memfd:")
+        || path == "/dev/zero"
+        || path.starts_with("/anon_hugepage")
+        || is_shared_memory(path)
 }
 
 /// Classifies a region from its permissions, path (empty if none) and size.
@@ -189,6 +204,7 @@ pub fn classify(perms: Perms, path: &str, len: u64) -> Class {
         role,
         object,
         deleted,
+        unlinked_file: deleted && !is_memory_object(path),
         reservation: guard && len >= RESERVATION_BYTES,
     }
 }
@@ -285,5 +301,27 @@ mod tests {
         for (i, role) in Role::ALL.iter().enumerate() {
             assert_eq!(role.index(), i, "{role:?}");
         }
+    }
+
+    #[test]
+    fn should_call_only_real_files_unlinked() {
+        let unlinked = |perms: u8, path: &str| classify(Perms(perms), path, 4096).unlinked_file;
+        assert!(unlinked(R | X, "/usr/lib/libssl.so.3 (deleted)"));
+        assert!(unlinked(R, "/home/u/.cache/blob (deleted)"));
+        for memory in [
+            "/memfd:wayland-shm (deleted)",
+            "/memfd:jit-cache (deleted)",
+            "/SYSV00000000 (deleted)",
+            "/dev/zero (deleted)",
+            "/anon_hugepage (deleted)",
+            "/dev/shm/.org.chromium.Chromium.abc (deleted)",
+        ] {
+            assert!(!unlinked(R | W | Perms::SHARED, memory), "{memory}");
+            assert!(
+                classify(Perms(R | W), memory, 4096).deleted,
+                "{memory} keeps the suffix flag"
+            );
+        }
+        assert!(!unlinked(R, "/usr/lib/libssl.so.3"));
     }
 }

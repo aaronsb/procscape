@@ -140,7 +140,7 @@ fn machine() -> Vec<Node> {
 }
 
 /// Paths the synthetic maps refer to; entry `i` is path id `i + 1`.
-const PATHS: [&str; 14] = [
+const PATHS: [&str; 15] = [
     "/usr/bin/demo",
     "[heap]",
     "[stack]",
@@ -155,6 +155,7 @@ const PATHS: [&str; 14] = [
     "/usr/lib/locale/locale-archive",
     "/usr/lib/libicu.so.74 (deleted)",
     "/dev/shm/demo-buffers",
+    "/memfd:wayland-shm (deleted)",
 ];
 const EXE: u32 = 1;
 const HEAP: u32 = 2;
@@ -167,6 +168,7 @@ const LIBRARIES: u32 = 6;
 const LOCALE: u32 = 12;
 const DELETED_LIBRARY: u32 = 13;
 const SHM: u32 = 14;
+const MEMFD: u32 = 15;
 
 /// What a demo process maps beyond its common shape, so every mark (SPEC §3.1) shows.
 #[derive(Clone, Copy, Default)]
@@ -284,6 +286,9 @@ fn map(pid: u32, weight: u64, extras: Extras) -> Vec<Region> {
     if extras.shared {
         let len = m.size(2 << 20, 32 << 20);
         m.region(len, RW | Perms::SHARED, 77, SHM);
+        // A compositor buffer: shared, and named deleted by the kernel as every memfd is.
+        let len = m.size(1 << 20, 8 << 20);
+        m.region(len, RW | Perms::SHARED, 78, MEMFD);
     }
     if extras.deleted {
         m.file(300, DELETED_LIBRARY, 2);

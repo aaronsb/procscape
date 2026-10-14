@@ -44,7 +44,8 @@ pub enum Mark {
     None,
     /// Both writable and executable: JIT code, or a security smell.
     WriteExec,
-    /// A mapping of a file deleted since it was mapped.
+    /// A mapping of a real file deleted since it was mapped (not a `memfd` or shared memory,
+    /// which the kernel also names deleted).
     Deleted,
     /// Shared memory another process can see.
     Shared,
@@ -61,7 +62,7 @@ impl Mark {
     pub fn of(perms: Perms, class: Class) -> Self {
         if perms.write() && perms.exec() {
             Self::WriteExec
-        } else if class.deleted {
+        } else if class.unlinked_file {
             Self::Deleted
         } else if class.role == Role::Shared {
             Self::Shared
@@ -463,6 +464,29 @@ mod tests {
                 (Role::ReadOnly, Mark::Deleted),
                 (Role::Code, Mark::Deleted),
                 (Role::Code, Mark::WriteExec)
+            ]
+        );
+    }
+
+    #[test]
+    fn should_keep_marked_stripes_apart_when_cards_merge_at_the_cap() {
+        let stripe = |role, mark, bytes| Stripe { role, mark, bytes };
+        let card = |stripes| Card { start: 0, stripes };
+        let members = [
+            card(vec![stripe(Role::Code, Mark::WriteExec, 10)]),
+            card(vec![
+                stripe(Role::Code, Mark::None, 20),
+                stripe(Role::ReadOnly, Mark::None, 5),
+            ]),
+            card(vec![stripe(Role::Code, Mark::WriteExec, 1)]),
+        ];
+        let merged = Card::gathered(0x1000, &members);
+        assert_eq!(
+            merged.stripes,
+            [
+                stripe(Role::Code, Mark::None, 20),
+                stripe(Role::Code, Mark::WriteExec, 11),
+                stripe(Role::ReadOnly, Mark::None, 5),
             ]
         );
     }
