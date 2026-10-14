@@ -19,7 +19,7 @@ _Layout, rendering, interaction_
 | ADR | Title | Status |
 |-----|-------|--------|
 | [ADR-300](./viewer/ADR-300-card-slots-hold-by-address-range-until-the-tower-no-longer-fits.md) | Card slots hold by address range until the tower no longer fits | accepted |
-| [ADR-301](./viewer/ADR-301-buses-run-on-per-corridor-staircases-that-never-overlap.md) | Buses run on per-corridor staircases that never overlap | proposed |
+| [ADR-301](./viewer/ADR-301-buses-run-in-floor-trays-and-hump-over-each-other-at-crossings.md) | Buses run in floor trays along the gaps and hump over each other at crossings | proposed |
 
 ## Security
 _Privilege, exposure of other users' data, the local socket_
