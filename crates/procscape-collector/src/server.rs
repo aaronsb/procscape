@@ -10,7 +10,7 @@ use std::{
     io::{self, BufReader, Write},
     os::unix::net::UnixStream,
     sync::{
-        Arc,
+        Arc, Mutex,
         mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError},
     },
     thread,
@@ -36,12 +36,25 @@ type Frame = Arc<[u8]>;
 
 enum Event {
     Connected(UnixStream),
-    Request(u64, ClientFrame),
+    /// The viewer has requests waiting in its [`Pending`].
+    Request(u64),
     Gone(u64),
+}
+
+/// A viewer's requests, merged so a flood costs one queued event, never memory.
+#[derive(Default)]
+struct Pending {
+    signalled: bool,
+    resync: bool,
+    /// Whether a focus request arrived; `focus` then holds the latest one.
+    focus_requested: bool,
+    focus: Option<procscape_protocol::ProcessId>,
 }
 
 struct Viewer {
     queue: SyncSender<Frame>,
+    pending: Arc<Mutex<Pending>>,
+    focus: Option<procscape_protocol::ProcessId>,
     /// Kept to shut the socket down on eviction, which ends both of its threads.
     stream: UnixStream,
 }
@@ -75,12 +88,24 @@ fn accept_loop(bound: &Bound, events: &Sender<Event>) {
     }
 }
 
-/// Reads requests from one viewer until it disconnects.
-fn read_loop(id: u64, stream: UnixStream, events: &Sender<Event>) {
+/// Reads requests from one viewer until it disconnects, merging them into `pending` and
+/// signalling the state thread at most once until it has taken them.
+fn read_loop(id: u64, stream: UnixStream, pending: &Mutex<Pending>, events: &Sender<Event>) {
     let mut reader = BufReader::new(stream);
     let mut buf = Vec::new();
     while let Ok(frame) = framing::read_frame(&mut reader, &mut buf, MAX_CLIENT_FRAME) {
-        if events.send(Event::Request(id, frame)).is_err() {
+        let Ok(mut p) = pending.lock() else { break };
+        match frame {
+            ClientFrame::Resync => p.resync = true,
+            ClientFrame::Focus(target) => {
+                p.focus_requested = true;
+                p.focus = target;
+            }
+        }
+        let signal = !p.signalled;
+        p.signalled = true;
+        drop(p);
+        if signal && events.send(Event::Request(id)).is_err() {
             return;
         }
     }
@@ -138,13 +163,23 @@ impl Server {
         let reader = stream.try_clone()?;
         let writer = stream.try_clone()?;
         let events_tx = self.events_tx.clone();
+        let pending = Arc::new(Mutex::new(Pending::default()));
+        let reader_pending = Arc::clone(&pending);
         thread::Builder::new()
             .name(format!("viewer-{id}-read"))
-            .spawn(move || read_loop(id, reader, &events_tx))?;
+            .spawn(move || read_loop(id, reader, &reader_pending, &events_tx))?;
         thread::Builder::new()
             .name(format!("viewer-{id}-write"))
             .spawn(move || write_loop(writer, &rx))?;
-        self.viewers.insert(id, Viewer { queue, stream });
+        self.viewers.insert(
+            id,
+            Viewer {
+                queue,
+                pending,
+                focus: None,
+                stream,
+            },
+        );
         if self.verbose {
             eprintln!("viewer {id} connected at seq {}", self.state.seq());
         }
@@ -159,9 +194,38 @@ impl Server {
         }
     }
 
+    /// Takes a viewer's merged requests; returns whether it asked to resync.
+    fn take_requests(&mut self, id: u64) -> bool {
+        let Some(viewer) = self.viewers.get_mut(&id) else {
+            return false;
+        };
+        let Ok(mut p) = viewer.pending.lock() else {
+            return false;
+        };
+        let taken = std::mem::take(&mut *p);
+        drop(p);
+        // The focus tier arrives with milestone 7; until then a change of focus is noted only.
+        if taken.focus_requested && taken.focus != viewer.focus {
+            let target = taken.focus;
+            viewer.focus = target;
+            if self.verbose {
+                eprintln!("viewer {id} focus {target:?} (focus tier not built yet)");
+            }
+        }
+        taken.resync
+    }
+
     fn tick(&mut self) -> io::Result<()> {
         let delta = self.state.tick();
-        let frame = encode(&ServerFrame::Delta(delta), &mut self.scratch)?;
+        // A compacted path table renumbers paths, so every viewer starts again from a snapshot.
+        let frame = if self.state.compacted() {
+            if self.verbose {
+                eprintln!("path table compacted to {} paths", self.state.path_count());
+            }
+            self.snapshot()?
+        } else {
+            encode(&ServerFrame::Delta(delta), &mut self.scratch)?
+        };
         self.viewers
             .retain(|_, v| match v.queue.try_send(Arc::clone(&frame)) {
                 Ok(()) => true,
@@ -237,13 +301,9 @@ pub fn run(bound: Bound, interval: Duration, threads: usize, verbose: bool) -> i
         }
         match events.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
             Ok(Event::Connected(stream)) => log_error("connect", server.connect(stream)),
-            Ok(Event::Request(id, ClientFrame::Resync)) => {
-                resyncs.insert(id);
-            }
-            // The focus tier arrives with milestone 7; until then focus requests are noted only.
-            Ok(Event::Request(id, ClientFrame::Focus(target))) => {
-                if server.verbose {
-                    eprintln!("viewer {id} focus {target:?} (focus tier not built yet)");
+            Ok(Event::Request(id)) => {
+                if server.take_requests(id) {
+                    resyncs.insert(id);
                 }
             }
             Ok(Event::Gone(id)) => {

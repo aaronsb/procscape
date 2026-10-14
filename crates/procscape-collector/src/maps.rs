@@ -50,6 +50,17 @@ impl PathTable {
     pub fn len(&self) -> usize {
         self.paths.len()
     }
+
+    /// A table holding only the paths `regions` still use, with those regions renumbered.
+    /// Every path in the new table counts as already sent: a snapshot must follow.
+    pub fn compacted<'a>(&self, regions: impl Iterator<Item = &'a mut Region>) -> Self {
+        let mut table = Self::default();
+        for region in regions {
+            region.path = table.intern(self.get(region.path));
+        }
+        table.sent = table.paths.len();
+        table
+    }
 }
 
 /// Decodes the kernel's `\ooo` octal escapes (`seq_path` writes a newline as `\012`).
@@ -208,6 +219,25 @@ mod tests {
 ";
         let err = parse_maps(torn, &mut PathTable::default()).unwrap_err();
         assert!(err.contains("torn"), "{err}");
+    }
+
+    #[test]
+    fn should_compact_to_the_paths_still_in_use() {
+        let mut paths = PathTable::default();
+        let mut regions = parse_maps(MAPS, &mut paths).unwrap();
+        paths.intern("/gone/one");
+        paths.intern("/gone/two");
+        paths.take_new();
+        let before: Vec<String> = regions
+            .iter()
+            .map(|r| paths.get(r.path).to_owned())
+            .collect();
+
+        let compacted = paths.compacted(regions.iter_mut());
+        let after: Vec<&str> = regions.iter().map(|r| compacted.get(r.path)).collect();
+        assert_eq!(after, before);
+        assert!(!compacted.all().iter().any(|p| p.starts_with("/gone")));
+        assert_eq!(compacted.len(), paths.len() - 2);
     }
 
     #[test]

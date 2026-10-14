@@ -123,14 +123,15 @@ fn dump(cli: &Cli, interval: Duration) -> io::Result<()> {
             println!("pid {pid}: not found");
             return Ok(());
         };
-        println!("\npid {pid} {} {:?}", p.info.name, p.info.cmdline);
+        // Names and paths come from other users' processes: print them escaped.
+        println!("\npid {pid} {:?} {:?}", p.info.name, p.info.cmdline);
         match &p.maps {
             MapState::Regions(r) => {
                 for region in &r.0 {
                     let path = state.path(region.path);
                     let class = classify(region.perms, path, region.len());
                     println!(
-                        "{:012x}-{:012x} {} {:>10} {:<9} {:<15} {path}",
+                        "{:012x}-{:012x} {} {:>10} {:<9} {:<15} {path:?}",
                         region.start,
                         region.end,
                         region.perms,
@@ -147,6 +148,13 @@ fn dump(cli: &Cli, interval: Duration) -> io::Result<()> {
 }
 
 fn main() -> ExitCode {
+    // Capabilities make a core dump or a same-user ptrace a way into other processes' data.
+    if let Err(e) =
+        rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
+    {
+        eprintln!("procscape-collector: cannot mark the process non-dumpable: {e}");
+        return ExitCode::FAILURE;
+    }
     let cli = Cli::parse();
     if !(cli.interval.is_finite() && cli.interval >= 0.1) {
         eprintln!("procscape-collector: --interval must be at least 0.1 seconds");
