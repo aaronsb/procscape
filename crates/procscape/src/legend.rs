@@ -40,7 +40,8 @@ fn show(mut contexts: EguiContexts) -> Result {
     let ctx = contexts.ctx_mut()?;
     egui::Area::new(egui::Id::new("legend"))
         .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -12.0))
-        .interactable(false)
+        // Interactable, so egui reports the pointer over it and a click there selects nothing.
+        .interactable(true)
         .show(ctx, |ui| {
             egui::Frame::new()
                 .fill(egui::Color32::from_rgba_unmultiplied(3, 9, 14, 200))

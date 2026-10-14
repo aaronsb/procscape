@@ -1,30 +1,35 @@
 //! Selecting a tower (SPEC §15).
 //!
-//! A left click that barely moves selects the nearest tower under the pointer; a drag
-//! orbits instead. A click on empty floor, or `Esc` while orbiting, clears the selection, and
-//! so does the selected process exiting. A click over an egui panel never reaches the scene.
-//! Clicks, `Esc` and the dev socket all go through [`SelectRequest`], so they share one path.
+//! A left click whose pointer stays within 5 pixels of where it was pressed selects the
+//! nearest tower under the pointer; a drag orbits instead. A click on empty floor, or `Esc`
+//! while orbiting, clears the selection, and so does the selected process exiting. A press is
+//! dropped on any frame the camera flies or the pointer is over an egui area, so a click never
+//! reaches the scene through a panel or out of fly mode. Clicks, `Esc` and the dev socket all
+//! go through [`SelectRequest`], so they share one path.
 //!
 //! Picking tests the pointer's ray against each tower's box: its footprint by its widest box,
-//! from its floor to the top of its lid, wherever it stands now, so a tower on an upper floor
-//! or mid-glide picks where it is drawn.
+//! from its floor to the top of its lid as drawn ([`Extent`]), wherever it stands now, so a
+//! tower on an upper floor or mid-glide picks where it is drawn. A box around the camera is
+//! skipped: the tower it belongs to is not drawn from inside. The ray passes through the
+//! translucent slabs of upper floors.
 //!
 //! The selected tower is outlined by a wireframe box a little larger than the tower. The
 //! outline is one retained gizmo built once; selecting moves and scales it. Retained gizmos
 //! draw regardless of [`Visibility`], so the outline is hidden by removing its [`Gizmo`],
 //! which happens only when the selection changes.
 
-use bevy::{gizmos::retained::Gizmo, input::mouse::AccumulatedMouseMotion, prelude::*};
-use bevy_egui::input::egui_wants_any_pointer_input;
+use bevy::{gizmos::retained::Gizmo, prelude::*};
+use bevy_egui::input::EguiWantsInput;
 use procscape_protocol::ProcessId;
 
 use crate::{
-    camera::{CameraControl, OrbitCamera, not_flying},
+    camera::{CameraControl, FlyCamera, OrbitCamera, not_flying},
     palette,
-    towers::Tower,
+    towers::{Extent, FeedApplied, Tower},
 };
 
-/// Most a press may travel, in pixels, and still count as a click rather than a drag.
+/// Farthest the pointer may stray from where it was pressed, in logical pixels, for the press
+/// to count as a click rather than a drag.
 const CLICK_SLOP: f32 = 5.0;
 /// How far the outline stands off the tower on every side.
 const OUTLINE_MARGIN: f32 = 0.3;
@@ -50,7 +55,7 @@ pub enum SelectRequest {
     /// Select the tower under this viewport point, in logical pixels, or clear the selection
     /// when there is none.
     At(Vec2),
-    /// Select the tower of the process with this PID, if one stands.
+    /// Select the tower of the process with this PID; nothing changes when none stands.
     #[cfg_attr(not(feature = "dev"), allow(dead_code))] // only the dev socket selects by PID
     Pid(u32),
     /// Clear the selection.
@@ -74,13 +79,13 @@ impl Plugin for SelectPlugin {
                 (
                     // `Esc` while flying is the camera's: it leaves fly mode.
                     clear_on_escape.run_if(not_flying),
-                    click
-                        .run_if(not_flying)
-                        .run_if(not(egui_wants_any_pointer_input)),
+                    click,
                     apply_requests,
                 )
                     .chain()
-                    .before(CameraControl),
+                    .before(CameraControl)
+                    // Towers spawned by this frame's feed have no transform to pick by yet.
+                    .before(FeedApplied),
             )
             .add_systems(
                 PostUpdate,
@@ -89,37 +94,70 @@ impl Plugin for SelectPlugin {
     }
 }
 
-/// Where a press started and how far it has travelled.
-#[derive(Default)]
+/// A left press in progress: where it started, and whether the pointer has strayed past
+/// [`CLICK_SLOP`] from there.
+#[derive(Default, Debug, PartialEq)]
 struct Press {
-    down: bool,
-    travel: f32,
+    start: Option<Vec2>,
+    strayed: bool,
 }
 
-/// Turns a left press and release that barely moved into a [`SelectRequest::At`].
+/// One frame of the left button and the pointer, as [`Press::step`] reads it.
+struct PointerFrame {
+    pressed: bool,
+    released: bool,
+    cursor: Option<Vec2>,
+    /// The camera flies, or the pointer is over egui.
+    blocked: bool,
+}
+
+impl Press {
+    /// Advances the press by one frame, returning where a click landed when this frame ends
+    /// one. A blocked frame drops the press, so its release clicks nothing.
+    fn step(&mut self, frame: &PointerFrame) -> Option<Vec2> {
+        if frame.blocked {
+            *self = Self::default();
+            return None;
+        }
+        if frame.pressed {
+            *self = Self {
+                start: frame.cursor,
+                strayed: false,
+            };
+        }
+        let start = self.start?;
+        if frame
+            .cursor
+            .is_some_and(|at| at.distance(start) > CLICK_SLOP)
+        {
+            self.strayed = true;
+        }
+        if frame.released {
+            let strayed = self.strayed;
+            *self = Self::default();
+            return (!strayed).then_some(start);
+        }
+        None
+    }
+}
+
+/// Turns a left press and release that stayed in place into a [`SelectRequest::At`].
 fn click(
     buttons: Res<ButtonInput<MouseButton>>,
-    motion: Res<AccumulatedMouseMotion>,
     windows: Query<&Window>,
+    flying: Query<(), With<FlyCamera>>,
+    egui: Res<EguiWantsInput>,
     mut press: Local<Press>,
     mut requests: MessageWriter<SelectRequest>,
 ) {
-    if buttons.just_pressed(MouseButton::Left) {
-        *press = Press {
-            down: true,
-            travel: 0.0,
-        };
-    }
-    if press.down && buttons.pressed(MouseButton::Left) {
-        press.travel += motion.delta.length();
-    }
-    if press.down && buttons.just_released(MouseButton::Left) {
-        press.down = false;
-        if press.travel <= CLICK_SLOP
-            && let Some(at) = windows.iter().find_map(Window::cursor_position)
-        {
-            requests.write(SelectRequest::At(at));
-        }
+    let frame = PointerFrame {
+        pressed: buttons.just_pressed(MouseButton::Left),
+        released: buttons.just_released(MouseButton::Left),
+        cursor: windows.iter().find_map(Window::cursor_position),
+        blocked: !flying.is_empty() || egui.wants_any_pointer_input(),
+    };
+    if let Some(at) = press.step(&frame) {
+        requests.write(SelectRequest::At(at));
     }
 }
 
@@ -129,25 +167,26 @@ fn clear_on_escape(keys: Res<ButtonInput<KeyCode>>, mut requests: MessageWriter<
     }
 }
 
-/// Where `ray` first enters the box `lo..hi`, as a distance along it.
+/// Where `ray` enters the box `lo..hi`, as a distance along it; `None` when it misses, or
+/// starts inside.
 fn enter(ray: Ray3d, lo: Vec3, hi: Vec3) -> Option<f32> {
     let inverse = ray.direction.recip();
     let a = (lo - ray.origin) * inverse;
     let b = (hi - ray.origin) * inverse;
     let near = a.min(b).max_element();
     let far = a.max(b).min_element();
-    (near <= far && far >= 0.0).then_some(near.max(0.0))
+    (near <= far && near >= 0.0).then_some(near)
 }
 
-/// The tower box `ray` meets first: each tower given by its key, its ground point and its
+/// The tower box `ray` enters first: each tower given by its key, its ground point and its
 /// size.
-fn pick<K>(ray: Ray3d, towers: impl IntoIterator<Item = (K, Vec3, Tower)>) -> Option<K> {
+fn pick<K>(ray: Ray3d, towers: impl IntoIterator<Item = (K, Vec3, Extent)>) -> Option<K> {
     towers
         .into_iter()
-        .filter_map(|(key, ground, tower)| {
-            let half = Vec3::new(tower.width * 0.5, 0.0, tower.width * 0.5);
+        .filter_map(|(key, ground, size)| {
+            let half = Vec3::new(size.width * 0.5, 0.0, size.width * 0.5);
             let lo = ground - half;
-            let hi = ground + half + Vec3::Y * tower.height;
+            let hi = ground + half + Vec3::Y * size.height;
             enter(ray, lo, hi).map(|t| (t, key))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -158,7 +197,7 @@ fn apply_requests(
     mut requests: MessageReader<SelectRequest>,
     mut selected: ResMut<Selected>,
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
-    towers: Query<(Entity, &Tower, &GlobalTransform)>,
+    towers: Query<(Entity, &Tower, &Extent, &GlobalTransform)>,
 ) {
     for request in requests.read() {
         let next = match *request {
@@ -173,14 +212,17 @@ fn apply_requests(
                     ray,
                     towers
                         .iter()
-                        .map(|(root, tower, t)| ((root, tower.id), t.translation(), *tower)),
+                        .map(|(root, tower, size, t)| ((root, tower.id), t.translation(), *size)),
                 )
                 .map(|(root, id)| Selection { id, root })
             }
-            SelectRequest::Pid(pid) => towers
-                .iter()
-                .find(|(_, tower, _)| tower.id.pid == pid)
-                .map(|(root, tower, _)| Selection { id: tower.id, root }),
+            SelectRequest::Pid(pid) => {
+                let Some((root, tower, ..)) = towers.iter().find(|(_, t, ..)| t.id.pid == pid)
+                else {
+                    continue;
+                };
+                Some(Selection { id: tower.id, root })
+            }
             SelectRequest::Clear => None,
         };
         selected.set_if_neq(Selected(next));
@@ -193,11 +235,11 @@ fn spawn_outline(mut commands: Commands, mut assets: ResMut<Assets<GizmoAsset>>)
     commands.spawn((Outline(assets.add(cube)), Transform::default()));
 }
 
-/// The outline's transform around a tower standing at `ground`: a unit cube scaled to the
-/// tower and its margin.
-fn around(ground: Vec3, tower: &Tower) -> Transform {
-    let size = Vec3::new(tower.width, tower.height, tower.width) + 2.0 * OUTLINE_MARGIN;
-    Transform::from_translation(ground + Vec3::Y * tower.height * 0.5).with_scale(size)
+/// The outline's transform around a tower of `size` standing at `ground`: a unit cube scaled
+/// to the tower and its margin.
+fn around(ground: Vec3, size: Extent) -> Transform {
+    let scale = Vec3::new(size.width, size.height, size.width) + 2.0 * OUTLINE_MARGIN;
+    Transform::from_translation(ground + Vec3::Y * size.height * 0.5).with_scale(scale)
 }
 
 /// Keeps the outline on the selected tower, and clears the selection once its tower is gone.
@@ -205,7 +247,7 @@ fn around(ground: Vec3, tower: &Tower) -> Transform {
 fn outline(
     mut commands: Commands,
     mut selected: ResMut<Selected>,
-    roots: Query<(&Tower, &Transform), Without<Outline>>,
+    roots: Query<(&Extent, &Transform), Without<Outline>>,
     mut outlines: Query<(Entity, &Outline, &mut Transform, Has<Gizmo>)>,
 ) {
     let Ok((entity, outline, mut transform, drawn)) = outlines.single_mut() else {
@@ -213,8 +255,8 @@ fn outline(
     };
     let mut shown = false;
     if let Some(selection) = selected.0 {
-        if let Ok((tower, at)) = roots.get(selection.root) {
-            transform.set_if_neq(around(at.translation, tower));
+        if let Ok((size, at)) = roots.get(selection.root) {
+            transform.set_if_neq(around(at.translation, *size));
             shown = true;
         } else {
             selected.0 = None;
@@ -239,8 +281,13 @@ mod tests {
     use super::*;
     use procscape_layout::{Point, Spot};
 
-    fn tower(pid: u32, width: f32, height: f32) -> Tower {
-        Tower {
+    fn size(width: f32, height: f32) -> Extent {
+        Extent { width, height }
+    }
+
+    /// A tower root for process `pid`, `width` wide and `height` tall.
+    fn root(pid: u32, width: f32, height: f32) -> (Tower, Extent) {
+        let tower = Tower {
             id: ProcessId {
                 pid,
                 start_ticks: 1,
@@ -252,7 +299,8 @@ mod tests {
             category: 0,
             width,
             height,
-        }
+        };
+        (tower, size(width, height))
     }
 
     fn down_from(origin: Vec3, toward: Vec3) -> Ray3d {
@@ -264,8 +312,8 @@ mod tests {
         let eye = Vec3::new(-50.0, 10.0, 0.0);
         let ray = down_from(eye, Vec3::new(50.0, 2.0, 0.0));
         let towers = [
-            (2, Vec3::new(20.0, 0.0, 0.0), tower(2, 2.0, 8.0)),
-            (1, Vec3::new(0.0, 0.0, 0.0), tower(1, 2.0, 8.0)),
+            (2, Vec3::new(20.0, 0.0, 0.0), size(2.0, 8.0)),
+            (1, Vec3::new(0.0, 0.0, 0.0), size(2.0, 8.0)),
         ];
         assert_eq!(pick(ray, towers), Some(1));
     }
@@ -275,15 +323,15 @@ mod tests {
         // Straight down over two stacked towers: the one on the floor above is met first.
         let ray = down_from(Vec3::new(0.0, 100.0, 0.0), Vec3::new(0.0, 20.0, 0.0));
         let towers = [
-            (1, Vec3::new(0.0, 0.0, 0.0), tower(1, 2.0, 8.0)),
-            (2, Vec3::new(0.0, 18.0, 0.0), tower(2, 2.0, 8.0)),
+            (1, Vec3::new(0.0, 0.0, 0.0), size(2.0, 8.0)),
+            (2, Vec3::new(0.0, 18.0, 0.0), size(2.0, 8.0)),
         ];
         assert_eq!(pick(ray, towers), Some(2));
     }
 
     #[test]
     fn should_miss_beside_a_tower_and_above_its_lid() {
-        let t = || [(1, Vec3::ZERO, tower(1, 2.0, 8.0))];
+        let t = || [(1, Vec3::ZERO, size(2.0, 8.0))];
         let beside = down_from(Vec3::new(1.5, 50.0, 0.0), Vec3::new(1.5, 0.0, 0.0));
         assert_eq!(pick(beside, t()), None);
         let over = down_from(Vec3::new(-50.0, 9.0, 0.0), Vec3::new(50.0, 9.0, 0.0));
@@ -296,66 +344,167 @@ mod tests {
         );
     }
 
-    fn app() -> App {
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins)
-            .init_resource::<Selected>()
-            .add_message::<SelectRequest>()
-            .add_systems(Update, (apply_requests, outline).chain());
-        app.world_mut()
-            .spawn((Outline(Handle::default()), Transform::default()));
-        app
+    #[test]
+    fn should_pick_past_a_tower_the_camera_stands_inside() {
+        let ray = down_from(Vec3::new(0.0, 4.0, 0.0), Vec3::new(20.0, 4.0, 0.0));
+        let towers = [
+            (1, Vec3::ZERO, size(2.0, 8.0)),
+            (2, Vec3::new(20.0, 0.0, 0.0), size(2.0, 8.0)),
+        ];
+        assert_eq!(pick(ray, towers), Some(2));
+    }
+
+    fn frame(pressed: bool, released: bool, cursor: f32, blocked: bool) -> PointerFrame {
+        PointerFrame {
+            pressed,
+            released,
+            cursor: Some(Vec2::new(100.0 + cursor, 100.0)),
+            blocked,
+        }
+    }
+
+    /// Steps a fresh press through `frames`, returning every click.
+    fn clicks(frames: &[PointerFrame]) -> Vec<Vec2> {
+        let mut press = Press::default();
+        frames.iter().filter_map(|f| press.step(f)).collect()
     }
 
     #[test]
-    fn should_select_by_pid_and_outline_the_tower() {
-        let mut app = app();
-        let t = tower(7, 2.0, 8.0);
-        let root = app
-            .world_mut()
-            .spawn((
-                t,
-                Transform::from_xyz(10.0, 18.0, 4.0),
-                GlobalTransform::default(),
-            ))
-            .id();
-        app.world_mut().write_message(SelectRequest::Pid(7));
-        app.update();
+    fn should_click_where_pressed_when_the_pointer_stays_within_the_slop() {
+        let at = Vec2::new(100.0, 100.0);
         assert_eq!(
-            app.world().resource::<Selected>().0,
-            Some(Selection { id: t.id, root })
+            clicks(&[frame(true, true, 0.0, false)]),
+            [at],
+            "within one frame"
         );
+        assert_eq!(
+            clicks(&[
+                frame(true, false, 0.0, false),
+                frame(false, false, 4.0, false),
+                frame(false, true, 1.0, false),
+            ]),
+            [at]
+        );
+    }
+
+    #[test]
+    fn should_not_click_after_a_drag_even_one_that_returns() {
+        assert!(
+            clicks(&[
+                frame(true, false, 0.0, false),
+                frame(false, false, 6.0, false),
+                frame(false, true, 0.0, false),
+            ])
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn should_drop_a_press_on_a_blocked_frame() {
+        // Pressed in orbit, released after flying or over a panel.
+        assert!(
+            clicks(&[
+                frame(true, false, 0.0, false),
+                frame(false, false, 0.0, true),
+                frame(false, true, 0.0, false),
+            ])
+            .is_empty()
+        );
+        assert!(clicks(&[frame(true, true, 0.0, true)]).is_empty());
+        assert!(
+            clicks(&[frame(false, true, 0.0, false)]).is_empty(),
+            "a release with no press"
+        );
+    }
+
+    /// The select plugin as the viewer wires it, with the input it reads.
+    fn app() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, SelectPlugin))
+            .init_resource::<Assets<GizmoAsset>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<EguiWantsInput>();
+        app
+    }
+
+    fn outlined(app: &mut App) -> (Transform, bool) {
         let (at, drawn) = app
             .world_mut()
             .query_filtered::<(&Transform, Has<Gizmo>), With<Outline>>()
             .single(app.world())
             .unwrap();
+        (*at, drawn)
+    }
+
+    /// An app with process 7's tower standing and selected.
+    fn selected_app() -> (App, Selection) {
+        let mut app = app();
+        let (tower, extent) = root(7, 2.0, 8.0);
+        let at = Transform::from_xyz(10.0, 18.0, 4.0);
+        let root = app
+            .world_mut()
+            .spawn((tower, extent, at, GlobalTransform::default()))
+            .id();
+        app.world_mut().write_message(SelectRequest::Pid(7));
+        app.update();
+        (app, Selection { id: tower.id, root })
+    }
+
+    #[test]
+    fn should_select_by_pid_and_outline_the_tower() {
+        let (mut app, selection) = selected_app();
+        assert_eq!(app.world().resource::<Selected>().0, Some(selection));
+        let (at, drawn) = outlined(&mut app);
         assert!(drawn);
         assert_eq!(at.translation, Vec3::new(10.0, 22.0, 4.0));
         assert_eq!(at.scale, Vec3::new(2.6, 8.6, 2.6));
     }
 
     #[test]
-    fn should_clear_the_selection_when_its_tower_goes() {
-        let mut app = app();
-        let root = app
-            .world_mut()
-            .spawn((
-                tower(7, 2.0, 8.0),
-                Transform::default(),
-                GlobalTransform::default(),
-            ))
-            .id();
-        app.world_mut().write_message(SelectRequest::Pid(7));
+    fn should_keep_the_selection_when_no_tower_has_the_pid() {
+        let (mut app, selection) = selected_app();
+        app.world_mut().write_message(SelectRequest::Pid(8));
         app.update();
-        app.world_mut().despawn(root);
+        assert_eq!(app.world().resource::<Selected>().0, Some(selection));
+    }
+
+    #[test]
+    fn should_clear_the_selection_when_its_tower_goes() {
+        let (mut app, selection) = selected_app();
+        assert!(outlined(&mut app).1, "drawn before the tower goes");
+        app.world_mut().despawn(selection.root);
         app.update();
         assert_eq!(app.world().resource::<Selected>().0, None);
-        let drawn = app
+        assert!(!outlined(&mut app).1, "the outline is no longer drawn");
+    }
+
+    fn press_escape(app: &mut App) {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release(KeyCode::Escape);
+        keys.clear();
+        keys.press(KeyCode::Escape);
+        app.update();
+    }
+
+    #[test]
+    fn should_clear_on_escape_while_orbiting_but_not_while_flying() {
+        let (mut app, selection) = selected_app();
+        let camera = app
             .world_mut()
-            .query_filtered::<Has<Gizmo>, With<Outline>>()
-            .single(app.world())
-            .unwrap();
-        assert!(!drawn, "the outline is no longer drawn");
+            .spawn(FlyCamera {
+                yaw: 0.0,
+                pitch: 0.0,
+            })
+            .id();
+        press_escape(&mut app);
+        assert_eq!(
+            app.world().resource::<Selected>().0,
+            Some(selection),
+            "Esc leaves fly mode instead"
+        );
+        app.world_mut().entity_mut(camera).remove::<FlyCamera>();
+        press_escape(&mut app);
+        assert_eq!(app.world().resource::<Selected>().0, None);
     }
 }

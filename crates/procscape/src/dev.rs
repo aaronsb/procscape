@@ -16,8 +16,8 @@
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
 //! | `fly <x> <y> <z> <yaw> <pitch>`, `fly on` or `fly off` | enters fly mode at that pose or from the current view (as `F` does), or returns to orbit; fly pitch is look elevation, negative looking down (the opposite sense to `orbit`'s) |
 //! | `look <pid> [<distance>]` | points the camera at that process's tower, from 40 away by default |
-//! | `select <pid>` or `select none` | selects that process's tower, or clears the selection |
-//! | `click <x> <y>` | clicks the scene at that viewport point, in logical pixels, as a left click does |
+//! | `select <pid>` or `select none` | selects that process's tower, or clears the selection; an error when no tower has that pid |
+//! | `click <x> <y>` | picks at that viewport point, in logical pixels, as a click there would, without a real click's egui and fly-mode checks |
 //! | `rearrange` | asks the collector link for a fresh layout |
 //! | `quit` | exits the viewer |
 //!
@@ -448,6 +448,9 @@ fn handle_requests(
                 Err(e) => error_reply(&e),
             }),
             ("select" | "click", args) => Some(match parse_select(verb, args) {
+                Ok(SelectRequest::Pid(pid)) if !towers.iter().any(|(t, _)| t.id.pid == pid) => {
+                    error_reply(&format!("no tower for pid {pid}"))
+                }
                 Ok(request) => {
                     select.write(request);
                     ok_reply()
