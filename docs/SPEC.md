@@ -185,7 +185,7 @@ The look is an old mainframe's racks of memory cards, stacked and stylized, neve
 - Each family is split into spatial clusters by linking members within one grid step (|dx| ≤ 30, |dy| ≤ 34, |dz| ≤ one floor). A stray member never stretches a hull; clusters of 3+ get one.
 - The hull is the convex hull of the members' tower corners padded by 2 — slanted faces where rows are ragged. Translucent fill (~5%) and edges (~40%) in the category color.
 - One label per hull: `family ×N`. Members show their own labels only when the camera is close (< 45) or they are selected.
-- Members are ordered by PID and step through a narrow brightness ramp (±1/6 around the base) so identical towers read as a sequence.
+- Members are ordered by PID and step through a narrow brightness ramp so identical towers read as a sequence: from colors scaled a sixth toward black to colors mixed a sixth toward white, evenly. Mixing toward white never clips a bright channel, so every member keeps its category's hue.
 
 ## 9. Connections: buses beneath the floor
 

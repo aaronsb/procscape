@@ -38,20 +38,49 @@ pub const SLAB: Color = Color::srgb_u8(0x10, 0x26, 0x33);
 /// How far a family's ramp reaches either side of the base brightness (SPEC §8).
 const RAMP: f32 = 1.0 / 6.0;
 
-/// Each family member's brightness: members in PID order step evenly from `1 − 1/6` to
-/// `1 + 1/6`, so identical towers read as a sequence (SPEC §8). Processes outside a family
-/// are absent and keep brightness 1.
+/// Each family member's shade: members in PID order step evenly from `−1/6` (toward black)
+/// to `+1/6` (toward white), so identical towers read as a sequence (SPEC §8). Processes
+/// outside a family are absent, at shade 0.
 #[must_use]
 #[allow(clippy::cast_precision_loss)]
 pub fn family_shades(families: &[Family]) -> HashMap<ProcessId, f32> {
     let mut shades = HashMap::new();
-    for family in families {
+    for family in families.iter().filter(|f| f.members.len() >= 2) {
         let mut members = family.members.clone();
         members.sort_unstable();
-        let last = members.len().saturating_sub(1).max(1) as f32;
+        let last = (members.len() - 1) as f32;
         for (i, id) in members.into_iter().enumerate() {
-            shades.insert(id, 1.0 + RAMP * (2.0 * i as f32 / last - 1.0));
+            shades.insert(id, RAMP * (2.0 * i as f32 / last - 1.0));
         }
     }
     shades
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(pid: u32, start_ticks: u64) -> ProcessId {
+        ProcessId { pid, start_ticks }
+    }
+
+    #[test]
+    fn should_ramp_a_family_by_pid_whatever_its_order_or_start_times() {
+        // Listed out of order, with start times that would order them differently.
+        let family = Family {
+            category: 0,
+            name: "worker".into(),
+            members: vec![id(30, 1), id(10, 5), id(40, 2), id(20, 9)],
+        };
+        let shades = family_shades(&[family]);
+        for (member, eighteenths) in [
+            (id(10, 5), -3.0),
+            (id(20, 9), -1.0),
+            (id(30, 1), 1.0),
+            (id(40, 2), 3.0),
+        ] {
+            let got = shades[&member];
+            assert!((got - eighteenths / 18.0).abs() < 1e-6, "{member:?}: {got}");
+        }
+    }
 }

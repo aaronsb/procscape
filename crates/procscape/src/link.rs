@@ -147,7 +147,7 @@ impl Mirror {
             cards: stacked.cards,
             stack: stacked.stack,
             at: self.placement.place(&node),
-            shade: self.shades.get(&id).copied().unwrap_or(1.0),
+            shade: self.shade(id),
         })
     }
 
@@ -177,29 +177,34 @@ impl Mirror {
         self.layouts.clear();
     }
 
+    /// A process's place in its family's brightness ramp; 0 outside a family.
+    fn shade(&self, id: ProcessId) -> f32 {
+        self.shades.get(&id).copied().unwrap_or(0.0)
+    }
+
     /// Takes new families: keeps them and their shades, and returns the processes whose
-    /// shade changed.
+    /// shade changed. Shades come from one deterministic computation, so an unchanged
+    /// shade compares exactly equal.
+    #[allow(clippy::float_cmp)]
     fn set_families(&mut self, families: Vec<Family>) -> Vec<ProcessId> {
-        let shades = palette::family_shades(&families);
-        let mut changed: Vec<ProcessId> = shades
-            .iter()
-            .filter(|&(id, s)| self.shades.get(id) != Some(s))
-            .map(|(&id, _)| id)
-            .chain(
-                self.shades
-                    .keys()
-                    .filter(|id| !shades.contains_key(id))
-                    .copied(),
-            )
+        let old = std::mem::replace(&mut self.shades, palette::family_shades(&families));
+        let mut changed: Vec<ProcessId> = old
+            .keys()
+            .chain(self.shades.keys())
+            .copied()
+            .filter(|id| old.get(id).copied().unwrap_or(0.0) != self.shade(*id))
             .collect();
         changed.sort_unstable();
+        changed.dedup();
         self.families = families;
-        self.shades = shades;
         changed
     }
 
     /// The upper floors, the families, and the towers whose shade the families changed,
-    /// each when it differs from what was last sent.
+    /// each when it differs from what was last sent. Specs built earlier in the same tick
+    /// used the old shades; the restyled towers sent here correct them. A process the
+    /// layout has not placed yet is left out: placing it here would skip the parents-first
+    /// order, and after a delta that did not fit it would be placed before the resync.
     fn layers_changed(&mut self) -> [Option<FeedEvent>; 3] {
         let floors = self.placement.upper_floors();
         let floors = (floors != self.floors).then(|| {
@@ -213,8 +218,12 @@ impl Mirror {
             let families = procscape_layout::families(&nodes);
             (families != self.families).then(|| {
                 let changed = self.set_families(families.clone());
+                let placed: Vec<ProcessId> = changed
+                    .into_iter()
+                    .filter(|&id| self.placement.spot(id).is_some())
+                    .collect();
                 let specs: Vec<TowerSpec> =
-                    changed.into_iter().filter_map(|id| self.spec(id)).collect();
+                    placed.into_iter().filter_map(|id| self.spec(id)).collect();
                 shaded = Some(FeedEvent::Upsert(specs));
                 FeedEvent::Families(families)
             })
@@ -538,7 +547,7 @@ pub fn rearrange_on_key(keys: Res<ButtonInput<KeyCode>>, link: Res<Link>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use procscape_protocol::{ProcessInfo, ProcessStats};
+    use procscape_protocol::{MapChange, ProcessInfo, ProcessStats};
 
     fn pid(n: u32) -> ProcessId {
         ProcessId {
@@ -762,10 +771,10 @@ mod tests {
         let shade =
             |towers: &[TowerSpec], n: u32| towers.iter().find(|t| t.id == pid(n)).map(|t| t.shade);
         // Members step through the ramp in PID order; others keep the base brightness.
-        assert_eq!(shade(&towers, 10), Some(5.0 / 6.0));
-        assert_eq!(shade(&towers, 11), Some(1.0));
-        assert_eq!(shade(&towers, 12), Some(7.0 / 6.0));
-        assert_eq!(shade(&towers, 1), Some(1.0));
+        assert_eq!(shade(&towers, 10), Some(-1.0 / 6.0));
+        assert_eq!(shade(&towers, 11), Some(0.0));
+        assert_eq!(shade(&towers, 12), Some(1.0 / 6.0));
+        assert_eq!(shade(&towers, 1), Some(0.0));
         let unchanged = mirror.layers_changed();
         assert!(unchanged.iter().all(Option::is_none), "nothing changed");
 
@@ -783,11 +792,77 @@ mod tests {
         });
         let [_, families, shaded] = mirror.layers_changed();
         assert!(matches!(families, Some(FeedEvent::Families(ref f)) if f.is_empty()));
-        // The two left return to the base brightness, and are sent again.
+        // Of the two left, only the one whose shade moved returns to the base, and is sent.
         let Some(FeedEvent::Upsert(towers)) = shaded else {
             panic!("former members are restyled: {shaded:?}");
         };
         let ids: Vec<(ProcessId, f32)> = towers.iter().map(|t| (t.id, t.shade)).collect();
-        assert_eq!(ids, [(pid(10), 1.0), (pid(11), 1.0)]);
+        assert_eq!(ids, [(pid(10), 0.0)]);
+    }
+
+    /// A delta adding these processes and changing no map.
+    fn arrivals(records: Vec<ProcessRecord>, maps: Vec<(ProcessId, MapChange)>) -> Delta {
+        Delta {
+            seq: 1,
+            base: 0,
+            captured_at_ms: 0,
+            new_paths: Vec::new(),
+            added: records,
+            info: Vec::new(),
+            stats: Vec::new(),
+            maps,
+            exited: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn should_shift_every_members_shade_when_a_lower_pid_joins() {
+        let mut mirror = Mirror::default();
+        mirror.processes.insert(pid(1), record(1, None, "systemd"));
+        for n in [20, 30, 40] {
+            let r = record(n, Some(1), "worker");
+            mirror.processes.insert(r.info.id, r);
+        }
+        mirror.relayout();
+        let applied = mirror.apply(arrivals(vec![record(10, Some(1), "worker")], Vec::new()));
+        mirror.settle(applied.added);
+        let [_, _, Some(FeedEvent::Upsert(towers))] = mirror.layers_changed() else {
+            panic!("the family's shades are sent again");
+        };
+        // 40 stays at the top of the ramp, so it alone is not sent again.
+        let ids: Vec<u32> = towers.iter().map(|t| t.id.pid).collect();
+        assert_eq!(ids, [10, 20, 30]);
+        for (tower, eighteenths) in towers.iter().zip([-3.0, -1.0, 1.0]) {
+            assert!((tower.shade - eighteenths / 18.0).abs() < 1e-6, "{tower:?}");
+        }
+        assert!((mirror.shade(pid(40)) - 3.0 / 18.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn should_not_place_arrivals_from_a_delta_that_did_not_fit() {
+        let mut mirror = Mirror::default();
+        mirror.processes.insert(pid(1), record(1, None, "systemd"));
+        mirror.relayout();
+        // A parent and its three workers arrive with a splice onto a map that has no
+        // regions, so the delta does not fit and a resync will follow.
+        let mut records = vec![record(50, Some(1), "pool")];
+        records.extend((51..54).map(|n| record(n, Some(50), "worker")));
+        let broken = MapChange::Splice {
+            keep_front: 1,
+            keep_back: 0,
+            middle: procscape_protocol::Regions(Vec::new()),
+        };
+        let applied = mirror.apply(arrivals(records, vec![(pid(1), broken)]));
+        assert!(!applied.fits);
+        let [_, _, shaded] = mirror.layers_changed();
+        assert!(
+            matches!(shaded, Some(FeedEvent::Upsert(ref t)) if t.is_empty()),
+            "{shaded:?}"
+        );
+        assert_eq!(
+            mirror.placement.spot(pid(51)),
+            None,
+            "placed by the resync instead"
+        );
     }
 }

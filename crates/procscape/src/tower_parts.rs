@@ -62,7 +62,8 @@ fn rgb(color: Color) -> [u8; 3] {
     [r, g, b]
 }
 
-/// A tower's colors: its category, at its brightness in a family's ramp (SPEC §7, §8).
+/// A tower's colors: its category, at its place in a family's brightness ramp (SPEC §7,
+/// §8).
 #[derive(Clone, Copy)]
 struct Tone {
     category: [u8; 3],
@@ -91,9 +92,19 @@ impl Tone {
         }))
     }
 
+    /// Leans a color toward black or white by the shade. Mixing toward white never clips a
+    /// bright channel, so the brightest member keeps its hue.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn shaded(self, rgb: [u8; 3]) -> [u8; 3] {
-        rgb.map(|c| (f32::from(c) * self.shade).round().clamp(0.0, 255.0) as u8)
+        rgb.map(|c| {
+            let c = f32::from(c);
+            let lit = if self.shade < 0.0 {
+                c * (1.0 + self.shade)
+            } else {
+                c + (255.0 - c) * self.shade
+            };
+            lit.round().clamp(0.0, 255.0) as u8
+        })
     }
 }
 
@@ -229,7 +240,7 @@ mod tests {
                 at: Point::default(),
                 floor: 0,
             },
-            shade: 1.0,
+            shade: 0.0,
         }
     }
 
@@ -259,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    fn should_scale_every_color_of_a_tower_by_its_shade() {
+    fn should_lean_every_color_of_a_tower_toward_black_or_white_by_its_shade() {
         let colors = |shade: f32| -> Vec<u32> {
             let mut tower = spec(vec![library()], vec![slot(0.0, 2.0, false)]);
             tower.shade = shade;
@@ -267,11 +278,11 @@ mod tests {
             parts(&tower, &mut out);
             out.iter().map(|p| p.tag & 0xff_ffff).collect()
         };
-        let (base, dim, bright) = (colors(1.0), colors(0.5), colors(1.5));
-        // The lid in the graphics category, #ff5fa8: halved, and raised to at most 255.
+        let (base, dim, bright) = (colors(0.0), colors(-0.5), colors(0.5));
+        // The lid in the graphics category, #ff5fa8: halfway to black, and halfway to white.
         assert_eq!(base.last(), Some(&0xff_5f_a8));
         assert_eq!(dim.last(), Some(&0x80_30_54));
-        assert_eq!(bright.last(), Some(&0xff_8f_fc));
+        assert_eq!(bright.last(), Some(&0xff_af_d4));
         assert!(
             base.iter().zip(&dim).all(|(b, d)| b != d),
             "the stripes dim too"
@@ -340,7 +351,7 @@ mod tests {
             faceted::tag_value(
                 Tone {
                     category: rgb(palette::CATEGORIES[0]),
-                    shade: 1.0,
+                    shade: 0.0,
                 }
                 .stripe(Role::Code),
                 0

@@ -286,7 +286,7 @@ pub fn feed(tx: &Sender<FeedEvent>) {
                 cards: stacked.cards,
                 stack: stacked.stack,
                 at: placement.spot(n.id)?,
-                shade: shades.get(&n.id).copied().unwrap_or(1.0),
+                shade: shades.get(&n.id).copied().unwrap_or(0.0),
             })
         })
         .collect();
