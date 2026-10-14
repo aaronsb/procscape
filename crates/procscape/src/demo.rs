@@ -11,6 +11,7 @@ use procscape_protocol::{PathId, Perms, ProcessId, Region};
 use crate::{
     cards::{self, Card},
     category,
+    slots::Layout,
     towers::{FeedEvent, TowerSpec},
 };
 
@@ -275,12 +276,13 @@ pub fn feed(tx: &Sender<FeedEvent>) {
         .iter()
         .zip(cards)
         .filter_map(|(n, cards)| {
+            let (_, stacked) = Layout::new(cards, reference);
             Some(TowerSpec {
                 id: n.id,
                 name: n.name.clone(),
                 category: n.category,
-                stack: cards::stack(&cards, reference),
-                cards,
+                cards: stacked.cards,
+                stack: stacked.stack,
                 at: placement.spot(n.id)?,
             })
         })

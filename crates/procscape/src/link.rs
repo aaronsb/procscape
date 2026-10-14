@@ -31,6 +31,7 @@ use procscape_protocol::{
 use crate::{
     cards::{self, Card},
     category,
+    slots::{Layout, Stacked},
     towers::{FeedEvent, TowerSpec},
 };
 
@@ -83,6 +84,8 @@ struct Mirror {
     /// The volume rule's reference size, set at each full layout (SPEC §7); `None` while
     /// no process has a readable map.
     reference: Option<f64>,
+    /// Each tower's slots, kept until it is laid out afresh (ADR-300).
+    layouts: HashMap<ProcessId, Layout>,
     placement: Placement,
     /// Upper floors last sent to the tower system.
     floors: Vec<UpperFloor>,
@@ -134,16 +137,31 @@ impl Mirror {
     /// The tower for one process whose cards are already built.
     fn spec_with(&mut self, id: ProcessId, cards: Vec<Card>) -> Option<TowerSpec> {
         let node = Self::node(self.processes.get(&id)?);
-        // Without a reference no process has cards, and an empty stack ignores it.
-        let stack = cards::stack(&cards, self.reference.unwrap_or(1.0));
+        let stacked = self.stacked(id, cards);
         Some(TowerSpec {
             id,
             name: node.name.clone(),
             category: node.category,
-            cards,
-            stack,
+            cards: stacked.cards,
+            stack: stacked.stack,
             at: self.placement.place(&node),
         })
+    }
+
+    /// A tower's cards in its kept slots, or laid out afresh when it has none or they no
+    /// longer fit (ADR-300).
+    fn stacked(&mut self, id: ProcessId, cards: Vec<Card>) -> Stacked {
+        if cards.is_empty() {
+            self.layouts.remove(&id);
+        } else if let Some(stacked) = self.layouts.get_mut(&id).and_then(|l| l.restack(&cards)) {
+            return stacked;
+        }
+        // Without a reference no process has cards, and an empty stack ignores it.
+        let (layout, stacked) = Layout::new(cards, self.reference.unwrap_or(1.0));
+        if !stacked.cards.is_empty() {
+            self.layouts.insert(id, layout);
+        }
+        stacked
     }
 
     /// Sets the volume rule's reference size so the median tower stands at the nominal
@@ -152,6 +170,8 @@ impl Mirror {
         let cards: Vec<Vec<Card>> = self.processes.values().map(|p| self.cards(p)).collect();
         let towers: Vec<&[Card]> = cards.iter().map(Vec::as_slice).collect();
         self.reference = cards::calibrate(&towers);
+        // Kept slots were sized under the old reference.
+        self.layouts.clear();
     }
 
     /// The upper floors and the families, each when it differs from what was last sent.
@@ -186,6 +206,7 @@ impl Mirror {
             .collect();
         let towers: Vec<&[Card]> = cards.values().map(Vec::as_slice).collect();
         self.reference = cards::calibrate(&towers);
+        self.layouts.clear();
         let nodes: Vec<Node> = self.processes.values().map(Self::node).collect();
         self.placement = Placement::full(&nodes);
         self.families = procscape_layout::families(&nodes);
@@ -228,6 +249,7 @@ impl Mirror {
             .collect();
         for id in &gone {
             self.placement.remove(*id);
+            self.layouts.remove(id);
         }
         // Anything without a spot is new, including processes a failed delta added just
         // before this resync; they are placed parents first like any newcomer.
@@ -291,6 +313,7 @@ impl Mirror {
         for id in &delta.exited {
             self.processes.remove(id);
             self.placement.remove(*id);
+            self.layouts.remove(id);
         }
         self.seq = delta.seq;
         Applied {
@@ -580,6 +603,108 @@ mod tests {
             "{:?}",
             spec.stack
         );
+    }
+
+    /// A map of one-page anonymous regions at these page numbers.
+    fn pages(pages: &[u64]) -> MapState {
+        use procscape_protocol::{Perms, Region, Regions};
+        MapState::Regions(Regions(
+            pages
+                .iter()
+                .map(|&p| Region {
+                    start: p << 12,
+                    end: (p + 1) << 12,
+                    perms: Perms(Perms::READ | Perms::WRITE),
+                    offset: 0,
+                    dev: 0,
+                    inode: 0,
+                    path: PathId::NONE,
+                })
+                .collect(),
+        ))
+    }
+
+    fn slots(spec: &TowerSpec) -> Vec<Option<u64>> {
+        spec.cards
+            .iter()
+            .map(|c| c.as_ref().map(|c| c.start))
+            .collect()
+    }
+
+    #[test]
+    fn should_keep_a_towers_slots_across_map_changes_until_rearrange() {
+        let mut mirror = Mirror::default();
+        let mut zsh = record(2, None, "zsh");
+        zsh.maps = pages(&[1, 3, 5]);
+        mirror.processes.insert(zsh.info.id, zsh.clone());
+        mirror.relayout();
+
+        zsh.maps = pages(&[1, 5]);
+        mirror.processes.insert(zsh.info.id, zsh.clone());
+        let spec = mirror.spec(pid(2)).unwrap();
+        assert_eq!(slots(&spec), [Some(0x1000), None, Some(0x5000)]);
+
+        let [FeedEvent::Reset(towers), _, _] = mirror.relayout() else {
+            panic!("a full layout resets every tower");
+        };
+        assert_eq!(
+            slots(&towers[0]),
+            [Some(0x1000), Some(0x5000)],
+            "R closes holes"
+        );
+
+        // An exited process takes its slots with it.
+        mirror.apply(Delta {
+            seq: 1,
+            base: 0,
+            captured_at_ms: 0,
+            new_paths: Vec::new(),
+            added: Vec::new(),
+            info: Vec::new(),
+            stats: Vec::new(),
+            maps: Vec::new(),
+            exited: vec![pid(2)],
+        });
+        assert!(mirror.layouts.is_empty());
+    }
+
+    #[test]
+    fn should_lay_a_tower_out_afresh_when_its_map_returns_after_going_empty() {
+        let mut mirror = Mirror::default();
+        let mut zsh = record(2, None, "zsh");
+        zsh.maps = pages(&[1, 3, 5]);
+        mirror.processes.insert(zsh.info.id, zsh.clone());
+        mirror.relayout();
+
+        zsh.maps = MapState::Empty;
+        mirror.processes.insert(zsh.info.id, zsh.clone());
+        assert!(mirror.spec(pid(2)).unwrap().cards.is_empty());
+        zsh.maps = pages(&[1, 5]);
+        mirror.processes.insert(zsh.info.id, zsh);
+        let spec = mirror.spec(pid(2)).unwrap();
+        assert_eq!(slots(&spec), [Some(0x1000), Some(0x5000)], "no hole kept");
+    }
+
+    #[test]
+    fn should_drop_the_slots_of_processes_a_resync_no_longer_lists() {
+        let mut mirror = Mirror::default();
+        for n in [2, 3] {
+            let mut r = record(n, None, "zsh");
+            r.maps = pages(&[1, 3]);
+            mirror.processes.insert(r.info.id, r);
+        }
+        mirror.relayout();
+        let mut kept = record(2, None, "zsh");
+        kept.maps = pages(&[1, 3]);
+        mirror.adopt(Snapshot {
+            seq: 9,
+            captured_at_ms: 0,
+            paths: Vec::new(),
+            processes: vec![kept],
+        });
+        let mut ids: Vec<ProcessId> = mirror.layouts.keys().copied().collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [pid(2)]);
     }
 
     #[test]

@@ -28,11 +28,12 @@ use procscape_protocol::ProcessId;
 
 use crate::{
     camera::OrbitCamera,
-    cards::{Card, Stack},
+    cards::Card,
     faceted::{Faceted, FacetedMaterial},
     hulls::Families,
     scene::FloorBounds,
     slabs::UpperFloors,
+    slots::Stack,
     tower_parts::{Finish, Part, parts},
 };
 
@@ -50,9 +51,10 @@ pub struct TowerSpec {
     pub name: String,
     /// Category index into [`crate::palette::CATEGORIES`].
     pub category: usize,
-    /// Cards bottom to top; empty for a process without a readable map.
-    pub cards: Vec<Card>,
-    /// Where each card sits, under the volume rule.
+    /// One entry per slot, bottom to top: a card, or `None` where one unmapped (ADR-300).
+    /// Empty for a process without a readable map.
+    pub cards: Vec<Option<Card>>,
+    /// Where each slot sits, under the volume rule.
     pub stack: Stack,
     /// Where the layout put it.
     pub at: Spot,
@@ -428,7 +430,8 @@ fn glide(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cards::{Slot, Stripe};
+    use crate::cards::Stripe;
+    use crate::slots::Slot;
     use procscape_layout::Point;
     use procscape_protocol::classify::Role;
     use std::sync::mpsc;
@@ -474,7 +477,7 @@ mod tests {
                 slots,
                 clipped: false,
             },
-            cards,
+            cards: cards.into_iter().map(Some).collect(),
             at,
         }
     }
