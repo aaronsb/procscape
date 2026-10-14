@@ -34,6 +34,12 @@ struct Cli {
     #[arg(long, default_value_t = 4)]
     threads: usize,
 
+    /// Send other users' memory maps with absolute addresses. By default their addresses are
+    /// made relative to each process's first region, which keeps layout exact without
+    /// revealing their address-space randomization (SPEC §2).
+    #[arg(long)]
+    raw_addresses: bool,
+
     /// Log each tick to stderr.
     #[arg(long, short)]
     verbose: bool,
@@ -59,7 +65,7 @@ fn mib(bytes: usize) -> f64 {
 }
 
 fn dump(cli: &Cli, interval: Duration) -> io::Result<()> {
-    let mut state = State::new(cli.threads);
+    let mut state = State::new(cli.threads, cli.raw_addresses);
     let started = Instant::now();
     state.tick();
     let first_ms = started.elapsed().as_secs_f64() * 1e3;
@@ -172,7 +178,7 @@ fn main() -> ExitCode {
                     "procscape-collector listening on {}",
                     bound.path().display()
                 );
-                server::run(bound, interval, cli.threads, cli.verbose)
+                server::run(bound, interval, cli.threads, cli.raw_addresses, cli.verbose)
             })
     };
     match result {

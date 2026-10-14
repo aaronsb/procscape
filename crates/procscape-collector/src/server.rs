@@ -260,7 +260,13 @@ fn log_error(what: &str, result: io::Result<()>) {
 ///
 /// # Errors
 /// Fails if the accept thread cannot be started or the hello frame cannot be encoded.
-pub fn run(bound: Bound, interval: Duration, threads: usize, verbose: bool) -> io::Result<()> {
+pub fn run(
+    bound: Bound,
+    interval: Duration,
+    threads: usize,
+    raw_addresses: bool,
+    verbose: bool,
+) -> io::Result<()> {
     let (events_tx, events) = mpsc::channel();
     {
         let events_tx = events_tx.clone();
@@ -273,11 +279,12 @@ pub fn run(bound: Bound, interval: Duration, threads: usize, verbose: bool) -> i
         &ServerFrame::Hello {
             version: PROTOCOL_VERSION,
             collector_pid: std::process::id(),
+            raw_addresses,
         },
         &mut scratch,
     )?;
     let mut server = Server {
-        state: State::new(threads),
+        state: State::new(threads, raw_addresses),
         viewers: HashMap::new(),
         next_id: 0,
         scratch,
@@ -348,7 +355,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("collector.sock");
         let bound = local_socket::bind(&path).unwrap();
-        thread::spawn(move || run(bound, Duration::from_millis(200), 2, false));
+        thread::spawn(move || run(bound, Duration::from_millis(200), 2, false, false));
         (dir, path)
     }
 

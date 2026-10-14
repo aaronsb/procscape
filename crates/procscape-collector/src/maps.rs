@@ -132,6 +132,17 @@ fn parse_line(line: &[u8], paths: &mut PathTable) -> Option<Region> {
     })
 }
 
+/// Makes addresses relative to the first region, keeping sizes, order and gaps exact.
+pub fn rebase(regions: &mut [Region]) {
+    let Some(base) = regions.first().map(|r| r.start) else {
+        return;
+    };
+    for region in regions {
+        region.start -= base;
+        region.end -= base;
+    }
+}
+
 /// Parses a whole `maps` file. Fails on the first malformed line, naming it, and on regions
 /// out of order or overlapping: the kernel writes `maps` in chunks, so a map that changes
 /// mid-read can come back torn. The next tick reads it again.
@@ -209,6 +220,22 @@ mod tests {
         assert_eq!(first.len(), paths.len());
         parse_maps(MAPS, &mut paths).unwrap();
         assert!(paths.take_new().is_empty());
+    }
+
+    #[test]
+    fn should_rebase_keeping_sizes_order_and_gaps() {
+        let mut paths = PathTable::default();
+        let original = parse_maps(MAPS, &mut paths).unwrap();
+        let mut rebased = original.clone();
+        rebase(&mut rebased);
+        assert_eq!(rebased[0].start, 0);
+        for (a, b) in original.iter().zip(&rebased) {
+            assert_eq!((a.len(), a.perms, a.path), (b.len(), b.perms, b.path));
+        }
+        for (a, b) in original.windows(2).zip(rebased.windows(2)) {
+            assert_eq!(a[1].start - a[0].end, b[1].start - b[0].end);
+        }
+        rebase(&mut []);
     }
 
     #[test]

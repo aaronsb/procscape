@@ -14,7 +14,7 @@ use procscape_protocol::{
 };
 
 use crate::{
-    maps::{PathTable, parse_maps},
+    maps::{PathTable, parse_maps, rebase},
     procfs::{self, Buffers, MapsRead, Observed},
 };
 
@@ -52,6 +52,10 @@ pub struct State {
     /// Set when the last tick compacted the table; viewers then need a snapshot, not a delta.
     compacted: bool,
     hasher: RandomState,
+    /// Send other users' maps with absolute addresses instead of rebasing them.
+    raw_addresses: bool,
+    /// The collector's own uid; processes not wholly owned by it are other users'.
+    uid: u32,
     seq: u64,
     threads: usize,
     page_size: u64,
@@ -77,13 +81,15 @@ fn list_pids() -> Vec<u32> {
 
 impl State {
     /// An empty state that reads `/proc` with `threads` reader threads.
-    pub fn new(threads: usize) -> Self {
+    pub fn new(threads: usize, raw_addresses: bool) -> Self {
         Self {
             entries: HashMap::new(),
             paths: PathTable::default(),
             compact_at: COMPACT_FLOOR,
             compacted: false,
             hasher: RandomState::new(),
+            raw_addresses,
+            uid: rustix::process::getuid().as_raw(),
             seq: 0,
             threads: threads.max(1),
             page_size: rustix::param::page_size() as u64,
@@ -220,8 +226,14 @@ impl State {
         let (maps, new_hash) = match o.maps {
             MapsRead::Same => (None, None),
             MapsRead::Changed { hash, raw } => {
+                let foreign = info.uid != self.uid || info.euid != self.uid;
                 let state = match parse_maps(&raw, &mut self.paths) {
-                    Ok(regions) => MapState::Regions(Regions(regions)),
+                    Ok(mut regions) => {
+                        if foreign && !self.raw_addresses {
+                            rebase(&mut regions);
+                        }
+                        MapState::Regions(Regions(regions))
+                    }
                     Err(e) => MapState::Unreadable(e),
                 };
                 (Some(state), Some(Some(hash)))
@@ -297,7 +309,7 @@ mod tests {
 
     #[test]
     fn should_see_this_process_and_then_report_only_changes() {
-        let mut state = State::new(2);
+        let mut state = State::new(2, false);
         let first = state.tick();
         let me = std::process::id();
         let mine = first
@@ -323,7 +335,7 @@ mod tests {
 
     #[test]
     fn should_snapshot_every_known_process_with_parents_resolved() {
-        let mut state = State::new(2);
+        let mut state = State::new(2, false);
         state.tick();
         let snap = state.snapshot();
         assert_eq!(snap.seq, 1);

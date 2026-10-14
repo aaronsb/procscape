@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 pub use regions::{Perms, Region, Regions, decode_dev, encode_dev};
 
 /// Protocol version carried in [`ServerFrame::Hello`]; bumped on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// A process identity. PID reuse yields a new identity because the start time differs.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -303,6 +303,9 @@ pub enum ServerFrame {
         version: u32,
         /// Collector process id.
         collector_pid: u32,
+        /// Whether other users' maps carry absolute addresses; when false their addresses
+        /// are relative to each process's first region (SPEC §2, exposure).
+        raw_addresses: bool,
     },
     /// Full state.
     Snapshot(Snapshot),
