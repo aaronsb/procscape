@@ -85,6 +85,7 @@ mod tests {
         let hello = ServerFrame::Hello {
             version: PROTOCOL_VERSION,
             collector_pid: 42,
+            raw_addresses: false,
         };
         let focus = ClientFrame::Focus(Some(ProcessId {
             pid: 7,
@@ -125,9 +126,10 @@ mod tests {
         let hello = ServerFrame::Hello {
             version: 3,
             collector_pid: 1,
+            raw_addresses: true,
         };
         write_frame(&mut wire, &hello, &mut Vec::new()).unwrap();
-        // Discriminant 0, then version and pid as one-byte varints.
-        assert_eq!(&wire[4..], &[0, 3, 1]);
+        // Discriminant 0, then version and pid as one-byte varints, then the flag.
+        assert_eq!(&wire[4..], &[0, 3, 1, 1]);
     }
 }

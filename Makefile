@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help build fmt lint test check preview headless
+.PHONY: help build fmt lint test check preview headless hooks
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-8s\033[0m %s\n", $$1, $$2}'
@@ -25,3 +25,6 @@ preview: ## Run the viewer in a window with the dev control socket
 
 headless: ## Run the viewer offscreen (1600x900) with the dev control socket
 	cargo run -p procscape --features dev -- --headless 1600x900
+
+hooks: ## Run make lint before every commit in this clone
+	git config core.hooksPath .githooks
