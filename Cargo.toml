@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+members = ["crates/procscape-protocol", "crates/procscape-collector", "crates/procscape"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+publish = false
+
+[workspace.dependencies]
+procscape-protocol = { path = "crates/procscape-protocol" }
+serde = { version = "1.0.229", features = ["derive"] }
+postcard = { version = "1.1.3", features = ["use-std"] }
+rustix = { version = "1.1.5", features = ["net", "fs", "process"] }
+bevy = "0.20.0"
+bevy_egui = "0.43.1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+
+# Bevy is slow unoptimized; optimize dependencies, keep our own code quick to build.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
