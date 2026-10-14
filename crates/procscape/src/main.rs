@@ -1,7 +1,135 @@
 //! `procscape`: the unprivileged viewer that renders the process landscape.
 
-use bevy::prelude::*;
+// Bevy systems take their parameters by value, and scene math turns counts into f32 freely.
+#![allow(clippy::needless_pass_by_value, clippy::cast_precision_loss)]
 
-fn main() {
-    App::new().add_plugins(DefaultPlugins).run();
+mod camera;
+#[cfg(feature = "dev")]
+mod dev;
+mod palette;
+mod scene;
+
+use std::time::Duration;
+
+use bevy::{
+    app::ScheduleRunnerPlugin,
+    camera::RenderTarget,
+    diagnostic::FrameTimeDiagnosticsPlugin,
+    prelude::*,
+    render::render_resource::TextureFormat,
+    window::{ExitCondition, WindowRef},
+    winit::WinitPlugin,
+};
+use clap::{Parser, Subcommand};
+
+/// Command-line interface of the viewer.
+#[derive(Parser, Debug)]
+#[command(version, about)]
+struct Cli {
+    /// Render offscreen at the given size, e.g. 1600x900, with no window (for scripted capture).
+    #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = parse_size)]
+    headless: Option<UVec2>,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Send one command to a running viewer's dev control socket and print the reply.
+    #[cfg(feature = "dev")]
+    Dev {
+        /// The command and its arguments, e.g. `screenshot /tmp/shot.png`.
+        #[arg(required = true, trailing_var_arg = true)]
+        words: Vec<String>,
+    },
+}
+
+fn parse_size(s: &str) -> Result<UVec2, String> {
+    let (w, h) = s
+        .split_once('x')
+        .ok_or_else(|| format!("expected WIDTHxHEIGHT, got {s:?}"))?;
+    let w: u32 = w.parse().map_err(|e| format!("width: {e}"))?;
+    let h: u32 = h.parse().map_err(|e| format!("height: {e}"))?;
+    if w == 0 || h == 0 {
+        return Err("width and height must be non-zero".into());
+    }
+    Ok(UVec2::new(w, h))
+}
+
+/// Where the main camera draws, and so what a screenshot captures.
+#[derive(Resource, Clone)]
+pub struct ViewTarget(pub RenderTarget);
+
+fn main() -> AppExit {
+    let cli = Cli::parse();
+
+    #[cfg(feature = "dev")]
+    if let Some(Command::Dev { words }) = &cli.command {
+        return dev::client(&words.join(" "));
+    }
+
+    let mut app = App::new();
+    if let Some(size) = cli.headless {
+        app.add_plugins((
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: None,
+                    exit_condition: ExitCondition::DontExit,
+                    ..default()
+                })
+                .disable::<WinitPlugin>(),
+            ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(1.0 / 60.0)),
+        ));
+        let image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
+        let handle = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+        app.insert_resource(ViewTarget(RenderTarget::Image(handle.into())));
+    } else {
+        app.add_plugins(DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "procscape".into(),
+                ..default()
+            }),
+            ..default()
+        }));
+        app.insert_resource(ViewTarget(RenderTarget::Window(WindowRef::Primary)));
+    }
+
+    app.add_plugins((
+        FrameTimeDiagnosticsPlugin::default(),
+        scene::ScenePlugin,
+        camera::OrbitCameraPlugin,
+    ));
+
+    #[cfg(feature = "dev")]
+    app.add_plugins(dev::DevControlPlugin);
+
+    app.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_size;
+    use bevy::math::UVec2;
+
+    #[test]
+    fn should_parse_width_and_height() {
+        assert_eq!(parse_size("1600x900"), Ok(UVec2::new(1600, 900)));
+    }
+
+    #[test]
+    fn should_reject_malformed_or_zero_sizes() {
+        for bad in [
+            "",
+            "1600",
+            "1600x",
+            "x900",
+            "0x900",
+            "1600x0",
+            "-1x9",
+            "16 00x900",
+        ] {
+            assert!(parse_size(bad).is_err(), "{bad:?} should be rejected");
+        }
+    }
 }

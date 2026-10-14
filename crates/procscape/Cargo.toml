@@ -11,6 +11,12 @@ license.workspace = true
 procscape-protocol.workspace = true
 bevy.workspace = true
 bevy_egui.workspace = true
+clap.workspace = true
+rustix = { workspace = true, optional = true }
+
+[features]
+# Development control socket for screenshots and scripted evaluation. Never enabled in release builds.
+dev = ["dep:rustix"]
 
 [lints]
 workspace = true

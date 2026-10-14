@@ -21,7 +21,19 @@ cargo build --workspace
 cargo clippy --workspace --all-targets
 ```
 
-Status: pre-alpha; nothing runs yet beyond empty binaries.
+## Preview
+
+The viewer currently draws a synthetic field of 1,040 towers (the reference process count) until it can read the collector.
+
+```sh
+make preview     # window, with the dev control socket
+make headless    # offscreen 1600x900, with the dev control socket
+scripts/capture shot.png [WIDTHxHEIGHT] [orbit <yaw> <pitch> <distance> [<x> <y> <z>]]
+```
+
+Builds with the `dev` feature listen on `$XDG_RUNTIME_DIR/procscape/viewer-dev.sock` (user-only) and answer one-line requests: `ping`, `state`, `wait <frames>`, `screenshot <absolute path>`, `orbit ...`, `quit`. Send one with `procscape dev <request>`. Release builds leave the feature out.
+
+Status: pre-alpha. The collector is an empty binary; the viewer renders demo data.
 
 ## License
 
