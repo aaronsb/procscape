@@ -1,4 +1,4 @@
-//! Wire types, framing and the region classifier shared by `procscape-collector` and the
+//! Wire types, framing, user-private sockets and the region classifier shared by `procscape-collector` and the
 //! `procscape` viewer (SPEC §3).
 //!
 //! Frames are a little-endian `u32` length followed by a `postcard` payload ([`framing`]).
@@ -6,6 +6,7 @@
 
 pub mod classify;
 pub mod framing;
+pub mod local_socket;
 mod regions;
 
 use serde::{Deserialize, Serialize};

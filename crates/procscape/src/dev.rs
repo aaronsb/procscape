@@ -1,9 +1,8 @@
 //! Development control socket for scripted evaluation (cargo feature `dev`).
 //!
 //! The viewer listens on `$PROCSCAPE_DEV_SOCKET`, or `$XDG_RUNTIME_DIR/procscape/viewer-dev.sock`
-//! when that is unset. The socket's directory must be a real directory owned by this user with
-//! mode `0700`; the socket is `0600`, held under an exclusive lock, and accepts only peers with
-//! this uid. The client checks the server's uid the same way. There is no network listener.
+//! when that is unset, through [`local_socket`]: a private `0700` directory, a `0600` socket under
+//! an exclusive lock, and a uid check at both ends. There is no network listener.
 //! Failing to set up the socket stops the viewer, so a script never drives some other viewer.
 //!
 //! Each request is one line of at most 4 KiB; each reply is one line of JSON.
@@ -20,14 +19,9 @@
 //! A screenshot may be written anywhere this user can write; the socket admits only this user.
 
 use std::{
-    env,
     fmt::Write as _,
-    fs::{self, File},
     io::{self, BufRead, BufReader, Read as _, Write as _},
-    os::unix::{
-        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-        net::{UnixListener, UnixStream},
-    },
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -43,6 +37,7 @@ use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
+use procscape_protocol::local_socket::{self, Bound};
 
 use crate::{
     ViewTarget,
@@ -68,7 +63,7 @@ impl Plugin for DevControlPlugin {
         let socket = socket_path().and_then(|path| serve(&path, tx));
         match socket {
             Ok(socket) => {
-                info!("dev control socket at {}", socket.path.display());
+                info!("dev control socket at {}", socket.0.path().display());
                 app.insert_resource(socket);
             }
             Err(e) => {
@@ -94,106 +89,30 @@ struct Request {
 #[derive(Resource)]
 struct Requests(Mutex<Receiver<Request>>);
 
-/// The bound socket and the lock that makes it ours. Dropping it removes the socket file.
+/// The bound socket; dropping it with the app removes the socket file.
 #[derive(Resource)]
-struct SocketFile {
-    path: PathBuf,
-    _lock: File,
-}
-
-impl Drop for SocketFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
+struct SocketFile(Bound);
 
 /// Outstanding `wait` requests: start frame, frames to wait, reply.
 #[derive(Resource, Default)]
 struct PendingWaits(Vec<(u32, u32, Sender<String>)>);
 
 fn socket_path() -> io::Result<PathBuf> {
-    if let Some(path) = env::var_os("PROCSCAPE_DEV_SOCKET") {
-        return Ok(PathBuf::from(path));
-    }
-    let runtime = env::var_os("XDG_RUNTIME_DIR").ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            "neither PROCSCAPE_DEV_SOCKET nor XDG_RUNTIME_DIR is set",
-        )
-    })?;
-    Ok(PathBuf::from(runtime)
-        .join("procscape")
-        .join("viewer-dev.sock"))
+    local_socket::default_path("PROCSCAPE_DEV_SOCKET", "viewer-dev.sock")
 }
 
-/// Creates `dir` if missing, then insists it is a real directory owned by `uid` with mode 0700.
-fn private_dir(dir: &Path, uid: u32) -> io::Result<()> {
-    match fs::DirBuilder::new().mode(0o700).create(dir) {
-        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
-        _ => {}
-    }
-    let meta = fs::symlink_metadata(dir)?;
-    if !meta.file_type().is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "{} must be a directory owned by uid {uid} with mode 0700",
-                dir.display()
-            ),
-        ));
-    }
-    Ok(())
-}
-
-/// Locks, binds and starts the accept loop. Fails if another viewer holds the socket.
+/// Binds the socket and starts the accept loop. Fails if another viewer holds the socket.
 fn serve(path: &Path, tx: Sender<Request>) -> io::Result<SocketFile> {
-    let uid = rustix::process::getuid();
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    private_dir(dir, uid.as_raw())?;
-
-    let mut lock_path = path.as_os_str().to_owned();
-    lock_path.push(".lock");
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(&lock_path)?;
-    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
-        |_| {
-            io::Error::new(
-                io::ErrorKind::AddrInUse,
-                format!("another viewer holds {}", path.display()),
-            )
-        },
-    )?;
-
-    // Holding the lock, anything left at the path is stale; remove it only if it is a socket.
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_socket() => fs::remove_file(path)?,
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("{} exists and is not a socket", path.display()),
-            ));
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    let listener = UnixListener::bind(path)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-
+    let bound = local_socket::bind(path)?;
+    let listener = bound.listener.try_clone()?;
     let live = Arc::new(AtomicUsize::new(0));
     thread::Builder::new()
         .name("dev-control".into())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
-                let same_user = rustix::net::sockopt::socket_peercred(&stream)
-                    .is_ok_and(|cred| cred.uid == uid);
-                if !same_user || live.load(Ordering::Acquire) >= MAX_CONNECTIONS {
+                if !local_socket::peer_is_current_user(&stream)
+                    || live.load(Ordering::Acquire) >= MAX_CONNECTIONS
+                {
                     continue;
                 }
                 live.fetch_add(1, Ordering::AcqRel);
@@ -210,10 +129,7 @@ fn serve(path: &Path, tx: Sender<Request>) -> io::Result<SocketFile> {
                 }
             }
         })?;
-    Ok(SocketFile {
-        path: path.to_path_buf(),
-        _lock: lock,
-    })
+    Ok(SocketFile(bound))
 }
 
 /// Serves one client: one request per line, one reply per line, in order.
@@ -420,15 +336,7 @@ fn release_waits(mut waits: ResMut<PendingWaits>, frame: Res<FrameCount>) {
 /// Sends one request to a running viewer and prints its reply.
 pub fn client(request: &str) -> AppExit {
     let result = socket_path().and_then(|path| {
-        let mut stream = UnixStream::connect(&path)
-            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
-        let server = rustix::net::sockopt::socket_peercred(&stream)?;
-        if server.uid != rustix::process::getuid() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("{} is served by another user", path.display()),
-            ));
-        }
+        let mut stream = local_socket::connect(&path)?;
         stream.set_read_timeout(Some(REPLY_TIMEOUT + Duration::from_secs(5)))?;
         writeln!(stream, "{request}")?;
         let mut reply = String::new();

@@ -4887,7 +4887,6 @@ dependencies = [
  "bevy_egui",
  "clap",
  "procscape-protocol",
- "rustix 1.1.5",
 ]
 
 [[package]]
@@ -4903,6 +4902,7 @@ name = "procscape-protocol"
 version = "0.1.0"
 dependencies = [
  "postcard",
+ "rustix 1.1.5",
  "serde",
 ]
 
