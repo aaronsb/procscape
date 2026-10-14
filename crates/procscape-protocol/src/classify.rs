@@ -2,7 +2,8 @@
 
 use crate::Perms;
 
-/// What a region is for; drives its color.
+/// What a region is for; drives its color. A new role goes into [`Role::ALL`] as well as
+/// [`Role::index`]: tallies sized by `ALL` are indexed by `index`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Role {
     /// No read, write or execute permission.

@@ -294,6 +294,11 @@ fn panel(
         return Ok(());
     };
     let ctx = contexts.ctx_mut()?;
+    // The status lock is taken and released before the slot's, so the panel never holds both.
+    let unavailable = match &*link.status.lock().unwrap_or_else(PoisonError::into_inner) {
+        LinkStatus::Down(reason) => Some(format!("Collector unavailable: {reason}")),
+        _ => None,
+    };
     let slot = link.details.lock();
     let details = shown(slot.as_ref(), selection.id);
     let name = names.get(selection.root).map_or("", Name::as_str);
@@ -308,14 +313,9 @@ fn panel(
             ui.set_width(PANEL_WIDTH);
             match details {
                 Some(details) => facts(ui, details),
-                None => match &*link.status.lock().unwrap_or_else(PoisonError::into_inner) {
-                    LinkStatus::Down(reason) => {
-                        ui.weak(format!("Collector unavailable: {reason}"));
-                    }
-                    _ => {
-                        ui.weak("Reading…");
-                    }
-                },
+                None => {
+                    ui.weak(unavailable.as_deref().unwrap_or("Reading…"));
+                }
             }
         });
     if !open {

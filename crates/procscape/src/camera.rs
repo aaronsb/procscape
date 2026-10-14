@@ -295,21 +295,26 @@ const MAX_PITCH: f32 = 1.5;
 const MIN_DISTANCE: f32 = 5.0;
 const MAX_DISTANCE: f32 = 5_000.0;
 
-/// Whether an egui panel holds the current mouse gesture: one pressed over a panel stays the
-/// panel's until every button is up, and one pressed over the scene stays the camera's even as
-/// the pointer crosses a panel.
+/// Whether an egui panel holds the current mouse gesture: one that began over a panel stays
+/// the panel's until every button is up, and one that began over the scene stays the camera's
+/// even as the pointer crosses a panel. A gesture begins with the first button pressed while
+/// none was held; pressing another button joins it.
 #[derive(Default, Debug)]
-struct PanelGesture(bool);
+struct PanelGesture {
+    panel: bool,
+    held: bool,
+}
 
 impl PanelGesture {
     /// Advances by one frame; whether drags this frame move the camera.
     fn camera_drags(&mut self, pressed: bool, any_down: bool, over_panel: bool) -> bool {
-        if pressed {
-            self.0 = over_panel;
+        if pressed && !self.held {
+            self.panel = over_panel;
         } else if !any_down {
-            self.0 = false;
+            self.panel = false;
         }
-        !self.0
+        self.held = any_down;
+        !self.panel
     }
 }
 
@@ -485,5 +490,9 @@ mod tests {
         assert!(!g.camera_drags(true, true, true));
         assert!(!g.camera_drags(false, true, false));
         assert!(g.camera_drags(false, false, false), "released");
+        // Panning from the scene, a second button pressed over a panel joins the pan.
+        assert!(g.camera_drags(true, true, false));
+        assert!(g.camera_drags(true, true, true));
+        assert!(g.camera_drags(false, true, true));
     }
 }
