@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # One-shot capture: start a private headless viewer, let it settle, screenshot, quit.
-# Usage: scripts/capture [--size WIDTHxHEIGHT] OUT.png [orbit <yaw> <pitch> <distance> [<x> <y> <z>]]
+# Usage: scripts/capture [--demo] [--size WIDTHxHEIGHT] OUT.png [<dev request words>...]
 set -euo pipefail
 
 size=1600x900
-if [[ ${1:-} == --size ]]; then
-    size=${2:?--size needs WIDTHxHEIGHT}
-    shift 2
-fi
+viewer_args=()
+while [[ ${1:-} == --* ]]; do
+    case $1 in
+        --demo) viewer_args+=(--demo); shift ;;
+        --size) size=${2:?--size needs WIDTHxHEIGHT}; shift 2 ;;
+        *) echo "unknown option $1" >&2; exit 2 ;;
+    esac
+done
 out=$(realpath -m -- "${1:?usage: scripts/capture [--size WxH] OUT.png [orbit ...]}")
 shift
 
@@ -18,7 +22,7 @@ cargo build -q -p procscape --features dev
 # A socket of our own, so this run can never reach another viewer.
 run=$(mktemp -d)
 export PROCSCAPE_DEV_SOCKET=$run/viewer.sock
-"$bin" --headless "$size" >"${out%.*}.log" 2>&1 &
+"$bin" --headless "$size" "${viewer_args[@]}" >"${out%.*}.log" 2>&1 &
 viewer=$!
 trap 'kill "$viewer" 2>/dev/null || true; rm -rf "$run"' EXIT
 

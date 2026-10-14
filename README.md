@@ -29,7 +29,7 @@ make preview                              # viewer in a window, connected to the
 cargo run -p procscape-collector -- --dump --pid $$   # measured summary and one classified map
 ```
 
-Unprivileged, the collector reads only your own processes' memory maps; other users' processes appear with their maps marked unreadable. It needs `cap_sys_ptrace` and `cap_dac_read_search` to read them all (SPEC §2). The window title shows the link state. `procscape --demo` draws a synthetic field of 1,040 towers instead.
+Unprivileged, the collector reads only your own processes' memory maps; other users' processes appear with their maps marked unreadable. It needs `cap_sys_ptrace` and `cap_dac_read_search` to read them all (SPEC §2). The window title shows the link state and how many towers sit outside their block; `R` rearranges. `procscape --demo` lays out a synthetic machine of 1,040 processes instead.
 
 ## Preview and capture
 

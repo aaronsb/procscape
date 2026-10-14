@@ -171,9 +171,39 @@ pub fn of(name: &str) -> usize {
         .map_or(OTHER, |(category, _)| *category)
 }
 
+/// The family name (SPEC §6): the name without per-instance suffixes. Text after the first
+/// `/` goes (`migration/12`), then a trailing `_N` or `-N`, then digits after a letter
+/// (`kswapd0`). A dotted version such as `python3.10` is kept.
+pub fn family(name: &str) -> String {
+    let base = name.split('/').next().unwrap_or(name);
+    let digits_from = |s: &str| s.len() - s.bytes().rev().take_while(u8::is_ascii_digit).count();
+    let cut = digits_from(base);
+    if cut == base.len() || cut == 0 {
+        return base.to_owned();
+    }
+    match base.as_bytes()[cut - 1] {
+        b'_' | b'-' if cut > 1 => base[..cut - 1].to_owned(),
+        b'.' => base.to_owned(),
+        c if c.is_ascii_alphabetic() => base[..cut].to_owned(),
+        _ => base.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_strip_per_instance_suffixes_from_family_names() {
+        assert_eq!(family("migration/12"), "migration");
+        assert_eq!(family("kworker/3:1-mm_percpu_wq"), "kworker");
+        assert_eq!(family("kswapd0"), "kswapd");
+        assert_eq!(family("scsi_eh_4"), "scsi_eh");
+        assert_eq!(family("card1-crtc-2"), "card1-crtc");
+        assert_eq!(family("python3.10"), "python3.10");
+        assert_eq!(family("zsh"), "zsh");
+        assert_eq!(family("1234"), "1234");
+    }
 
     #[test]
     fn should_classify_examples_from_the_spec() {

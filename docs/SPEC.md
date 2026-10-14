@@ -104,20 +104,31 @@ Lesson from the reference: rebuilding everything per snapshot cost 150–250 ms 
 
 ## 5. Layout
 
-Coordinates: z is up. Units are arbitrary; the numbers below are the tuned values.
+Coordinates: `x` across, `y` in depth (children toward `+y`), and a floor index; floors are 18 apart. Units are arbitrary; the numbers below are the tuned values. The layout lives in the `procscape-layout` crate, independent of the renderer.
 
-**Tower footprint:** nominal 2.2 × 2.2, height 8 (plus lid); section 7's volume rule varies both per card.
+**Cells and gaps:** a tower occupies a 9.6 × 13 cell (nominal footprint 2.2 × 2.2, height 8 plus lid; section 7's volume rule varies both). Packed parts are 6 apart between siblings, family blocks and leaves on one floor, and 18 apart between category sub-cubes, between leaves on stacked floors, and between root trees.
 
-**Spacing:** neighbor pitch 9.6 (x) by 13 (y); gap between sibling blocks 6; gap between root trees 18; gap inside stacked blocks 18; gap between category sub-cubes 18. Doubled spacing was confirmed as more legible.
+**Tree layout:**
 
-**Tree layout:** each process sits above-front of its children's block; children start one row (y pitch) behind the parent. Root trees wrap into staggered rows; `kthreadd` is placed first.
+- Each parent stands one cell row in front of its children's block, on the same floor, centred over it.
+- Children that have children are their own subtrees; a parent's childless children form one leaf block standing where the first of them would.
+- Packs of children, category sub-cubes and family blocks put the busiest socket hub (more than one confirmed peer) in the middle and the rest on whichever side is narrower. Below 6 parts they stay on one row; from 6 they wrap, rows centred.
+- Leaves and root trees wrap into left-aligned rows, each row shifted 2.2 sideways. Rows wrap at max(40, widest part, 1.4 × √area), where area sums each part's size including its gap.
+- Roots are ordered by identity with `kthreadd` first; the forest is centred on the origin. Identities sort by pid, then start time; a parent outside the set or in a cycle makes a root.
 
-- **Leaf blocks:** a parent's childless children form one block that wraps into rows aiming for a square-ish footprint (row width target ≈ 1.4 × √area, at least 40).
-- **Branch rows:** children that have their own children sit side by side; when a parent has 6 or more such branches they wrap into rows centered under the parent. The busiest socket hub is balanced toward the middle.
-- **Category sub-cubes:** a leaf group of 24 or more splits by category (section 6), one sub-cube per category, ordered by the category list.
-- **Family blocks:** within a category, childless siblings sharing a family name (3 or more) get their own contiguous block; the rest pool together.
-- **Stacking toward a cube:** a block of 24+ leaves stacks onto floors (floor height 18 = tower 8 + gap 10). Floor count = ⌊∛(n · cell / floor²)⌋ where cell is the stacked pitch area; floors are filled evenly.
-- **Stable placement:** between rearranges, surviving processes keep their positions; newcomers take the nearest free slot on their floor near their parent. A **Rearrange** action recomputes everything.
+**Leaf blocks:**
+
+- A leaf group of 24 or more with several categories splits into one sub-cube per category, in category order.
+- Within a category (or a small mixed group), siblings sharing a family name, 3 or more, get their own block in first-seen order; the rest pool into one block.
+- A block (a family block, the pool, or an unsplit group) of 24 or more stacks onto ⌊∛(n · 855.6 / 18²)⌋ floors (24 → 3, 300 → 9), filled with contiguous slices of ⌈n / floors⌉ in sibling order.
+
+**Stable placement:**
+
+- A full layout runs on a connection's first snapshot and on **Rearrange** (`R`); nothing else moves a surviving tower. A resync snapshot reconciles who left and who arrived without moving anyone.
+- Every leaf group remembers its slot grid (origin, pitch, columns, stagger, floor). A newcomer joins its own group, most specific first (same parent with its category and family, then category, then family, then parent alone): free holes first, then slots past the group's far edge, on that group's floor at that group's pitch, never overlapping another tower's cell.
+- A newcomer without a group, or whose group is boxed in, takes the nearest free cell behind its parent on the parent's floor and counts as **outside its block**; the window title shows the count as a cue to Rearrange.
+- An exited process frees its cell and slot for later newcomers.
+- On Rearrange, surviving towers glide to their new spots over 0.6 s. The floor and its grid follow the layout's bounds and grow when a newcomer lands past the edge.
 
 ## 6. Categories and color
 
@@ -257,7 +268,7 @@ Lessons carried over: never rebuild the scene wholesale; reuse per-process deriv
 
 1. **Collector skeleton:** landscape tier (stat, status, cmdline, maps with raw-hash change detection) on a thread pool; region classifier; Unix socket with peer check; hello, snapshot, delta and resync; a CLI dump for testing.
 2. **Viewer skeleton:** Bevy app, camera (orbit + fly), grid floor, skybox, towers as single solids from the snapshot.
-3. **Layout:** tree layout, leaf/branch wrapping, sub-cubes, family blocks, stacking, stable placement, Rearrange.
+3. **Layout:** tree layout, leaf/branch wrapping, sub-cubes, family blocks, stacking, slot-grid placement of newcomers, Rearrange with gliding, floor following the layout.
 4. **Towers:** object cards with role stripes, the volume rule, stable slots, tint, lids, two-tone faceted material, speculars, shadows.
 5. **Categories and hulls:** classification, legend, family clusters, convex hulls, labels.
 6. **Connections:** relations in the collector; routing, lanes, rounded corners, bundling; floor tinting.
