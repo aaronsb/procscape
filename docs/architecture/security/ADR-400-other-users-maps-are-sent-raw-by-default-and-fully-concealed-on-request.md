@@ -26,7 +26,7 @@ considered:
     said: "1. to be honest, I'd rather have clarity of other address layouts if whoever is using the tool has root rights already. 2. if we're considering the position of item 1, that would mean less shuffling because it's not randomized"
     via: session reply to the ADR-400 probes, followed by choosing 'Raw by default' over 'Conceal, flag for raw (Recommended)'
     covers: [secrecy, slots]
-status: proposed
+status: accepted
 date: 2026-10-14
 deciders:
   - aaronsb
