@@ -240,7 +240,8 @@ fn spawn_outline(mut commands: Commands, mut assets: ResMut<Assets<GizmoAsset>>)
 }
 
 /// The outline's transform around a tower of `size` standing at `ground`: a unit cube scaled
-/// to the tower and its margin.
+/// to stand [`OUTLINE_MARGIN`] clear of the tower's sides and top, its base
+/// [`OUTLINE_LIFT`] above the floor.
 fn around(ground: Vec3, size: Extent) -> Transform {
     let (bottom, top) = (OUTLINE_LIFT, size.height + OUTLINE_MARGIN);
     let across = size.width + 2.0 * OUTLINE_MARGIN;
