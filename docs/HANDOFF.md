@@ -29,9 +29,10 @@ Continue work on **procscape** (`/home/aaron/Projects/viz/graph/procscape`), a n
 **DO NEXT.** Task 2. Alternatives: (a) spike Bevy rendering of ~100k instanced cards with the two-tone faceted material first, to retire the biggest rendering risk early; (b) design the protocol types and delta semantics on paper before writing the collector.
 
 **DECISIONS left to the operator.**
-1. Repository hosting and license for procscape (none chosen yet).
-2. Whether tower height scales with RSS (SPEC §7 marks it optional).
-3. Default journal length and whether journals are saved automatically.
+1. Whether tower height scales with RSS (SPEC §7 marks it optional).
+2. Default journal length and whether journals are saved automatically.
+
+**HOSTING.** Private GitHub repo `aaronsb/procscape`; licensed `MIT OR Apache-2.0`.
 
 **CONVENTIONS.** Branch per feature, PR, review, merge. Markdown prose one line per paragraph. Commit messages: conventional commits focused on why, no attribution trailers. Measure before optimizing: named timing spans plus a profiler, against the real-scale data above.
 
