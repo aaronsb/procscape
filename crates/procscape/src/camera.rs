@@ -56,12 +56,12 @@ impl Plugin for OrbitCameraPlugin {
 }
 
 fn spawn_camera(mut commands: Commands, target: Res<ViewTarget>) {
-    let extent = scene::demo_extent();
+    // The tower system refits the distance when the first towers arrive.
     let orbit = OrbitCamera {
         target: Vec3::ZERO,
         yaw: 0.6,
         pitch: 0.55,
-        distance: extent.length() * 1.6,
+        distance: 400.0,
     };
     commands.spawn((
         Camera3d::default(),
