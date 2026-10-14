@@ -296,6 +296,7 @@ mod tests {
             start,
             stripes: vec![Stripe {
                 role: Role::Writable,
+                mark: crate::cards::Mark::None,
                 bytes,
             }],
         }
@@ -419,6 +420,7 @@ mod tests {
                         } else {
                             Role::ReadOnly
                         },
+                        mark: crate::cards::Mark::None,
                         bytes: 0x1000,
                     }],
                 })

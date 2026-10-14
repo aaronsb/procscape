@@ -7,8 +7,8 @@
 //! a finished stack into card parts.
 
 use procscape_protocol::{
-    PathId, Region,
-    classify::{Role, classify},
+    PathId, Perms, Region,
+    classify::{Class, Role, classify},
 };
 
 /// Most cards a tower shows; beyond it consecutive cards merge at the tower's layout.
@@ -35,11 +35,63 @@ pub(crate) const GUARD_BYTES: u64 = 4096;
 /// Bisection steps for the searches below; each halves a bracket far wider than needed.
 const SEARCH_STEPS: u32 = 40;
 
-/// One role's share of a card.
+/// Memory worth singling out on its card, drawn with a pattern in a contrasting ink
+/// (SPEC §3.1). A region carries at most one, by this order of precedence.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Mark {
+    /// Nothing unusual.
+    #[default]
+    None,
+    /// Both writable and executable: JIT code, or a security smell.
+    WriteExec,
+    /// A mapping of a file deleted since it was mapped.
+    Deleted,
+    /// Shared memory another process can see.
+    Shared,
+    /// A guard reservation of at least a gigabyte: an address-space cage.
+    Cage,
+}
+
+impl Mark {
+    /// Every mark that draws, in precedence order.
+    pub const ALL: [Self; 4] = [Self::WriteExec, Self::Deleted, Self::Shared, Self::Cage];
+
+    /// The mark of a region with these permissions and this classification.
+    #[must_use]
+    pub fn of(perms: Perms, class: Class) -> Self {
+        if perms.write() && perms.exec() {
+            Self::WriteExec
+        } else if class.deleted {
+            Self::Deleted
+        } else if class.role == Role::Shared {
+            Self::Shared
+        } else if class.reservation {
+            Self::Cage
+        } else {
+            Self::None
+        }
+    }
+
+    /// Short label for legends and the details panel.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::WriteExec => "write + exec",
+            Self::Deleted => "deleted file",
+            Self::Shared => "shared",
+            Self::Cage => "address cage",
+        }
+    }
+}
+
+/// One role's share of a card, with its mark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stripe {
     /// What the memory is for.
     pub role: Role,
+    /// What singles it out, if anything.
+    pub mark: Mark,
     /// Bytes it stands for (guards count as one page).
     pub bytes: u64,
 }
@@ -68,10 +120,12 @@ impl Card {
         self.stripes.iter().map(|s| s.bytes).sum()
     }
 
-    /// Adds memory on top, widening the last stripe when the role repeats.
+    /// Adds memory on top, widening the last stripe when the role and mark repeat.
     fn push(&mut self, stripe: Stripe) {
         match self.stripes.last_mut() {
-            Some(last) if last.role == stripe.role => last.bytes += stripe.bytes,
+            Some(last) if (last.role, last.mark) == (stripe.role, stripe.mark) => {
+                last.bytes += stripe.bytes;
+            }
             _ => self.stripes.push(stripe),
         }
     }
@@ -84,12 +138,16 @@ impl Card {
             stripes: Vec::new(),
         };
         for &stripe in members.into_iter().flat_map(|c| &c.stripes) {
-            match card.stripes.iter_mut().find(|s| s.role == stripe.role) {
+            match card
+                .stripes
+                .iter_mut()
+                .find(|s| (s.role, s.mark) == (stripe.role, stripe.mark))
+            {
                 Some(same) => same.bytes += stripe.bytes,
                 None => card.stripes.push(stripe),
             }
         }
-        card.stripes.sort_by_key(|s| s.role as u8);
+        card.stripes.sort_by_key(|s| (s.role.index(), s.mark));
         card
     }
 }
@@ -103,13 +161,18 @@ pub fn cards<'a>(regions: &[Region], path: impl Fn(PathId) -> &'a str) -> Vec<Ca
     let mut cards: Vec<Card> = Vec::new();
     let mut object = None;
     for r in regions.iter().filter(|r| !r.is_empty()) {
-        let role = classify(r.perms, path(r.path), r.len()).role;
+        let class = classify(r.perms, path(r.path), r.len());
+        let role = class.role;
         let bytes = if role == Role::Guard {
             GUARD_BYTES
         } else {
             r.len()
         };
-        let stripe = Stripe { role, bytes };
+        let stripe = Stripe {
+            role,
+            mark: Mark::of(r.perms, class),
+            bytes,
+        };
         let key = (r.inode != 0).then_some((r.dev, r.inode, r.path));
         match cards.last_mut() {
             Some(card) if key.is_some() && key == object => card.push(stripe),
@@ -300,6 +363,7 @@ mod tests {
             0,
             Stripe {
                 role: Role::Writable,
+                mark: crate::cards::Mark::None,
                 bytes,
             },
         )
@@ -355,5 +419,39 @@ mod tests {
         let cards = cards(&map, path);
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].bytes(), 4096);
+    }
+
+    #[test]
+    fn should_mark_by_precedence_write_exec_deleted_shared_cage() {
+        let paths = ["/lib/libx.so.1 (deleted)", "/dev/shm/buf"];
+        let path = |id: PathId| id.0.checked_sub(1).map_or("", |i| paths[i as usize]);
+        let mark = |perms: u8, len: u64, p: u32| {
+            let r = region(0x1000, len, perms, 0, p);
+            Mark::of(r.perms, classify(r.perms, path(r.path), r.len()))
+        };
+        assert_eq!(mark(R | W | X, MIB, 1), Mark::WriteExec, "over deleted");
+        assert_eq!(mark(R | X, MIB, 1), Mark::Deleted);
+        assert_eq!(mark(R | W | Perms::SHARED, MIB, 2), Mark::Shared);
+        assert_eq!(mark(0, 4 << 30, 0), Mark::Cage);
+        assert_eq!(mark(0, 4096, 0), Mark::None, "a small guard is not a cage");
+        assert_eq!(mark(R | W, MIB, 0), Mark::None);
+    }
+
+    #[test]
+    fn should_split_a_file_card_into_stripes_by_role_and_mark() {
+        let paths = ["/lib/libx.so.1 (deleted)"];
+        let path = |id: PathId| id.0.checked_sub(1).map_or("", |i| paths[i as usize]);
+        let regions = [
+            region(0x1000, MIB, R, 9, 1),
+            region(0x1000 + MIB, MIB, R | X, 9, 1),
+        ];
+        let cards = cards(&regions, path);
+        assert_eq!(cards.len(), 1, "one file, one card");
+        let stripes: Vec<(Role, Mark)> =
+            cards[0].stripes.iter().map(|s| (s.role, s.mark)).collect();
+        assert_eq!(
+            stripes,
+            [(Role::ReadOnly, Mark::Deleted), (Role::Code, Mark::Deleted)]
+        );
     }
 }

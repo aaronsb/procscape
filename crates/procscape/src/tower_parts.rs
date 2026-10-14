@@ -196,7 +196,7 @@ fn card_parts(
                 if b < hi {
                     flags |= HIDE_TOP;
                 }
-                let flags = flags | palette::role_pattern(stripe.role).bits();
+                let flags = flags | palette::mark_pattern(stripe.mark).bits();
                 boxed(a, b, tone.stripe(stripe.role), flags, Finish::Solid);
             }
             start = end;
@@ -216,7 +216,7 @@ fn card_parts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cards::Stripe;
+    use crate::cards::{Mark, Stripe};
     use crate::slots::{Slot, Stack};
     use procscape_layout::Point;
     use procscape_layout::Spot;
@@ -251,10 +251,12 @@ mod tests {
             stripes: vec![
                 Stripe {
                     role: Role::ReadOnly,
+                    mark: crate::cards::Mark::None,
                     bytes: 100,
                 },
                 Stripe {
                     role: Role::Code,
+                    mark: crate::cards::Mark::None,
                     bytes: 300,
                 },
             ],
@@ -381,7 +383,11 @@ mod tests {
                 (Role::Code, 102_400),
                 (Role::Guard, 4096),
             ]
-            .map(|(role, bytes)| Stripe { role, bytes })
+            .map(|(role, bytes)| Stripe {
+                role,
+                mark: crate::cards::Mark::None,
+                bytes,
+            })
             .to_vec(),
         };
         for broken in [false, true] {
@@ -400,8 +406,10 @@ mod tests {
     }
 
     #[test]
-    fn should_pattern_each_stripe_by_its_role_and_leave_the_lid_plain() {
-        let spec = spec(vec![library()], vec![slot(0.0, 1.0, false)]);
+    fn should_pattern_each_stripe_by_its_mark_and_leave_the_lid_plain() {
+        let mut card = library();
+        card.stripes[0].mark = Mark::Shared;
+        let spec = spec(vec![card], vec![slot(0.0, 1.0, false)]);
         let mut out = Vec::new();
         parts(&spec, &mut out);
         let pattern_of = |tag: u32| tag & !(0xff_ffff | faceted::HIDE_BOTTOM | faceted::HIDE_TOP);
@@ -412,8 +420,8 @@ mod tests {
                 .map(|p| pattern_of(p.tag))
                 .collect::<Vec<_>>(),
             [
-                palette::role_pattern(Role::ReadOnly).bits(),
-                palette::role_pattern(Role::Code).bits()
+                palette::mark_pattern(Mark::Shared).bits(),
+                palette::mark_pattern(Mark::None).bits()
             ]
         );
         assert_eq!(pattern_of(lid.tag), 0, "the lid is plain");

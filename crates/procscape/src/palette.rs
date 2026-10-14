@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
-use bevy::color::{Color, LinearRgba};
+use bevy::color::Color;
 use procscape_layout::Family;
-use procscape_protocol::{ProcessId, classify::Role};
+use procscape_protocol::ProcessId;
 
-use crate::faceted::Pattern;
+use crate::{cards::Mark, faceted::Pattern};
 
 /// Scene background (SPEC §13).
 pub const BACKGROUND: Color = Color::srgb_u8(0x03, 0x09, 0x0e);
@@ -40,42 +40,16 @@ pub const SLAB: Color = Color::srgb_u8(0x10, 0x26, 0x33);
 /// The outline around the selected tower (SPEC §15), the pale green of the reference's.
 pub const SELECTION: Color = Color::srgb_u8(0xd1, 0xff, 0xce);
 
-/// Each role's pattern (SPEC §3.1). The three file-backed roles, whose teals sit close
-/// together, each get their own; heap, stack and guard read apart by hue alone.
+/// Each mark's pattern (SPEC §3.1); unmarked memory is plain.
 #[must_use]
-pub fn role_pattern(role: Role) -> Pattern {
-    match role {
-        Role::Code | Role::Heap | Role::Stack | Role::Guard => Pattern::Solid,
-        Role::Writable => Pattern::Diagonal,
-        Role::ReadOnly => Pattern::Dots,
-        Role::Shared => Pattern::Crosshatch,
-        Role::Kernel => Pattern::Vertical,
+pub fn mark_pattern(mark: Mark) -> Pattern {
+    match mark {
+        Mark::None => Pattern::Solid,
+        Mark::WriteExec => Pattern::Diagonal,
+        Mark::Deleted => Pattern::Crosshatch,
+        Mark::Shared => Pattern::Dots,
+        Mark::Cage => Pattern::Vertical,
     }
-}
-
-/// Linear luminance below which a pattern is drawn lighter than its face, not darker.
-pub(crate) const DARK_FACE: f32 = 0.06;
-/// How much darker a pattern is than a face that is not dark.
-pub(crate) const INK_DARKER: f32 = 0.6;
-/// How much lighter a pattern is than a dark face.
-pub(crate) const INK_LIGHTER: f32 = 1.9;
-
-/// A pattern's ink on a face of `face` color: the face scaled darker, or lighter on a dark
-/// face, so its hue and saturation hold. `faceted.wesl` applies the same rule.
-#[must_use]
-pub fn ink(face: LinearRgba) -> LinearRgba {
-    let luminance = 0.2126 * face.red + 0.7152 * face.green + 0.0722 * face.blue;
-    let k = if luminance < DARK_FACE {
-        INK_LIGHTER
-    } else {
-        INK_DARKER
-    };
-    LinearRgba::new(
-        (face.red * k).min(1.0),
-        (face.green * k).min(1.0),
-        (face.blue * k).min(1.0),
-        face.alpha,
-    )
 }
 
 /// How far a family's ramp reaches either side of the base brightness (SPEC §8).
@@ -128,30 +102,17 @@ mod tests {
     }
 
     #[test]
-    fn should_give_the_three_file_backed_roles_their_own_patterns() {
-        let file_backed = [Role::Code, Role::Writable, Role::ReadOnly].map(role_pattern);
+    fn should_pattern_each_mark_its_own_way_and_leave_plain_memory_plain() {
+        assert_eq!(mark_pattern(Mark::None), Pattern::Solid);
+        let patterns = Mark::ALL.map(mark_pattern);
         assert_eq!(
-            file_backed,
-            [Pattern::Solid, Pattern::Diagonal, Pattern::Dots]
+            patterns,
+            [
+                Pattern::Diagonal,
+                Pattern::Crosshatch,
+                Pattern::Dots,
+                Pattern::Vertical
+            ]
         );
-        assert_eq!(role_pattern(Role::Shared), Pattern::Crosshatch);
-        assert_eq!(role_pattern(Role::Kernel), Pattern::Vertical);
-    }
-
-    #[test]
-    fn should_shade_ink_darker_on_a_light_face_and_lighter_on_a_dark_one_keeping_hue() {
-        let light = LinearRgba::new(0.4, 0.2, 0.1, 1.0);
-        let on_light = ink(light);
-        assert!((on_light.red - 0.24).abs() < 1e-6);
-        assert!(
-            (on_light.red / on_light.green - 2.0).abs() < 1e-5,
-            "hue held"
-        );
-        let dark = LinearRgba::new(0.05, 0.02, 0.01, 1.0);
-        let on_dark = ink(dark);
-        assert!(on_dark.red > dark.red && on_dark.green > dark.green);
-        assert!((on_dark.red / on_dark.green - 2.5).abs() < 1e-5, "hue held");
-        let bright = ink(LinearRgba::new(0.03, 0.9, 0.0, 1.0));
-        assert!(bright.green <= 1.0, "never past white");
     }
 }

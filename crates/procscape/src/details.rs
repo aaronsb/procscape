@@ -22,7 +22,8 @@ use procscape_protocol::{
 };
 
 use crate::{
-    cards::GUARD_BYTES,
+    cards::{GUARD_BYTES, Mark},
+    faceted::Pattern,
     legend,
     link::{Link, LinkCommand, LinkStatus},
     palette,
@@ -106,11 +107,13 @@ pub enum Memory {
     Mapped(Usage),
 }
 
-/// Totals by role over a map.
+/// Totals by role over a map, and by mark.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Usage {
     /// The roles present, in [`Role::ALL`] order.
     pub roles: Vec<RoleUsage>,
+    /// The marks present, in [`Mark::ALL`] order.
+    pub marks: Vec<MarkUsage>,
     /// Regions in the map.
     pub regions: usize,
     /// Virtual size of the whole map.
@@ -122,6 +125,17 @@ pub struct Usage {
 pub struct RoleUsage {
     /// The role.
     pub role: Role,
+    /// Its virtual size.
+    pub bytes: u64,
+    /// Its regions.
+    pub regions: u32,
+}
+
+/// Memory carrying one mark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MarkUsage {
+    /// The mark.
+    pub mark: Mark,
     /// Its virtual size.
     pub bytes: u64,
     /// Its regions.
@@ -171,11 +185,17 @@ impl Details {
 /// Totals by role over `regions`.
 fn usage<'a>(regions: &[procscape_protocol::Region], path: impl Fn(PathId) -> &'a str) -> Usage {
     let mut totals = [(0_u64, 0_u32); Role::ALL.len()];
+    let mut marked = [(0_u64, 0_u32); Mark::ALL.len()];
     for region in regions {
-        let role = classify(region.perms, path(region.path), region.len()).role;
-        let slot = &mut totals[role.index()];
+        let class = classify(region.perms, path(region.path), region.len());
+        let slot = &mut totals[class.role.index()];
         slot.0 += region.len();
         slot.1 += 1;
+        let mark = Mark::of(region.perms, class);
+        if let Some(i) = Mark::ALL.iter().position(|&m| m == mark) {
+            marked[i].0 += region.len();
+            marked[i].1 += 1;
+        }
     }
     Usage {
         roles: Role::ALL
@@ -184,6 +204,16 @@ fn usage<'a>(regions: &[procscape_protocol::Region], path: impl Fn(PathId) -> &'
             .filter(|(_, (_, n))| *n > 0)
             .map(|(&role, (bytes, regions))| RoleUsage {
                 role,
+                bytes,
+                regions,
+            })
+            .collect(),
+        marks: Mark::ALL
+            .iter()
+            .zip(marked)
+            .filter(|(_, (_, n))| *n > 0)
+            .map(|(&mark, (bytes, regions))| MarkUsage {
+                mark,
                 bytes,
                 regions,
             })
@@ -397,8 +427,7 @@ fn memory(ui: &mut egui::Ui, usage: &Usage) {
             egui::pos2(left, rect.top()),
             egui::pos2(left + width, rect.bottom()),
         );
-        let pattern = palette::role_pattern(role.role);
-        legend::fill(ui.painter(), piece, color(role.role), pattern);
+        ui.painter().rect_filled(piece, 0.0, color(role.role));
         left += width;
     }
     ui.painter().rect_stroke(
@@ -409,10 +438,16 @@ fn memory(ui: &mut egui::Ui, usage: &Usage) {
     );
     egui::Grid::new("roles").num_columns(3).show(ui, |ui| {
         for role in &usage.roles {
-            let pattern = palette::role_pattern(role.role);
-            legend::row(ui, color(role.role), pattern, role.role.label());
+            legend::row(ui, color(role.role), Pattern::Solid, role.role.label());
             ui.label(binary(role.bytes));
             ui.weak(regions(role.regions as usize));
+            ui.end_row();
+        }
+        for mark in &usage.marks {
+            let pattern = palette::mark_pattern(mark.mark);
+            legend::row(ui, legend::MARK_GROUND, pattern, mark.mark.label());
+            ui.label(binary(mark.bytes));
+            ui.weak(regions(mark.regions as usize));
             ui.end_row();
         }
     });
@@ -675,5 +710,38 @@ mod tests {
         let d = Details::new(&record(0, 0, MapState::Empty), |_| "", &HashMap::new());
         slot.publish(Some(d.clone()));
         assert_eq!(*slot.lock(), Some(d));
+    }
+
+    #[test]
+    fn should_total_each_mark() {
+        const RW: u8 = Perms::READ | Perms::WRITE;
+        let regions = vec![
+            region(0x1000, 2 << 20, RW | Perms::EXEC, 0),
+            region(0x10_0000_0000, 8 << 30, 0, 0),
+            region(0x20_0000_0000, 1 << 20, RW, 0),
+        ];
+        let d = Details::new(
+            &record(0, 0, MapState::Regions(Regions(regions))),
+            |_| "",
+            &HashMap::new(),
+        );
+        let Memory::Mapped(usage) = d.memory else {
+            panic!("mapped");
+        };
+        assert_eq!(
+            usage.marks,
+            [
+                MarkUsage {
+                    mark: Mark::WriteExec,
+                    bytes: 2 << 20,
+                    regions: 1
+                },
+                MarkUsage {
+                    mark: Mark::Cage,
+                    bytes: 8 << 30,
+                    regions: 1
+                },
+            ]
+        );
     }
 }

@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use procscape_protocol::classify::Role;
 
-use crate::{category, faceted::Pattern, palette};
+use crate::{cards::Mark, category, faceted::Pattern, palette};
 
 /// Draws the legend every frame.
 pub struct LegendPlugin;
@@ -23,12 +23,8 @@ fn color32([r, g, b]: [u8; 3]) -> egui::Color32 {
     egui::Color32::from_rgb(r, g, b)
 }
 
-/// A pattern's ink on `color`, by the rule the towers use.
-fn ink(color: egui::Color32) -> egui::Color32 {
-    let face = Color::srgb_u8(color.r(), color.g(), color.b()).to_linear();
-    let [r, g, b, _] = Color::from(palette::ink(face)).to_srgba().to_u8_array();
-    egui::Color32::from_rgb(r, g, b)
-}
+/// The neutral a marked swatch shows its pattern on, since a mark can fall on any role.
+pub(crate) const MARK_GROUND: egui::Color32 = egui::Color32::from_rgb(0x3a, 0x44, 0x4e);
 
 /// Stripes across `rect`, rising to the right when `rising`, else falling.
 fn diagonals(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke, rising: bool) {
@@ -60,7 +56,7 @@ pub(crate) fn fill(
 ) {
     painter.rect_filled(rect, 0.0, color);
     let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-    let ink = ink(color);
+    let ink = color32(pattern.ink());
     let line = egui::Stroke::new(1.2, ink);
     match pattern {
         Pattern::Solid => {}
@@ -95,11 +91,17 @@ pub(crate) fn fill(
 pub(crate) fn row(ui: &mut egui::Ui, color: egui::Color32, pattern: Pattern, name: &str) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-        fill(ui.painter(), rect, color, pattern);
+        // Plain swatches keep rounded corners; a pattern needs the square edge it is clipped to.
+        let corner = if pattern == Pattern::Solid { 2.0 } else { 0.0 };
+        if pattern == Pattern::Solid {
+            ui.painter().rect_filled(rect, corner, color);
+        } else {
+            fill(ui.painter(), rect, color, pattern);
+        }
         // An outline keeps dark swatches, such as guard, visible on the dark panel.
         ui.painter().rect_stroke(
             rect,
-            0.0,
+            corner,
             egui::Stroke::new(1.0, egui::Color32::from_gray(90)),
             egui::StrokeKind::Inside,
         );
@@ -140,8 +142,13 @@ fn legend(ctx: &egui::Context) {
                         ui.vertical(|ui| {
                             ui.label(egui::RichText::new("Memory").strong().size(11.0));
                             for role in Role::ALL {
-                                let pattern = palette::role_pattern(role);
-                                row(ui, color32(role.rgb()), pattern, role.label());
+                                row(ui, color32(role.rgb()), Pattern::Solid, role.label());
+                            }
+                            ui.add_space(4.0);
+                            ui.label(egui::RichText::new("Marked").strong().size(11.0));
+                            for mark in Mark::ALL {
+                                let pattern = palette::mark_pattern(mark);
+                                row(ui, MARK_GROUND, pattern, mark.label());
                             }
                         });
                     });

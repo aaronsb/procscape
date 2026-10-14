@@ -6,10 +6,10 @@
 // edge and bit 25 the top edge of side faces, for stripes stacked inside one card; bits 26-28
 // pick a pattern (faceted.rs `Pattern`).
 //
-// A pattern is drawn in world units on the plane of each face, so a stretched box shows the
-// same density as any other, in the face color scaled darker, or lighter on a dark face, so
-// hue and saturation hold (palette.rs `ink`). It is antialiased, and fades to the plain color
-// once one repeat spans only a few pixels.
+// A pattern marks memory worth singling out. It is drawn in world units on the plane of each
+// face, so a stretched box shows the same density as any other, in its own ink from outside
+// the card colors' families so it reads from afar (faceted.rs `Pattern::ink`). It is
+// antialiased, and fades to the plain color once one repeat spans only a few pixels.
 //
 // The mesh's UVs run 0..1 across every face, with v rising upward on side faces.
 
@@ -17,7 +17,7 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
-    mesh_functions::get_tag,
+    mesh_functions::{get_tag, get_world_from_local},
 };
 
 struct Facets {
@@ -44,10 +44,11 @@ const HATCH: f32 = 0.1;
 const DOT: f32 = 0.22;
 // A pattern is fully drawn above this many pixels per repeat and gone below half of it.
 const PATTERN_PX: f32 = 6.0;
-// The ink rule, as in palette.rs.
-const DARK_FACE: f32 = 0.06;
-const INK_DARKER: f32 = 0.6;
-const INK_LIGHTER: f32 = 1.9;
+// Each pattern's ink as sRGB bytes, as in faceted.rs `Pattern::ink`.
+const INK_DIAGONAL: vec3<f32> = vec3<f32>(255.0, 176.0, 32.0);
+const INK_DOTS: vec3<f32> = vec3<f32>(242.0, 242.0, 242.0);
+const INK_CROSSHATCH: vec3<f32> = vec3<f32>(255.0, 64.0, 96.0);
+const INK_VERTICAL: vec3<f32> = vec3<f32>(159.0, 232.0, 255.0);
 const FAR: f32 = 1e6;
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
@@ -76,20 +77,20 @@ fn band(t: f32, half: f32, aa: f32) -> f32 {
 // changes by `fw` per pixel. Derivatives are taken by the caller, outside this branch, since
 // a pattern is chosen per instance.
 fn pattern_coverage(kind: u32, q: vec2<f32>, fw: vec2<f32>) -> f32 {
-    let aa = max(fw.x + fw.y, 1e-5);
+    let aa = max(0.5 * (fw.x + fw.y), 1e-5);
     switch kind {
         case 1u: {
-            return band(q.x + q.y, STRIPE, aa);
+            return band(q.x - q.y, STRIPE, aa);
         }
         case 2u: {
-            let d = length(fract(q) - 0.5);
+            let d = length(fract(q + 0.5) - 0.5);
             return 1.0 - smoothstep(DOT - aa, DOT + aa, d);
         }
         case 3u: {
             return max(band(q.x + q.y, HATCH, aa), band(q.x - q.y, HATCH, aa));
         }
         case 4u: {
-            return band(q.x, STRIPE, max(fw.x, 1e-5));
+            return band(q.x, STRIPE, max(0.5 * fw.x, 1e-5));
         }
         default: {
             return 0.0;
@@ -97,22 +98,36 @@ fn pattern_coverage(kind: u32, q: vec2<f32>, fw: vec2<f32>) -> f32 {
     }
 }
 
-// The point's position on its face's plane: across and up on a side, across on a top.
-fn face_plane(world: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
-    let n = abs(normal);
-    if n.y > 0.5 {
-        return world.xz;
+// The point's position on its face's plane, from the box's centre: across runs rightward as
+// seen facing a side (along cross(+Y, normal)) and up runs upward; a top face uses x and z.
+// Anchored to the box, a pattern moves with its tower and centres on every thin stripe; with
+// across taken that way, diagonals rise the same way on every side.
+fn face_plane(offset: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
+    if abs(normal.y) > 0.5 {
+        return offset.xz;
     }
-    if n.x > n.z {
-        return world.zy;
+    if abs(normal.x) > abs(normal.z) {
+        return vec2<f32>(-sign(normal.x) * offset.z, offset.y);
     }
-    return world.xy;
+    return vec2<f32>(sign(normal.z) * offset.x, offset.y);
 }
 
-fn ink(face: vec3<f32>) -> vec3<f32> {
-    let luminance = dot(face, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let k = select(INK_DARKER, INK_LIGHTER, luminance < DARK_FACE);
-    return min(face * k, vec3<f32>(1.0));
+// A pattern's ink, linear.
+fn ink(kind: u32) -> vec3<f32> {
+    var srgb = INK_DIAGONAL;
+    switch kind {
+        case 2u: {
+            srgb = INK_DOTS;
+        }
+        case 3u: {
+            srgb = INK_CROSSHATCH;
+        }
+        case 4u: {
+            srgb = INK_VERTICAL;
+        }
+        default: {}
+    }
+    return srgb_to_linear(srgb / 255.0);
 }
 
 @fragment
@@ -124,18 +139,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         f32((tag >> 8u) & 0xffu),
         f32(tag & 0xffu),
     ) / 255.0;
-    var face = srgb_to_linear(srgb);
-    let q = face_plane(in.world_position.xyz, in.world_normal) / PERIOD;
-    let fw = fwidth(q);
-    let repeat_px = 1.0 / max(max(fw.x, fw.y), 1e-6);
-    let shown = smoothstep(PATTERN_PX * 0.5, PATTERN_PX, repeat_px);
-    let coverage = pattern_coverage((tag >> PATTERN_SHIFT) & 7u, q, fw) * shown;
-    face = mix(face, ink(face), coverage);
-    pbr_input.material.base_color = vec4<f32>(face, pbr_input.material.base_color.a);
-
-    var out: FragmentOutput;
-    out.color = apply_pbr_lighting(pbr_input);
-
     let side = abs(in.world_normal.y) < 0.5;
     let across = edge_distance(in.uv.x, false, false);
     let up = edge_distance(
@@ -149,6 +152,20 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let edge_up = (1.0 - smoothstep(facets.edge_px - 0.5, facets.edge_px + 0.5, up.x))
         * smoothstep(facets.fade_px * 0.5, facets.fade_px, up.y);
     let edge = max(edge_across, edge_up);
+
+    // The pattern stops short of the darkened edges, so they stay one clean line.
+    let centre = get_world_from_local(in.instance_index)[3].xyz;
+    let q = face_plane(in.world_position.xyz - centre, in.world_normal) / PERIOD;
+    let fw = fwidth(q);
+    let repeat_px = 1.0 / max(max(fw.x, fw.y), 1e-6);
+    let shown = smoothstep(PATTERN_PX * 0.5, PATTERN_PX, repeat_px);
+    let kind = (tag >> PATTERN_SHIFT) & 7u;
+    let coverage = pattern_coverage(kind, q, fw) * shown * (1.0 - edge);
+    let face = mix(srgb_to_linear(srgb), ink(kind), coverage);
+    pbr_input.material.base_color = vec4<f32>(face, pbr_input.material.base_color.a);
+
+    var out: FragmentOutput;
+    out.color = apply_pbr_lighting(pbr_input);
     out.color = vec4<f32>(out.color.rgb * mix(1.0, facets.edge_shade, edge), out.color.a);
 
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);

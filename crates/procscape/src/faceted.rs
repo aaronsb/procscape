@@ -47,9 +47,9 @@ pub const HIDE_TOP: u32 = 1 << 25;
 /// Where a box's [`Pattern`] sits in its tag.
 const PATTERN_SHIFT: u32 = 26;
 
-/// A pattern drawn over a box's faces in a lighter or darker shade of its own color, so roles
-/// whose colors sit close together still read apart (SPEC §3.1). Its density is fixed in world
-/// units, and it fades to the plain color where it would be too small to see.
+/// A pattern drawn over a box's faces in its own contrasting ink, marking memory worth
+/// singling out (SPEC §3.1). Its density is fixed in world units, and it fades to the plain
+/// color where it would be too small to see.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Pattern {
     /// No pattern.
@@ -66,6 +66,19 @@ pub enum Pattern {
 }
 
 impl Pattern {
+    /// The pattern's ink as sRGB bytes: a color from outside the card colors' families, so
+    /// the pattern reads from afar. `faceted.wesl` holds the same table.
+    #[must_use]
+    pub fn ink(self) -> [u8; 3] {
+        match self {
+            Self::Solid => [0, 0, 0],
+            Self::Diagonal => [0xff, 0xb0, 0x20],
+            Self::Dots => [0xf2, 0xf2, 0xf2],
+            Self::Crosshatch => [0xff, 0x40, 0x60],
+            Self::Vertical => [0x9f, 0xe8, 0xff],
+        }
+    }
+
     /// The pattern's bits in a tag; `faceted.wesl` reads them with the same numbering.
     #[must_use]
     pub fn bits(self) -> u32 {
@@ -238,15 +251,20 @@ mod tests {
     }
 
     #[test]
-    fn should_match_the_shader_on_the_pattern_bits_and_ink_rule() {
+    fn should_match_the_shader_on_the_pattern_bits_and_inks() {
         let shader = include_str!("faceted.wesl");
+        let ink = |name: &str, pattern: Pattern| {
+            let [r, g, b] = pattern.ink();
+            format!("const INK_{name}: vec3<f32> = vec3<f32>({r}.0, {g}.0, {b}.0);")
+        };
         for line in [
             format!("const PATTERN_SHIFT: u32 = {PATTERN_SHIFT}u;"),
-            format!("const DARK_FACE: f32 = {};", crate::palette::DARK_FACE),
-            format!("const INK_DARKER: f32 = {};", crate::palette::INK_DARKER),
-            format!("const INK_LIGHTER: f32 = {};", crate::palette::INK_LIGHTER),
-            "case 1u: {\n            return band(q.x + q.y, STRIPE, aa);".to_owned(),
-            "case 2u: {\n            let d = length(fract(q) - 0.5);".to_owned(),
+            ink("DIAGONAL", Pattern::Diagonal),
+            ink("DOTS", Pattern::Dots),
+            ink("CROSSHATCH", Pattern::Crosshatch),
+            ink("VERTICAL", Pattern::Vertical),
+            "case 1u: {\n            return band(q.x - q.y, STRIPE, aa);".to_owned(),
+            "case 2u: {\n            let d = length(fract(q + 0.5) - 0.5);".to_owned(),
             "case 3u: {\n            return max(band(q.x + q.y, HATCH, aa)".to_owned(),
             "case 4u: {\n            return band(q.x, STRIPE".to_owned(),
         ] {
