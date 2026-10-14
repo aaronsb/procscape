@@ -1,15 +1,18 @@
 //! Camera (SPEC §15). Orbit by default: left drag orbits, right drag pans, scroll zooms.
 //! `F` toggles fly mode: the pointer is locked and the mouse looks around; W/S move along
 //! the view, A/D strafe, E/Q rise and fall, Shift goes four times as fast, and the speed
-//! scales with the size of the floor plan. `Esc` (or `F` again) returns to orbit around a
-//! point ahead of the camera, so the view does not jump.
+//! scales with the size of the floor plan. `Esc`, `F` again, or the window losing focus
+//! returns to orbit from where the camera is: around the floor point the camera looks at,
+//! or a point ahead of it when it looks at no floor nearby. A view the orbit cannot hold,
+//! level or upward, comes back tilted down to the orbit's lowest pitch. A layout's first
+//! camera fit that arrives while flying is replaced by the orbit taken on landing.
 //!
 //! The key light follows the camera so faces toward the viewer are lit (SPEC §13).
 
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     prelude::*,
-    window::{CursorGrabMode, CursorOptions, PrimaryWindow},
+    window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowFocused},
 };
 
 use crate::{ViewTarget, scene};
@@ -83,14 +86,17 @@ pub struct FlyCamera {
 }
 
 /// Look elevation is held short of straight up or down, where yaw stops meaning anything.
-const FLY_PITCH_LIMIT: f32 = 1.5;
+pub const FLY_PITCH_LIMIT: f32 = 1.5;
 const LOOK_SPEED: f32 = 0.003;
 /// Fly speed per unit of floor-plan diagonal, per second, and its bounds.
 const FLY_SPEED_SHARE: f32 = 0.08;
 const FLY_SPEED: (f32, f32) = (15.0, 600.0);
 const FLY_BOOST: f32 = 4.0;
-/// How far ahead of the camera the orbit target lands on leaving fly mode.
+/// How far ahead of the camera the orbit target lands on leaving fly mode when the view
+/// meets no floor within [`ORBIT_FLOOR_REACH`].
 const ORBIT_AHEAD: f32 = 40.0;
+/// Farthest floor point the orbit target is placed on when leaving fly mode.
+const ORBIT_FLOOR_REACH: f32 = 400.0;
 
 impl FlyCamera {
     /// The camera rotation for these look angles.
@@ -107,17 +113,27 @@ impl FlyCamera {
         (fly, orbit.transform().translation)
     }
 
-    /// The orbit around a point `ahead` units in front of `position`, which keeps the camera
-    /// where it is, looking the same way, as far as the orbit's pitch range allows.
-    pub fn to_orbit(self, position: Vec3, ahead: f32) -> OrbitCamera {
+    /// The orbit that keeps the camera at `position`, looking the same way as far as the
+    /// orbit's pitch range allows. Its target is the floor point the view meets, when that is
+    /// within reach, so the orbit turns about something on the floor; otherwise a point
+    /// [`ORBIT_AHEAD`] in front.
+    pub fn to_orbit(self, position: Vec3) -> OrbitCamera {
         let mut orbit = OrbitCamera {
             target: Vec3::ZERO,
             yaw: self.yaw,
             pitch: -self.pitch,
-            distance: ahead,
+            distance: ORBIT_AHEAD,
         };
         orbit.clamp_limits();
         let back = Quat::from_euler(EulerRot::YXZ, orbit.yaw, -orbit.pitch, 0.0) * Vec3::Z;
+        // The view runs along -back; it meets the floor (y = 0) when it heads down from above.
+        if position.y > 0.0 && back.y > 0.0 {
+            let to_floor = position.y / back.y;
+            if to_floor <= ORBIT_FLOOR_REACH {
+                orbit.distance = to_floor;
+            }
+        }
+        orbit.clamp_limits();
         orbit.target = position - back * orbit.distance;
         orbit
     }
@@ -143,14 +159,19 @@ fn not_flying(flying: Query<(), With<FlyCamera>>) -> bool {
     flying.is_empty()
 }
 
-/// `F` toggles fly mode; `Esc` leaves it.
+/// `F` toggles fly mode; `Esc` leaves it, and so does the window losing focus, since the
+/// pointer lock may not survive it and mouse look must not run on a free pointer.
 fn fly_keys(
     keys: Res<ButtonInput<KeyCode>>,
+    mut focus: MessageReader<WindowFocused>,
     flying: Query<(), With<FlyCamera>>,
     mut requests: MessageWriter<FlyRequest>,
 ) {
     let flying = !flying.is_empty();
-    if keys.just_pressed(KeyCode::KeyF) {
+    let lost_focus = focus.read().any(|f| !f.focused);
+    if flying && lost_focus {
+        requests.write(FlyRequest::Exit);
+    } else if keys.just_pressed(KeyCode::KeyF) {
         requests.write(if flying {
             FlyRequest::Exit
         } else {
@@ -175,6 +196,8 @@ fn switch_mode(
     let mut flying = flying.copied();
     for request in requests.read() {
         let lock = match *request {
+            // Already flying, "from the current view" means stay as is.
+            FlyRequest::Enter(None) if flying.is_some() => continue,
             FlyRequest::Enter(pose) => {
                 let (fly, position) = pose.map_or_else(
                     || FlyCamera::from_orbit(&orbit),
@@ -187,7 +210,7 @@ fn switch_mode(
             }
             FlyRequest::Exit => {
                 let Some(fly) = flying.take() else { continue };
-                *orbit = fly.to_orbit(transform.translation, ORBIT_AHEAD);
+                *orbit = fly.to_orbit(transform.translation);
                 commands.entity(entity).remove::<FlyCamera>();
                 false
             }
@@ -346,7 +369,7 @@ mod tests {
         assert!(near(position, view.translation));
         assert!(near(fly.rotation() * Vec3::NEG_Z, view.forward().into()));
 
-        let back = fly.to_orbit(position, ORBIT_AHEAD).transform();
+        let back = fly.to_orbit(position).transform();
         assert!(
             near(back.translation, view.translation),
             "{back:?} vs {view:?}"
@@ -376,5 +399,41 @@ mod tests {
         // Diagonals are no faster than straight lines.
         let both = fly_step(r, Vec3::new(1.0, 0.0, 1.0), 10.0, 1.0);
         assert!((both.length() - 10.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn should_land_on_the_floor_point_the_view_meets() {
+        let fly = FlyCamera {
+            yaw: 0.3,
+            pitch: -0.8,
+        };
+        let orbit = fly.to_orbit(Vec3::new(5.0, 30.0, 5.0));
+        assert!(
+            orbit.target.y.abs() < 1e-3,
+            "target on the floor: {orbit:?}"
+        );
+        assert!(near(
+            orbit.transform().translation,
+            Vec3::new(5.0, 30.0, 5.0)
+        ));
+    }
+
+    #[test]
+    fn should_tilt_a_level_or_upward_view_down_to_the_orbits_lowest_pitch() {
+        // At the orbit's lowest pitch the floor lies 30 / sin(0.05), about 600, ahead: past
+        // reach, so the target falls back to a point ahead.
+        let position = Vec3::new(0.0, 30.0, 0.0);
+        for pitch in [0.0, 0.8] {
+            let orbit = FlyCamera { yaw: 1.0, pitch }.to_orbit(position);
+            assert!((orbit.pitch - MIN_PITCH).abs() < 1e-6);
+            assert!(
+                near(orbit.transform().translation, position),
+                "the camera stays put"
+            );
+            assert!(
+                (orbit.distance - ORBIT_AHEAD).abs() < 1e-3,
+                "no floor ahead to land on"
+            );
+        }
     }
 }

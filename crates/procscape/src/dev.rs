@@ -14,7 +14,7 @@
 //! | `wait <frames>` | sent once that many more frames have run |
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
-//! | `fly <x> <y> <z> <yaw> <pitch>`, `fly on` or `fly off` | enters fly mode at that pose or from the current view (as `F` does), or returns to orbit |
+//! | `fly <x> <y> <z> <yaw> <pitch>`, `fly on` or `fly off` | enters fly mode at that pose or from the current view (as `F` does), or returns to orbit; fly pitch is look elevation, negative looking down (the opposite sense to `orbit`'s) |
 //! | `look <pid> [<distance>]` | points the camera at that process's tower, from 40 away by default |
 //! | `rearrange` | asks the collector link for a fresh layout |
 //! | `quit` | exits the viewer |
@@ -44,7 +44,7 @@ use procscape_protocol::local_socket::{self, Bound};
 
 use crate::{
     ViewTarget,
-    camera::{FlyCamera, FlyRequest, OrbitCamera, apply_orbit},
+    camera::{FLY_PITCH_LIMIT, FlyCamera, FlyRequest, OrbitCamera, apply_orbit},
     link::{Link, LinkCommand, LinkStatus},
     towers::Tower,
 };
@@ -261,6 +261,20 @@ fn parse_look(
     Ok(orbit)
 }
 
+/// The camera as JSON: its mode and, in orbit, the orbit; in fly mode, the pose.
+fn camera_json((o, t, fly): (&OrbitCamera, &Transform, Option<&FlyCamera>)) -> String {
+    match fly {
+        None => format!(
+            r#"{{"mode":"orbit","yaw":{},"pitch":{},"distance":{},"target":[{},{},{}]}}"#,
+            o.yaw, o.pitch, o.distance, o.target.x, o.target.y, o.target.z
+        ),
+        Some(f) => format!(
+            r#"{{"mode":"fly","yaw":{},"pitch":{},"position":[{},{},{}]}}"#,
+            f.yaw, f.pitch, t.translation.x, t.translation.y, t.translation.z
+        ),
+    }
+}
+
 /// The collector link's status as JSON.
 fn link_json(link: &Link) -> String {
     match link.status.lock().map(|s| s.clone()) {
@@ -294,9 +308,14 @@ fn parse_fly(args: &str) -> Result<FlyRequest, String> {
         .collect::<Result<_, _>>()
         .map_err(|_| USAGE.to_owned())?;
     match *v.as_slice() {
-        [x, y, z, yaw, pitch] if v.iter().all(|f| f.is_finite()) && pitch.abs() <= 1.5 => Ok(
-            FlyRequest::Enter(Some((Vec3::new(x, y, z), FlyCamera { yaw, pitch }))),
-        ),
+        [x, y, z, yaw, pitch]
+            if v.iter().all(|f| f.is_finite()) && pitch.abs() <= FLY_PITCH_LIMIT =>
+        {
+            Ok(FlyRequest::Enter(Some((
+                Vec3::new(x, y, z),
+                FlyCamera { yaw, pitch },
+            ))))
+        }
         _ => Err(USAGE.to_owned()),
     }
 }
@@ -320,7 +339,7 @@ fn handle_requests(
     diagnostics: Res<DiagnosticsStore>,
     target: Res<ViewTarget>,
     link: Res<Link>,
-    mut cameras: Query<&mut OrbitCamera>,
+    mut cameras: Query<(&mut OrbitCamera, &Transform, Option<&FlyCamera>)>,
     towers: Query<(&Tower, &Transform)>,
     entities: Query<()>,
     mut exit: MessageWriter<AppExit>,
@@ -337,15 +356,9 @@ fn handle_requests(
                     .get(&FrameTimeDiagnosticsPlugin::FPS)
                     .and_then(bevy::diagnostic::Diagnostic::smoothed)
                     .unwrap_or(0.0);
-                let camera = cameras.single().map_or_else(
-                    |_| "null".to_owned(),
-                    |o| {
-                        format!(
-                            r#"{{"yaw":{},"pitch":{},"distance":{},"target":[{},{},{}]}}"#,
-                            o.yaw, o.pitch, o.distance, o.target.x, o.target.y, o.target.z
-                        )
-                    },
-                );
+                let camera = cameras
+                    .single()
+                    .map_or_else(|_| "null".to_owned(), camera_json);
                 let link = link_json(&link);
                 Some(format!(
                     r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera}}}"#,
@@ -382,7 +395,8 @@ fn handle_requests(
             }
             ("screenshot", _) => Some(error_reply("screenshot path must be absolute")),
             ("orbit" | "look", args) => Some(match cameras.single_mut() {
-                Ok(mut orbit) => match if verb == "orbit" {
+                Ok((_, _, Some(_))) => error_reply("flying; send `fly off` first"),
+                Ok((mut orbit, _, None)) => match if verb == "orbit" {
                     parse_orbit(args, *orbit)
                 } else {
                     parse_look(args, &towers, *orbit)

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Fly-mode scenario on the demo: an orbit view, fly mode entered from it, orbit again, then an
-# explicit fly pose. Entering and leaving fly mode must not move the view, so the first three
-# frames must match; the script compares them and fails if they differ.
+# explicit fly pose. The viewer must report each mode, entering and leaving fly mode must not
+# move the view (the first three frames match), and the explicit pose must (its frame differs,
+# which shows the comparison can fail).
 # Usage: scripts/scenario-fly OUT_DIR
 set -euo pipefail
 
@@ -22,12 +23,18 @@ for _ in $(seq 150); do
     kill -0 "$viewer" 2>/dev/null || { echo "viewer exited during startup; see $out/fly.log" >&2; exit 1; }
     sleep 0.2
 done
+state=$("$bin" dev state)
+[[ $state == *"\"pid\":$viewer,"* ]] || { echo "unexpected viewer answered: $state" >&2; exit 1; }
 
 d() { "$bin" dev "$@" >/dev/null; }
+mode() {
+    "$bin" dev state | grep -q "\"mode\":\"$1\"" || { echo "expected $1 mode: $("$bin" dev state)" >&2; exit 1; }
+}
+d wait 30
 d look 804 60 && d wait 30 && d screenshot "$out/fly-a-orbit.png"
-d fly on && d wait 10 && d screenshot "$out/fly-b-flying.png"
-d fly off && d wait 10 && d screenshot "$out/fly-c-back.png"
-d fly 40 30 40 0.8 -0.4 && d wait 10 && d screenshot "$out/fly-d-pose.png"
+d fly on && d wait 10 && mode fly && d screenshot "$out/fly-b-flying.png"
+d fly off && d wait 10 && mode orbit && d screenshot "$out/fly-c-back.png"
+d fly 40 30 40 0.8 -0.4 && d wait 10 && mode fly && d screenshot "$out/fly-d-pose.png"
 d quit
 wait "$viewer"
 
@@ -35,12 +42,17 @@ python3 - "$out" <<'PY'
 import sys
 from PIL import Image, ImageChops
 out = sys.argv[1]
-frames = [Image.open(f"{out}/fly-{n}.png").convert("L") for n in ("a-orbit", "b-flying", "c-back")]
-worst = 0.0
-for name, other in (("flying", frames[1]), ("back", frames[2])):
-    diff = ImageChops.difference(frames[0], other)
-    mean = sum(diff.histogram()[i] * i for i in range(256)) / (diff.width * diff.height)
-    print(f"orbit vs {name}: mean difference {mean:.3f} per pixel")
-    worst = max(worst, mean)
-sys.exit(0 if worst < 0.5 else 1)
+frames = {n: Image.open(f"{out}/fly-{n}.png").convert("L") for n in ("a-orbit", "b-flying", "c-back", "d-pose")}
+def mean_difference(a, b):
+    diff = ImageChops.difference(frames[a], frames[b])
+    return sum(diff.histogram()[i] * i for i in range(256)) / (diff.width * diff.height)
+ok = True
+for other in ("b-flying", "c-back"):
+    m = mean_difference("a-orbit", other)
+    print(f"orbit vs {other}: mean difference {m:.3f} per pixel (must be under 0.5)")
+    ok &= m < 0.5
+m = mean_difference("a-orbit", "d-pose")
+print(f"orbit vs d-pose: mean difference {m:.3f} per pixel (must be over 2)")
+ok &= m > 2.0
+sys.exit(0 if ok else 1)
 PY
