@@ -29,7 +29,7 @@ Continue work on **procscape** (`/home/aaron/Projects/viz/graph/procscape`), a n
 **DO NEXT.** Task 2. Alternatives: (a) spike Bevy rendering of ~100k instanced cards with the two-tone faceted material first, to retire the biggest rendering risk early; (b) design the protocol types and delta semantics on paper before writing the collector.
 
 **DECISIONS taken this session.**
-1. Tower size follows a volume rule (SPEC §7): memory becomes card volume, width absorbs it first within ×0.6–×3.0 of nominal, height takes the rest, tower height capped at 16. No tower may dwarf a nominal one by height alone.
+1. Tower size follows a volume rule (SPEC §7): memory becomes card volume, and width (×0.6–×3.0 of nominal) and height both vary as a best fit, with tower height capped at 16. No tower may dwarf a nominal one by height alone.
 2. The journal is an explicit capture to a file, off by default (SPEC §11). Replay is deferred.
 
 **HOSTING.** Private GitHub repo `aaronsb/procscape`; licensed `MIT OR Apache-2.0`.

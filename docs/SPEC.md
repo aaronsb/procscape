@@ -111,12 +111,12 @@ The look is an old mainframe's racks of memory cards, stacked and stylized, neve
 - Kernel threads have no map: one solid card in their category color.
 - A category-colored lid, slightly overhanging (+0.3), height 0.35.
 
-**Volume rule.** Memory reads as card volume, so a large process grows fatter as well as taller and never stands a hundred times higher than a nominal one. Starting values, all tunable:
+**Volume rule.** Memory reads as card volume, so a large process grows fatter as well as taller and never stands a hundred times higher than a nominal one. Width and height both carry volume; the shape is a best fit within the bounds below, with neither dimension privileged. Starting values, all tunable:
 
 - **Card volume:** `v = (size / ref)^γ`, with γ ≈ ⅓ compressing the ~10⁵× spread of region sizes into a range the scene can draw. `ref` is calibrated at each Rearrange so the median tower stands at the nominal height 8, then held fixed until the next Rearrange so sizes stay comparable over time.
-- **Width absorbs volume first:** width multiplier `m = clamp(v^⅓, 0.6, 3.0)` over the nominal 2.2 footprint, so cards grow evenly in all three directions until the width bounds bind. 0.6 (1.3 wide) keeps the thinnest card visible; 3.0 (6.6 wide) leaves clear space inside the 9.6 x-pitch.
-- **Height takes the rest:** card height `h = h₀ · v / m²` with the existing minimum of 0.06.
-- **Tower cap:** a tower's total height is capped at 16 so the tower and lid fit inside the 18 floor pitch of stacked blocks. A tower over the cap scales its card heights down uniformly to fit, and its lid marks it as clipped.
+- **Even growth by default:** a card grows evenly in all three directions, width multiplier `m = v^⅓` over the nominal 2.2 footprint and height `h = h₀ · v / m²` (minimum 0.06).
+- **Width bounds:** `m` stays within 0.6–3.0. 0.6 (1.3 wide) keeps the thinnest card visible; 3.0 (6.6 wide) leaves clear space inside the 9.6 x-pitch. Where a width bound binds, height takes up the difference.
+- **Tower cap:** a tower's total height is capped at 16 so the tower and lid fit inside the 18 floor pitch of stacked blocks. A tower over the cap first widens its cards within the width bound to absorb the excess; only when width is exhausted does it scale card heights down uniformly, and its lid then marks it as clipped.
 - **Strided towers:** when a tower shows a strided subset, each shown card carries the summed volume of the regions it stands for.
 - **Size source:** region size comes from `maps` (virtual size), which is free to read. Huge reservations (multi-TB address-space reservations by some runtimes) are what γ and the clamps must absorb. Per-region resident size needs `smaps`, which is far costlier at ~395k regions; adopt it only if measurement shows the collector can afford it.
 
