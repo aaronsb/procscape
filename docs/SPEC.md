@@ -160,9 +160,9 @@ A legend lists the categories with their swatches.
 
 The look is an old mainframe's racks of memory cards, stacked and stylized, never skeuomorphic.
 
-- **Cards:** cards stack in address order from the floor, separated by a thin gap (0.12); address gaps between regions are not drawn. Card size follows the volume rule below.
+- **Cards:** cards stack in address order from the floor, separated by a thin gap (0.12, at most 40% of a card's slot so the thinnest cards stay visible); address gaps between regions are not drawn. Card size follows the volume rule below.
 - **One card per mapped object:** consecutive regions mapping the same file, by device and inode (a library's read-only, code, read-only and writable mappings, typically four or five), form one card; a path alone is not enough, since distinct `memfd`s share names. The card is striped by role with each stripe's thickness proportional to its region's share of the volume. Every other region is its own card. This replaces striding as the main reduction of the ~370 regions an average process maps.
-- **Card cap:** if a tower still has more than 64 cards, consecutive cards merge into striped cards until it fits. A merged card shows the stripes of every role inside it, never just the first.
+- **Card cap:** if a tower still has more than 64 cards, consecutive cards merge evenly by count into 64 striped cards. A merged card shows one stripe for every role inside it, never just the first.
 - **Selected tower:** expands to one card per region, and with the focus tier (section 3.2) shows resident memory as a solid core inside each card, its volume the resident share and the rest of the card translucent.
 - **Card color:** the role color from section 3.1, blended 50/50 toward the tower's category color.
 - **Stable slots:** a card keeps its slot while its first region's start address survives. Surviving cards resize under the volume rule and keep their order; an unmapped card leaves its slot empty until the next Rearrange; a new card takes the empty slot nearest its address neighbor, and only when none fits is that tower laid out afresh. Activity at an address therefore lights the same spot every time.
@@ -172,12 +172,12 @@ The look is an old mainframe's racks of memory cards, stacked and stylized, neve
 **Volume rule.** Memory reads as card volume, so a large process grows fatter as well as taller and never stands a hundred times higher than a nominal one. Width and height both carry volume; the shape is a best fit within the bounds below, with neither dimension privileged. Starting values, all tunable:
 
 - **Card volume:** `v = (size / ref)^γ`, with γ ≈ ⅓ compressing the ~10⁵× spread of region sizes into a range the scene can draw. `ref` is calibrated at each Rearrange so the median tower stands at the nominal height 8, then held fixed until the next Rearrange so sizes stay comparable over time.
-- **Even growth by default:** a card grows evenly in all three directions, width multiplier `m = v^⅓` over the nominal 2.2 footprint and height `h = h₀ · v / m²` (minimum 0.06).
+- **Even growth by default:** a card grows evenly in all three directions, width multiplier `m = v^⅓` over the nominal 2.2 footprint and height `h = h₀ · v / m²` (h₀ = 0.25, minimum 0.06).
 - **Width bounds:** `m` stays within 0.6–3.0. 0.6 (1.3 wide) keeps the thinnest card visible; 3.0 (6.6 wide) leaves clear space inside the 9.6 x-pitch. Where a width bound binds, height takes up the difference.
-- **Broken cards:** a card still taller than 4 at its widest is drawn the way charts draw a broken axis: two clean solid ends joined by a short translucent section, together 4 tall. The translucent join, tinted in the card's color, marks the elided middle without a literal tear; the card's true size shows on hover and in the details panel. The other cards in the tower keep their true proportions.
-- **Tower cap:** a tower's total height is capped at 16 so the tower and lid fit inside the 18 floor pitch of stacked blocks. A tower over the cap first widens its cards within the width bound, then breaks its largest cards; only if it is still over does it scale card heights down uniformly, and its lid then marks it as clipped.
-- **Merged cards:** a card standing for several regions carries their summed volume.
-- **Size source:** card volume comes from virtual size, read from `maps` for every process. Guard regions (section 3.1) count at the minimum card volume, so a multi-terabyte cage reads as present without dwarfing the tower. Resident size is shown only for the selected tower, from the focus tier.
+- **Broken cards:** a card still taller than 4 at its widest is drawn the way charts draw a broken axis: two clean solid ends (30% each) joined by a translucent section, together 4 tall. The translucent join, tinted in the card's color, marks the elided middle without a literal tear; the card's true size shows on hover and in the details panel. The other cards in the tower keep their true proportions.
+- **Tower cap:** a tower's total height is capped at 16 so the tower and lid fit inside the 18 floor pitch of stacked blocks. A tower over the cap first widens its cards within the width bound, then breaks its largest cards, lowering the break height toward 1; only if it is still over does it scale card heights down uniformly, and its lid, twice as tall, then marks it as clipped.
+- **Merged cards:** a card standing for several regions carries the volume of their summed size.
+- **Size source:** card volume comes from virtual size, read from `maps` for every process. Guard regions (section 3.1) count as one 4 KiB page, so a multi-terabyte cage reads as present without dwarfing the tower. Resident size is shown only for the selected tower, from the focus tier.
 
 ## 8. Family hulls
 
@@ -229,7 +229,7 @@ From the knowledge-graph explorer this project borrows its look, re-implemented 
 
 - **Two-tone faceted solids:** opaque, lit, with the principal edges (dihedral angle above ~25°) darkened to 45% of the face color, about 1.5 px wide at any zoom. Face diagonals of a box never show.
 - **Lighting:** ambient fill plus a key light that follows the camera, so faces toward the viewer are lit and far sides shade off.
-- **New in procscape:** hard specular highlights on flat faces (PBR with low roughness on lids and cards), real shadows from the key light onto floors and neighbors, a subtle dark skybox in the current palette (background `#03090e`), a grid floor, and floor surfaces per floor level.
+- **New in procscape:** hard specular highlights on flat faces (PBR with low roughness on lids and cards), real shadows from the key light onto floors and neighbors, a subtle dark skybox in the current palette (background `#03090e`), a grid floor, and a translucent slab under each floor of a stacked block above the ground.
 - Antialiasing (MSAA) on; render scale adapts downward only if FPS falls.
 
 ## 14. Labels

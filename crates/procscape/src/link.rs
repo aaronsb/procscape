@@ -20,18 +20,18 @@ use std::{
 };
 
 use bevy::prelude::*;
-use procscape_layout::{Node, Placement};
+use procscape_layout::{Node, Placement, UpperFloor};
 use procscape_protocol::{
     ClientFrame, Delta, MapState, PROTOCOL_VERSION, PathId, ProcessId, ProcessRecord, ServerFrame,
     Snapshot,
-    classify::{Role, classify},
     framing::{self, MAX_FRAME},
     local_socket,
 };
 
 use crate::{
+    cards::{self, Card},
     category,
-    towers::{FOOTPRINT, FeedEvent, NOMINAL_HEIGHT, TowerSpec},
+    towers::{FeedEvent, TowerSpec},
 };
 
 /// How long to wait before reconnecting.
@@ -80,9 +80,12 @@ struct Mirror {
     seq: u64,
     paths: Vec<String>,
     processes: HashMap<ProcessId, ProcessRecord>,
-    /// Median process size at the last full layout; the volume rule's `ref` (SPEC §7).
-    reference: f64,
+    /// The volume rule's reference size, set at each full layout (SPEC §7); `None` while
+    /// no process has a readable map.
+    reference: Option<f64>,
     placement: Placement,
+    /// Upper floors last sent to the tower system.
+    floors: Vec<UpperFloor>,
 }
 
 impl Mirror {
@@ -92,16 +95,11 @@ impl Mirror {
             .map_or("", String::as_str)
     }
 
-    /// Mapped bytes that hold memory: every region except guards.
-    fn size(&self, record: &ProcessRecord) -> u64 {
+    /// A process's memory cards; none when its map is empty or unreadable.
+    fn cards(&self, record: &ProcessRecord) -> Vec<Card> {
         match &record.maps {
-            MapState::Regions(regions) => regions
-                .0
-                .iter()
-                .filter(|r| classify(r.perms, self.path(r.path), r.len()).role != Role::Guard)
-                .map(procscape_protocol::Region::len)
-                .sum(),
-            _ => 0,
+            MapState::Regions(regions) => cards::cards(&regions.0, |id| self.path(id)),
+            _ => Vec::new(),
         }
     }
 
@@ -117,52 +115,74 @@ impl Mirror {
         }
     }
 
-    /// The tower for one process: its spot, and its size under the volume rule (SPEC §7)
-    /// applied to the whole process until towers are built from cards.
-    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    /// The tower for one process: its spot, and its cards under the volume rule (SPEC §7).
+    /// The first process with a readable map calibrates the reference when no full layout
+    /// could, because every map then was empty or unreadable.
     fn spec(&mut self, id: ProcessId) -> Option<TowerSpec> {
-        let record = self.processes.get(&id)?;
-        let size = self.size(record);
-        let node = Self::node(record);
-        let (width, height) = if size == 0 || self.reference <= 0.0 {
-            // Kernel threads and unreadable maps: one small solid block.
-            (FOOTPRINT * 0.8, 2.0)
-        } else {
-            let v = (size as f64 / self.reference).powf(1.0 / 3.0);
-            let m = v.powf(1.0 / 3.0).clamp(0.6, 3.0);
-            let h = (f64::from(NOMINAL_HEIGHT) * v / (m * m)).clamp(0.5, 16.0);
-            (FOOTPRINT * m as f32, h as f32)
-        };
+        let cards = self.cards(self.processes.get(&id)?);
+        if self.reference.is_none() && !cards.is_empty() {
+            self.calibrate();
+        }
+        self.spec_with(id, cards)
+    }
+
+    /// The tower for one process whose cards are already built.
+    fn spec_with(&mut self, id: ProcessId, cards: Vec<Card>) -> Option<TowerSpec> {
+        let node = Self::node(self.processes.get(&id)?);
+        // Without a reference no process has cards, and an empty stack ignores it.
+        let stack = cards::stack(&cards, self.reference.unwrap_or(1.0));
         Some(TowerSpec {
             id,
             category: node.category,
-            width,
-            height,
+            cards,
+            stack,
             at: self.placement.place(&node),
         })
     }
 
+    /// Sets the volume rule's reference size so the median tower stands at the nominal
+    /// height; it then holds until the next full layout so sizes stay comparable.
     fn calibrate(&mut self) {
-        let mut sizes: Vec<u64> = self
-            .processes
-            .values()
-            .map(|p| self.size(p))
-            .filter(|&s| s > 0)
-            .collect();
-        sizes.sort_unstable();
-        #[allow(clippy::cast_precision_loss)]
-        let median = sizes.get(sizes.len() / 2).map_or(0.0, |&s| s as f64);
-        self.reference = median;
+        let cards: Vec<Vec<Card>> = self.processes.values().map(|p| self.cards(p)).collect();
+        let towers: Vec<&[Card]> = cards.iter().map(Vec::as_slice).collect();
+        self.reference = cards::calibrate(&towers);
     }
 
-    /// Lays everything out afresh and returns every tower.
-    fn relayout(&mut self) -> FeedEvent {
-        self.calibrate();
+    /// The upper floors, when they differ from those last sent.
+    fn floors_changed(&mut self) -> Option<FeedEvent> {
+        let floors = self.placement.upper_floors();
+        (floors != self.floors).then(|| {
+            self.floors.clone_from(&floors);
+            FeedEvent::Floors(floors)
+        })
+    }
+
+    /// Lays everything out afresh and returns every tower and the upper floors. The floors
+    /// are always sent, so a viewer that kept another connection's slabs drops them.
+    fn relayout(&mut self) -> [FeedEvent; 2] {
+        let mut cards: HashMap<ProcessId, Vec<Card>> = self
+            .processes
+            .iter()
+            .map(|(&id, p)| (id, self.cards(p)))
+            .collect();
+        let towers: Vec<&[Card]> = cards.values().map(Vec::as_slice).collect();
+        self.reference = cards::calibrate(&towers);
         let nodes: Vec<Node> = self.processes.values().map(Self::node).collect();
         self.placement = Placement::full(&nodes);
         let mut ids: Vec<ProcessId> = self.processes.keys().copied().collect();
         ids.sort_unstable();
-        FeedEvent::Reset(ids.into_iter().filter_map(|id| self.spec(id)).collect())
+        let towers = ids
+            .into_iter()
+            .filter_map(|id| {
+                let cards = cards.remove(&id)?;
+                self.spec_with(id, cards)
+            })
+            .collect();
+        self.floors = self.placement.upper_floors();
+        [
+            FeedEvent::Reset(towers),
+            FeedEvent::Floors(self.floors.clone()),
+        ]
     }
 
     /// Places newcomers parents first: a parent always started before its children.
@@ -334,7 +354,7 @@ fn stream(
                     .collect();
                 laid_out = true;
                 synced = true;
-                send_all(feed, [mirror.relayout()])
+                send_all(feed, mirror.relayout())
             }
             ServerFrame::Snapshot(snapshot) => {
                 synced = true;
@@ -373,7 +393,10 @@ fn stream(
             .count()
             > 0
             && laid_out;
-        if !alive || (rearrange && !send_all(feed, [mirror.relayout()])) {
+        if !alive
+            || (rearrange && !send_all(feed, mirror.relayout()))
+            || !send_all(feed, mirror.floors_changed())
+        {
             return Ok(());
         }
         if let Ok(mut status) = link.status.lock() {
@@ -496,5 +519,51 @@ mod tests {
             child.at.y > parent.at.y,
             "the child stands behind its new parent"
         );
+    }
+
+    #[test]
+    fn should_calibrate_on_the_first_readable_map_when_the_layout_had_none() {
+        use procscape_protocol::{Perms, Region, Regions};
+        let mut mirror = Mirror::default();
+        for r in [record(1, None, "systemd"), record(2, Some(1), "zsh")] {
+            mirror.processes.insert(r.info.id, r);
+        }
+        mirror.relayout();
+        assert_eq!(mirror.reference, None);
+
+        // A delta then brings a readable map of a few modest regions.
+        let mut zsh = record(2, Some(1), "zsh");
+        zsh.maps = MapState::Regions(Regions(
+            (0..20u64)
+                .map(|i| Region {
+                    start: i << 20,
+                    end: (i << 20) + (256 << 10),
+                    perms: Perms(Perms::READ | Perms::WRITE),
+                    offset: 0,
+                    dev: 0,
+                    inode: 0,
+                    path: PathId::NONE,
+                })
+                .collect(),
+        ));
+        mirror.processes.insert(zsh.info.id, zsh);
+        let spec = mirror.spec(pid(2)).unwrap();
+        assert!(mirror.reference.is_some());
+        assert!(!spec.stack.clipped);
+        assert!(
+            spec.stack.slots.iter().all(|s| !s.broken),
+            "{:?}",
+            spec.stack
+        );
+    }
+
+    #[test]
+    fn should_send_the_upper_floors_with_every_full_layout_even_when_there_are_none() {
+        let mut mirror = Mirror::default();
+        let r = record(1, None, "systemd");
+        mirror.processes.insert(r.info.id, r);
+        let [reset, floors] = mirror.relayout();
+        assert!(matches!(reset, FeedEvent::Reset(ref t) if t.len() == 1));
+        assert!(matches!(floors, FeedEvent::Floors(ref f) if f.is_empty()));
     }
 }

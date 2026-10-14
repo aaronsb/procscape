@@ -1,0 +1,308 @@
+//! The boxes a tower is drawn with (SPEC §7): a box per stripe of each card, the
+//! translucent join of a broken card, and the lid. Pure layout, in the tower's own
+//! coordinates; [`crate::towers`] turns the boxes into entities.
+
+use bevy::prelude::*;
+use procscape_protocol::classify::Role;
+
+use crate::{
+    cards::Card,
+    faceted::{self, HIDE_BOTTOM, HIDE_TOP},
+    palette,
+    towers::TowerSpec,
+};
+
+/// Nominal tower footprint (SPEC §5).
+const FOOTPRINT: f32 = 2.2;
+/// Lid overhang and height (SPEC §7); a clipped tower's lid stands twice as tall.
+const LID_OVERHANG: f32 = 0.3;
+const LID_HEIGHT: f32 = 0.35;
+/// Largest gap between cards, and its largest share of a card's slot.
+const CARD_GAP: f32 = 0.12;
+const CARD_GAP_SHARE: f32 = 0.4;
+/// The solid ends of a broken card, as a share of its drawn height each.
+const BROKEN_END: f32 = 0.3;
+/// A tower without a readable map: one solid card in its category color.
+const SOLID_WIDTH: f32 = 0.8;
+const SOLID_HEIGHT: f32 = 2.0;
+/// Which shared material a box uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finish {
+    /// An opaque stripe of a card, or a solid block.
+    Solid,
+    /// The translucent join of a broken card.
+    Join,
+    /// The lid.
+    Lid,
+}
+
+/// One box of a tower, in the tower's own coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Part {
+    /// Centre in the tower's coordinates, from its ground point.
+    pub centre: Vec3,
+    /// Size along each axis.
+    pub size: Vec3,
+    /// Color and edge flags (see [`faceted::tag_value`]).
+    pub tag: u32,
+    /// Which material it uses.
+    pub finish: Finish,
+}
+
+impl Part {
+    /// The transform that scales the shared unit box into this part.
+    pub fn transform(&self) -> Transform {
+        Transform::from_translation(self.centre).with_scale(self.size)
+    }
+}
+
+/// sRGB bytes of a color.
+fn rgb(color: Color) -> [u8; 3] {
+    let [r, g, b, _] = color.to_srgba().to_u8_array();
+    [r, g, b]
+}
+
+/// A role's color blended halfway toward the tower's category (SPEC §7).
+fn stripe_rgb(role: Role, category: [u8; 3]) -> [u8; 3] {
+    let role = role.rgb();
+    std::array::from_fn(|i| {
+        u8::try_from((u16::from(role[i]) + u16::from(category[i])).div_ceil(2)).unwrap_or(u8::MAX)
+    })
+}
+
+/// The boxes of one tower, bottom to top, into `out`.
+pub fn parts(spec: &TowerSpec, out: &mut Vec<Part>) {
+    out.clear();
+    let category = rgb(palette::CATEGORIES[spec.category]);
+    let (top_width, height) = if spec.cards.is_empty() {
+        let w = FOOTPRINT * SOLID_WIDTH;
+        out.push(Part {
+            centre: Vec3::Y * SOLID_HEIGHT * 0.5,
+            size: Vec3::new(w, SOLID_HEIGHT, w),
+            tag: faceted::tag_value(category, 0),
+            finish: Finish::Solid,
+        });
+        (w, SOLID_HEIGHT)
+    } else {
+        for (card, slot) in spec.cards.iter().zip(&spec.stack.slots) {
+            let width = FOOTPRINT * slot.width;
+            let drawn = slot.height - CARD_GAP.min(slot.height * CARD_GAP_SHARE);
+            card_parts(card, slot.bottom, drawn, width, slot.broken, category, out);
+        }
+        let top = spec
+            .stack
+            .slots
+            .last()
+            .map_or(FOOTPRINT, |s| s.width * FOOTPRINT);
+        (top, spec.stack.height)
+    };
+    let lid = top_width + LID_OVERHANG;
+    let lid_height = if spec.stack.clipped {
+        LID_HEIGHT * 2.0
+    } else {
+        LID_HEIGHT
+    };
+    out.push(Part {
+        centre: Vec3::Y * (height + lid_height * 0.5),
+        size: Vec3::new(lid, lid_height, lid),
+        tag: faceted::tag_value(category, 0),
+        finish: Finish::Lid,
+    });
+}
+
+/// The boxes of one card drawn `drawn` tall from `bottom`: a box per stripe, sized by its
+/// share of the card's bytes. A broken card shows its stripes in two solid ends joined by a
+/// translucent section in the color of its largest stripe.
+#[allow(clippy::cast_precision_loss)]
+fn card_parts(
+    card: &Card,
+    bottom: f32,
+    drawn: f32,
+    width: f32,
+    broken: bool,
+    category: [u8; 3],
+    out: &mut Vec<Part>,
+) {
+    let windows: &[(f32, f32)] = if broken {
+        &[(0.0, BROKEN_END), (1.0 - BROKEN_END, 1.0)]
+    } else {
+        &[(0.0, 1.0)]
+    };
+    let total = card.bytes().max(1);
+    let mut boxed = |lo: f32, hi: f32, rgb: [u8; 3], flags: u32, finish: Finish| {
+        out.push(Part {
+            centre: Vec3::Y * (bottom + drawn * (lo + hi) * 0.5),
+            size: Vec3::new(width, drawn * (hi - lo), width),
+            tag: faceted::tag_value(rgb, flags),
+            finish,
+        });
+    };
+    for &(lo, hi) in windows {
+        // Boundaries come from whole byte counts, so the last stripe ends at exactly 1 and
+        // keeps the card's top edge.
+        let (mut below, mut start) = (0u64, 0.0_f32);
+        for stripe in &card.stripes {
+            below += stripe.bytes;
+            let end = below as f32 / total as f32;
+            let (a, b) = (start.max(lo), end.min(hi));
+            if b > a {
+                let mut flags = 0;
+                if a > lo {
+                    flags |= HIDE_BOTTOM;
+                }
+                if b < hi {
+                    flags |= HIDE_TOP;
+                }
+                boxed(
+                    a,
+                    b,
+                    stripe_rgb(stripe.role, category),
+                    flags,
+                    Finish::Solid,
+                );
+            }
+            start = end;
+        }
+    }
+    if broken && let Some(largest) = card.stripes.iter().max_by_key(|s| s.bytes) {
+        boxed(
+            BROKEN_END,
+            1.0 - BROKEN_END,
+            stripe_rgb(largest.role, category),
+            0,
+            Finish::Join,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cards::{Slot, Stack, Stripe};
+    use procscape_layout::Point;
+    use procscape_layout::Spot;
+    use procscape_protocol::ProcessId;
+
+    fn spec(cards: Vec<Card>, slots: Vec<Slot>) -> TowerSpec {
+        let height = slots.last().map_or(0.0, |s| s.bottom + s.height);
+        TowerSpec {
+            id: ProcessId {
+                pid: 1,
+                start_ticks: 1,
+            },
+            category: 0,
+            cards,
+            stack: Stack {
+                slots,
+                height,
+                clipped: false,
+            },
+            at: Spot {
+                at: Point::default(),
+                floor: 0,
+            },
+        }
+    }
+
+    fn library() -> Card {
+        Card {
+            start: 0x1000,
+            stripes: vec![
+                Stripe {
+                    role: Role::ReadOnly,
+                    bytes: 100,
+                },
+                Stripe {
+                    role: Role::Code,
+                    bytes: 300,
+                },
+            ],
+        }
+    }
+
+    fn slot(bottom: f32, height: f32, broken: bool) -> Slot {
+        Slot {
+            bottom,
+            height,
+            width: 1.0,
+            broken,
+        }
+    }
+
+    #[test]
+    fn should_stripe_a_card_by_its_share_of_bytes_with_one_outline() {
+        let mut out = Vec::new();
+        parts(
+            &spec(vec![library()], vec![slot(0.0, 2.0, false)]),
+            &mut out,
+        );
+        let [low, high, lid] = out[..] else {
+            panic!("{out:?}")
+        };
+        let drawn = 2.0 - CARD_GAP;
+        assert!((low.size.y - drawn * 0.25).abs() < 1e-5);
+        assert!((high.size.y - drawn * 0.75).abs() < 1e-5);
+        assert_eq!(low.tag & (HIDE_BOTTOM | HIDE_TOP), HIDE_TOP);
+        assert_eq!(high.tag & (HIDE_BOTTOM | HIDE_TOP), HIDE_BOTTOM);
+        assert_eq!(lid.finish, Finish::Lid);
+        assert!((lid.centre.y - (2.0 + LID_HEIGHT * 0.5)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn should_draw_a_broken_card_as_two_solid_ends_and_a_translucent_join() {
+        let mut out = Vec::new();
+        parts(&spec(vec![library()], vec![slot(0.0, 4.0, true)]), &mut out);
+        let solids: Vec<&Part> = out.iter().filter(|p| p.finish == Finish::Solid).collect();
+        let joins: Vec<&Part> = out.iter().filter(|p| p.finish == Finish::Join).collect();
+        assert_eq!(joins.len(), 1);
+        // The lower end holds the read-only stripe and the start of the code stripe; the
+        // upper end holds only code.
+        assert_eq!(solids.len(), 3);
+        let drawn = 4.0 - CARD_GAP;
+        let covered: f32 = solids.iter().map(|p| p.size.y).sum::<f32>() + joins[0].size.y;
+        assert!((covered - drawn).abs() < 1e-4);
+        assert_eq!(
+            joins[0].tag & 0xff_ffff,
+            faceted::tag_value(stripe_rgb(Role::Code, rgb(palette::CATEGORIES[0])), 0)
+        );
+    }
+
+    #[test]
+    fn should_draw_a_tower_without_a_map_as_one_solid_block() {
+        let mut out = Vec::new();
+        parts(&spec(Vec::new(), Vec::new()), &mut out);
+        assert_eq!(out.len(), 2);
+        assert_eq!(
+            out[0].tag,
+            faceted::tag_value(rgb(palette::CATEGORIES[0]), 0)
+        );
+    }
+
+    #[test]
+    fn should_keep_the_outline_of_a_card_whose_shares_do_not_sum_exactly_in_f32() {
+        // Read-only, code, guard: in f32, 4096/110592 + 102400/110592 + 4096/110592 < 1.
+        let card = Card {
+            start: 0,
+            stripes: [
+                (Role::ReadOnly, 4096),
+                (Role::Code, 102_400),
+                (Role::Guard, 4096),
+            ]
+            .map(|(role, bytes)| Stripe { role, bytes })
+            .to_vec(),
+        };
+        for broken in [false, true] {
+            let mut out = Vec::new();
+            parts(
+                &spec(vec![card.clone()], vec![slot(0.0, 4.0, broken)]),
+                &mut out,
+            );
+            let top = out
+                .iter()
+                .filter(|p| p.finish == Finish::Solid)
+                .max_by(|a, b| a.centre.y.total_cmp(&b.centre.y))
+                .unwrap();
+            assert_eq!(top.tag & HIDE_TOP, 0, "broken: {broken}");
+        }
+    }
+}
