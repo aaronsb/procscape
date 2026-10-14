@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Several screenshots from one private headless viewer.
+# Usage: scripts/shots [--demo] [--size WIDTHxHEIGHT] OUTDIR < SHOTS
+# Each line of SHOTS is `NAME <dev request words>...`: the request runs, the scene settles,
+# and OUTDIR/NAME.png is written. A line whose name is `-` runs its request with no shot.
+# Blank lines and lines starting with # are skipped.
+set -euo pipefail
+
+size=1600x900
+viewer_args=()
+while [[ ${1:-} == --* ]]; do
+    case $1 in
+        --demo) viewer_args+=(--demo); shift ;;
+        --size) size=${2:?--size needs WIDTHxHEIGHT}; shift 2 ;;
+        *) echo "unknown option $1" >&2; exit 2 ;;
+    esac
+done
+outdir=$(realpath -m -- "${1:?usage: scripts/shots [--demo] [--size WxH] OUTDIR < SHOTS}")
+mkdir -p "$outdir"
+
+cd "$(dirname -- "${BASH_SOURCE[0]}")/.."
+bin=$PWD/target/debug/procscape
+cargo build -q -p procscape --features dev
+
+# A socket of our own, so this run can never reach another viewer.
+run=$(mktemp -d /tmp/shots.XXXXXX)
+export PROCSCAPE_DEV_SOCKET=$run/viewer.sock
+"$bin" --headless "$size" "${viewer_args[@]}" >"$outdir/viewer.log" 2>&1 &
+viewer=$!
+trap 'kill "$viewer" 2>/dev/null || true; rm -rf "$run"' EXIT
+
+for _ in $(seq 150); do
+    "$bin" dev ping >/dev/null 2>&1 && break
+    kill -0 "$viewer" 2>/dev/null || { echo "viewer exited during startup; see $outdir/viewer.log" >&2; exit 1; }
+    sleep 0.2
+done
+state=$("$bin" dev state)
+[[ $state == *"\"pid\":$viewer,"* ]] || { echo "unexpected viewer answered: $state" >&2; exit 1; }
+"$bin" dev wait 30 >/dev/null
+
+while read -r name request; do
+    [[ -z $name || $name == \#* ]] && continue
+    # shellcheck disable=SC2086 # the request is words for the dev client
+    [[ -n $request ]] && "$bin" dev $request
+    "$bin" dev wait 30 >/dev/null
+    [[ $name == - ]] || "$bin" dev screenshot "$outdir/$name.png"
+done
+
+"$bin" dev quit >/dev/null
+wait "$viewer"
