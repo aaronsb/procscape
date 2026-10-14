@@ -66,7 +66,7 @@ Every role is drawn in plain color. Memory worth singling out carries a **mark**
 | Mark | Rule | Pattern | Ink |
 |---|---|---|---|
 | write + exec | writable and executable (JIT code, or a security smell) | diagonal stripes, rising | `#ffb020` |
-| deleted file | a real file deleted since it was mapped (an upgrade under a running process, or a hidden binary); not `memfd`s, System V, `/dev/zero`, `/anon_hugepage` or `/dev/shm` names, which the kernel or the program always marks deleted | cross-hatch | `#ff4060` |
+| deleted file | a real file deleted since it was mapped (an upgrade under a running process, or a hidden binary); not `memfd`s, System V, `/dev/zero`, `/anon_hugepage` or `/dev/shm` names, which the kernel names deleted or which programs routinely unlink | cross-hatch | `#ff4060` |
 | shared | the shared role | dots | `#f2f2f2` |
 | address cage | a guard reservation of at least 1 GiB | upright stripes | `#9fe8ff` |
 
