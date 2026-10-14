@@ -2,7 +2,8 @@
 
 use crate::Perms;
 
-/// What a region is for; drives its color.
+/// What a region is for; drives its color. A new role goes into [`Role::ALL`] as well as
+/// [`Role::index`]: tallies sized by `ALL` are indexed by `index`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Role {
     /// No read, write or execute permission.
@@ -35,6 +36,21 @@ impl Role {
         Self::Writable,
         Self::ReadOnly,
     ];
+
+    /// Its position in [`Role::ALL`].
+    #[must_use]
+    pub fn index(self) -> usize {
+        match self {
+            Self::Guard => 0,
+            Self::Kernel => 1,
+            Self::Stack => 2,
+            Self::Heap => 3,
+            Self::Shared => 4,
+            Self::Code => 5,
+            Self::Writable => 6,
+            Self::ReadOnly => 7,
+        }
+    }
 
     /// The role's color as sRGB bytes (SPEC §3.1).
     #[must_use]
@@ -262,5 +278,12 @@ mod tests {
         assert!(classify(Perms(0), "", RESERVATION_BYTES).reservation);
         assert!(!classify(Perms(0), "", RESERVATION_BYTES - 1).reservation);
         assert!(!classify(Perms(R | W), "", RESERVATION_BYTES * 4).reservation);
+    }
+
+    #[test]
+    fn should_index_each_role_at_its_place_in_all() {
+        for (i, role) in Role::ALL.iter().enumerate() {
+            assert_eq!(role.index(), i, "{role:?}");
+        }
     }
 }

@@ -15,6 +15,8 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowFocused},
 };
 
+use bevy_egui::input::EguiWantsInput;
+
 use crate::{ViewTarget, scene};
 
 /// Orbit state; the camera transform is derived from it each frame.
@@ -293,16 +295,47 @@ const MAX_PITCH: f32 = 1.5;
 const MIN_DISTANCE: f32 = 5.0;
 const MAX_DISTANCE: f32 = 5_000.0;
 
+/// Whether an egui panel holds the current mouse gesture: one that began over a panel stays
+/// the panel's until every button is up, and one that began over the scene stays the camera's
+/// even as the pointer crosses a panel. A gesture begins with the first button pressed while
+/// none was held; pressing another button joins it.
+#[derive(Default, Debug)]
+struct PanelGesture {
+    panel: bool,
+    held: bool,
+}
+
+impl PanelGesture {
+    /// Advances by one frame; whether drags this frame move the camera.
+    fn camera_drags(&mut self, pressed: bool, any_down: bool, over_panel: bool) -> bool {
+        if pressed && !self.held {
+            self.panel = over_panel;
+        } else if !any_down {
+            self.panel = false;
+        }
+        self.held = any_down;
+        !self.panel
+    }
+}
+
 fn orbit_input(
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
+    egui: Res<EguiWantsInput>,
+    mut gesture: Local<PanelGesture>,
     mut cameras: Query<&mut OrbitCamera>,
 ) {
     let Ok(mut orbit) = cameras.single_mut() else {
         return;
     };
-    let delta = motion.delta;
+    let mouse = [MouseButton::Left, MouseButton::Right];
+    let drags = gesture.camera_drags(
+        buttons.any_just_pressed(mouse),
+        buttons.any_pressed(mouse),
+        egui.wants_any_pointer_input(),
+    );
+    let delta = if drags { motion.delta } else { Vec2::ZERO };
     if buttons.pressed(MouseButton::Left) && delta != Vec2::ZERO {
         orbit.yaw -= delta.x * ORBIT_SPEED;
         orbit.pitch += delta.y * ORBIT_SPEED;
@@ -314,7 +347,9 @@ fn orbit_input(
         let pan = rotation * Vec3::new(-delta.x, 0.0, -delta.y) * scale;
         orbit.target += pan;
     }
+    // A scroll over a panel is the panel's.
     let lines = match scroll.unit {
+        _ if egui.is_pointer_over_area() => 0.0,
         MouseScrollUnit::Line => scroll.delta.y,
         MouseScrollUnit::Pixel => scroll.delta.y / 40.0,
     };
@@ -442,5 +477,22 @@ mod tests {
                 "no floor ahead to land on"
             );
         }
+    }
+
+    #[test]
+    fn should_leave_a_gesture_with_whoever_it_was_pressed_over() {
+        let mut g = PanelGesture::default();
+        // Pressed over the scene, then dragged across a panel: still the camera's.
+        assert!(g.camera_drags(true, true, false));
+        assert!(g.camera_drags(false, true, true));
+        // Released, then pressed on a panel and dragged off it: the panel's until let go.
+        assert!(g.camera_drags(false, false, true));
+        assert!(!g.camera_drags(true, true, true));
+        assert!(!g.camera_drags(false, true, false));
+        assert!(g.camera_drags(false, false, false), "released");
+        // Panning from the scene, a second button pressed over a panel joins the pan.
+        assert!(g.camera_drags(true, true, false));
+        assert!(g.camera_drags(true, true, true));
+        assert!(g.camera_drags(false, true, true));
     }
 }

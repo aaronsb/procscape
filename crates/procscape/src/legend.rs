@@ -21,7 +21,7 @@ fn color32([r, g, b]: [u8; 3]) -> egui::Color32 {
 }
 
 /// One row: a swatch and its name.
-fn row(ui: &mut egui::Ui, color: egui::Color32, name: &str) {
+pub(crate) fn row(ui: &mut egui::Ui, color: egui::Color32, name: &str) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
         // An outline keeps dark swatches, such as guard, visible on the dark panel.

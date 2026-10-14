@@ -7,6 +7,7 @@ mod camera;
 mod cards;
 mod category;
 mod demo;
+mod details;
 #[cfg(feature = "dev")]
 mod dev;
 mod faceted;
@@ -127,6 +128,7 @@ fn main() -> AppExit {
             legend::LegendPlugin,
             labels::LabelPlugin,
             select::SelectPlugin,
+            details::DetailsPlugin,
         ));
     if !cli.demo {
         app.add_systems(Update, (link::show_status, link::rearrange_on_key));

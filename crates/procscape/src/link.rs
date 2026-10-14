@@ -30,7 +30,9 @@ use procscape_protocol::{
 
 use crate::{
     cards::{self, Card},
-    category, palette,
+    category,
+    details::{self, Details, DetailsSlot},
+    palette,
     slots::{Layout, Stacked},
     towers::{FeedEvent, TowerSpec},
 };
@@ -64,14 +66,19 @@ pub enum LinkStatus {
 pub enum LinkCommand {
     /// Lay everything out afresh.
     Rearrange,
+    /// Keep [`Link::details`] on this process, or empty it.
+    Select(Option<ProcessId>),
 }
 
-/// Shared link status, and the way to ask the link for a Rearrange.
+/// Shared link status and details, and the way to ask the link for a Rearrange or a
+/// selection.
 #[derive(Resource, Clone)]
 pub struct Link {
     /// Latest status.
     pub status: Arc<Mutex<LinkStatus>>,
-    /// Commands to the link thread; ignored when there is none (the demo).
+    /// The selected process's details, rewritten after each frame the link applies.
+    pub details: DetailsSlot,
+    /// Commands to the link thread, or to the demo's.
     pub commands: Sender<LinkCommand>,
 }
 
@@ -103,6 +110,16 @@ impl Mirror {
         id.0.checked_sub(1)
             .and_then(|i| self.paths.get(i as usize))
             .map_or("", String::as_str)
+    }
+
+    /// The details of the selected process; none when nothing is selected or it has gone.
+    fn details(
+        &self,
+        selected: Option<ProcessId>,
+        users: &HashMap<u32, String>,
+    ) -> Option<Details> {
+        let record = self.processes.get(&selected?)?;
+        Some(Details::new(record, |id| self.path(id), users))
     }
 
     /// A process's memory cards; none when its map is empty or unreadable.
@@ -368,11 +385,14 @@ pub fn spawn(feed: Sender<FeedEvent>, link: Link, commands: Receiver<LinkCommand
     let spawned = thread::Builder::new()
         .name("collector-link".into())
         .spawn(move || {
+            // The selection outlives a connection; its details do not.
+            let mut selected = None;
             loop {
-                let reason = match stream(&feed, &link, &commands) {
+                let reason = match stream(&feed, &link, &commands, &mut selected) {
                     Ok(()) => "collector closed the connection".to_owned(),
                     Err(e) => e.to_string(),
                 };
+                link.details.publish(None);
                 if let Ok(mut status) = link.status.lock() {
                     *status = LinkStatus::Down(reason);
                 }
@@ -402,6 +422,7 @@ fn stream(
     feed: &Sender<FeedEvent>,
     link: &Link,
     commands: &Receiver<LinkCommand>,
+    selected: &mut Option<ProcessId>,
 ) -> io::Result<()> {
     let path = local_socket::default_path("PROCSCAPE_SOCKET", "collector.sock")?;
     let mut writer = local_socket::connect(&path)?;
@@ -424,6 +445,7 @@ fn stream(
         )));
     }
 
+    let users = details::users();
     let mut mirror = Mirror::default();
     let mut laid_out = false;
     let mut synced = false;
@@ -472,13 +494,8 @@ fn stream(
             }
             ServerFrame::Hello { .. } | ServerFrame::Focus(_) => true,
         };
-        // Drain every queued press: several presses ask for one Rearrange.
-        let rearrange = commands
-            .try_iter()
-            .filter(|&c| c == LinkCommand::Rearrange)
-            .count()
-            > 0
-            && laid_out;
+        let rearrange = drain(commands, selected) && laid_out;
+        link.details.publish(mirror.details(*selected, &users));
         if !alive
             || (rearrange && !send_all(feed, mirror.relayout()))
             || !send_all(feed, mirror.layers_changed().into_iter().flatten())
@@ -494,6 +511,19 @@ fn stream(
             };
         }
     }
+}
+
+/// Takes every queued command, keeping the last selection in `selected`; whether any asked
+/// for a Rearrange, since several presses ask for one.
+fn drain(commands: &Receiver<LinkCommand>, selected: &mut Option<ProcessId>) -> bool {
+    let mut rearrange = false;
+    for command in commands.try_iter() {
+        match command {
+            LinkCommand::Rearrange => rearrange = true,
+            LinkCommand::Select(id) => *selected = id,
+        }
+    }
+    rearrange
 }
 
 /// Shows the link status in the window title.
@@ -527,10 +557,11 @@ pub fn start(demo: bool) -> (Receiver<FeedEvent>, Link) {
     let (commands, commands_rx) = mpsc::channel();
     let link = Link {
         status: Arc::default(),
+        details: DetailsSlot::default(),
         commands,
     };
     if demo {
-        crate::demo::feed(&tx);
+        crate::demo::feed(&tx, link.details.clone(), commands_rx);
     } else {
         spawn(tx, link.clone(), commands_rx);
     }
@@ -864,5 +895,48 @@ mod tests {
             None,
             "placed by the resync instead"
         );
+    }
+
+    #[test]
+    fn should_keep_the_last_selection_and_collapse_rearranges() {
+        let (tx, rx) = mpsc::channel();
+        let mut selected = Some(pid(1));
+        assert!(!drain(&rx, &mut selected), "nothing queued");
+        assert_eq!(selected, Some(pid(1)));
+        for command in [
+            LinkCommand::Select(Some(pid(2))),
+            LinkCommand::Rearrange,
+            LinkCommand::Select(Some(pid(3))),
+            LinkCommand::Rearrange,
+        ] {
+            tx.send(command).unwrap();
+        }
+        assert!(drain(&rx, &mut selected));
+        assert_eq!(selected, Some(pid(3)));
+        tx.send(LinkCommand::Select(None)).unwrap();
+        assert!(!drain(&rx, &mut selected));
+        assert_eq!(selected, None);
+    }
+
+    #[test]
+    fn should_detail_the_selected_process_until_it_exits() {
+        let mut mirror = Mirror {
+            processes: [record(1, None, "init"), record(2, Some(1), "shell")]
+                .into_iter()
+                .map(|r| (r.info.id, r))
+                .collect(),
+            ..Mirror::default()
+        };
+        let users = HashMap::new();
+        assert_eq!(mirror.details(None, &users), None);
+        let shell = mirror.details(Some(pid(2)), &users).expect("selected");
+        assert_eq!((shell.id, shell.name.as_str()), (pid(2), "shell"));
+        assert_eq!(
+            mirror.details(Some(pid(1)), &users).map(|d| d.id),
+            Some(pid(1)),
+            "a new selection replaces the last"
+        );
+        mirror.processes.remove(&pid(2));
+        assert_eq!(mirror.details(Some(pid(2)), &users), None, "exited");
     }
 }
