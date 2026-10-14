@@ -18,7 +18,7 @@ _Layout, rendering, interaction_
 
 | ADR | Title | Status |
 |-----|-------|--------|
-| [ADR-300](./viewer/ADR-300-card-slots-hold-by-address-range-until-the-tower-no-longer-fits.md) | Card slots hold by address range until the tower no longer fits | proposed |
+| [ADR-300](./viewer/ADR-300-card-slots-hold-by-address-range-until-the-tower-no-longer-fits.md) | Card slots hold by address range until the tower no longer fits | accepted |
 
 ## Security
 _Privilege, exposure of other users' data, the local socket_

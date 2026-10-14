@@ -24,7 +24,7 @@ observable:
 agent:
   name: claude-code
   model: claude-opus-5-5
-status: proposed
+status: accepted
 date: 2026-10-14
 deciders:
   - aaronsb
