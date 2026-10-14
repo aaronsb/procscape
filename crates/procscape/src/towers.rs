@@ -28,11 +28,12 @@ use procscape_protocol::ProcessId;
 
 use crate::{
     camera::OrbitCamera,
-    cards::{Card, Stack},
+    cards::Card,
     faceted::{Faceted, FacetedMaterial},
     hulls::Families,
     scene::FloorBounds,
     slabs::UpperFloors,
+    slots::Stack,
     tower_parts::{Finish, Part, parts},
 };
 
@@ -429,7 +430,8 @@ fn glide(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cards::{Slot, Stripe};
+    use crate::cards::Stripe;
+    use crate::slots::Slot;
     use procscape_layout::Point;
     use procscape_protocol::classify::Role;
     use std::sync::mpsc;

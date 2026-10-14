@@ -17,6 +17,7 @@ mod link;
 mod palette;
 mod scene;
 mod slabs;
+mod slots;
 mod tower_parts;
 mod towers;
 

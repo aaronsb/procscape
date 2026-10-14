@@ -35,7 +35,7 @@ related: []
 
 ## Summary
 
-- **Decided:** A tower's card slots are fixed at its layout and hold until Rearrange or until the tower no longer fits. Merged slots own address ranges, an unmapped card leaves a hole of its height, and sizing is frozen so a slot changes height only when its own memory does.
+- **Decided:** A tower's card slots are fixed at its layout and hold until Rearrange or until the tower no longer fits. Merged slots own address ranges, an unmapped card leaves a hole of its height, and sizing is frozen, with a tenth of the cap left to grow into, so a slot changes height only when its own memory does.
 - **Trades away:** Merged groups drift uneven between Rearranges, holes show as gaps in towers, and a tower that outgrows its cap re-lays all at once.
 - **One-way?** No. Viewer-side layout with no stored or wire state; reversible in one session.
 - **Probes:** *Confident (spot):* you wanted activity at an address to light the same spot each time; is a tower carrying gaps until R fine for that?
@@ -49,11 +49,11 @@ Measured on a desktop, card identity is stable before the cap but not after it: 
 
 ## Decision
 
-1. **Layout.** A tower is laid out when it first appears, on Rearrange, and when it no longer fits (below). Its cards merge to at most 64 slots evenly by count, as before. Each slot records the start of its first card and owns addresses from there to the next slot's start; the first slot also owns everything below. The fit (widening factor, break height and scale) is recorded with it.
-2. **Merged towers** (over 64 cards at layout). On a map change, every card joins the slot whose range holds its start. A slot left with no card is a hole.
-3. **Unmerged towers.** A card whose start matches a slot keeps that slot; a slot whose card is gone is a hole. Newcomers between two surviving cards take the holes between them in address order, lowest first. When there are more newcomers than holes there, the tower is laid out afresh.
+1. **Layout.** A tower is laid out when it first appears, on Rearrange, and when it no longer fits (below). Its cards merge to at most 64 slots evenly by count, as before. In a merged tower each slot records the start of its first card and owns addresses from there to the next slot's start; the first slot also owns everything below. The fit (widening factor, break height and scale) is recorded with it, fitted to nine tenths of the tower cap so cards have room to grow.
+2. **Merged towers** (over 64 cards at layout). On a map change, every card joins the slot whose range holds its start. A slot left with no card is a hole. A merged slot shows one stripe per role in role order and keeps its range's start, so the same members always draw alike whichever of them is first.
+3. **Unmerged towers.** Each slot records the start of the card it holds now. A card whose start matches a slot keeps that slot; a slot whose card is gone is a hole. Newcomers between two surviving cards take the holes between them in address order, lowest first, and from then on hold those slots like any other card. When there are more newcomers than holes there, the tower is laid out afresh.
 4. **Heights.** Occupied slots are sized under the frozen fit from their own bytes. A hole keeps the height of the card it last held and draws nothing.
-5. **Overflow.** A tower whose height under the frozen fit exceeds the tower cap is laid out afresh.
+5. **Overflow.** A tower whose height under the frozen fit exceeds the tower cap is laid out afresh. The tenth of the cap a layout leaves free lets the tallest towers, the busiest, absorb growth without re-laying on every change.
 6. **Rearrange** recalibrates the volume reference and lays every tower out afresh.
 
 ## Consequences
@@ -71,7 +71,8 @@ Measured on a desktop, card identity is stable before the cap but not after it: 
 
 ### Neutral
 
-- The link keeps one layout per process, dropped when the process exits and on every full layout.
+- The link keeps one layout per process, dropped when the process exits or a resync no longer lists it, and when its map goes empty or unreadable; all are cleared on every full layout and on the first calibration.
+- A fresh layout stands at most nine tenths of the cap, so the tallest towers are a little shorter than before.
 - Concealed maps (ADR-400) shift starts when an earlier region changes, so their towers re-lay often (#31).
 
 ## Alternatives Considered

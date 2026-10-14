@@ -183,7 +183,8 @@ fn card_parts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cards::{Slot, Stack, Stripe};
+    use crate::cards::Stripe;
+    use crate::slots::{Slot, Stack};
     use procscape_layout::Point;
     use procscape_layout::Spot;
     use procscape_protocol::ProcessId;
@@ -233,6 +234,31 @@ mod tests {
             width: 1.0,
             broken,
         }
+    }
+
+    #[test]
+    fn should_draw_nothing_for_an_empty_slot_and_size_the_lid_to_the_top_card() {
+        let wide = |bottom, width| Slot {
+            width,
+            ..slot(bottom, 1.0, false)
+        };
+        let mut tower = spec(
+            vec![library(), library(), library()],
+            vec![wide(0.0, 1.0), wide(1.0, 2.0), wide(2.0, 3.0)],
+        );
+        tower.cards[2] = None;
+        let mut out = Vec::new();
+        parts(&tower, &mut out);
+        let cards: Vec<&Part> = out.iter().filter(|p| p.finish != Finish::Lid).collect();
+        assert_eq!(cards.len(), 4, "two stripes for each of two cards");
+        assert!(cards.iter().all(|p| p.centre.y < 2.0));
+        let lid = out.last().unwrap();
+        assert_eq!(lid.finish, Finish::Lid);
+        assert!((lid.size.x - (2.0 * FOOTPRINT + LID_OVERHANG)).abs() < 1e-5);
+        assert!(
+            (lid.centre.y - (3.0 + LID_HEIGHT * 0.5)).abs() < 1e-5,
+            "the lid stays on top"
+        );
     }
 
     #[test]

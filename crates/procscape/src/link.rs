@@ -29,8 +29,9 @@ use procscape_protocol::{
 };
 
 use crate::{
-    cards::{self, Card, Layout, Stacked},
+    cards::{self, Card},
     category,
+    slots::{Layout, Stacked},
     towers::{FeedEvent, TowerSpec},
 };
 
@@ -665,6 +666,45 @@ mod tests {
             exited: vec![pid(2)],
         });
         assert!(mirror.layouts.is_empty());
+    }
+
+    #[test]
+    fn should_lay_a_tower_out_afresh_when_its_map_returns_after_going_empty() {
+        let mut mirror = Mirror::default();
+        let mut zsh = record(2, None, "zsh");
+        zsh.maps = pages(&[1, 3, 5]);
+        mirror.processes.insert(zsh.info.id, zsh.clone());
+        mirror.relayout();
+
+        zsh.maps = MapState::Empty;
+        mirror.processes.insert(zsh.info.id, zsh.clone());
+        assert!(mirror.spec(pid(2)).unwrap().cards.is_empty());
+        zsh.maps = pages(&[1, 5]);
+        mirror.processes.insert(zsh.info.id, zsh);
+        let spec = mirror.spec(pid(2)).unwrap();
+        assert_eq!(slots(&spec), [Some(0x1000), Some(0x5000)], "no hole kept");
+    }
+
+    #[test]
+    fn should_drop_the_slots_of_processes_a_resync_no_longer_lists() {
+        let mut mirror = Mirror::default();
+        for n in [2, 3] {
+            let mut r = record(n, None, "zsh");
+            r.maps = pages(&[1, 3]);
+            mirror.processes.insert(r.info.id, r);
+        }
+        mirror.relayout();
+        let mut kept = record(2, None, "zsh");
+        kept.maps = pages(&[1, 3]);
+        mirror.adopt(Snapshot {
+            seq: 9,
+            captured_at_ms: 0,
+            paths: Vec::new(),
+            processes: vec![kept],
+        });
+        let mut ids: Vec<ProcessId> = mirror.layouts.keys().copied().collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [pid(2)]);
     }
 
     #[test]

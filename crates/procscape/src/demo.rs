@@ -9,8 +9,9 @@ use procscape_layout::{Node, Placement};
 use procscape_protocol::{PathId, Perms, ProcessId, Region};
 
 use crate::{
-    cards::{self, Card, Layout},
+    cards::{self, Card},
     category,
+    slots::Layout,
     towers::{FeedEvent, TowerSpec},
 };
 
