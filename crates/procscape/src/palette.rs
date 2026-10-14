@@ -27,3 +27,6 @@ pub const CATEGORIES: [Color; 13] = [
     Color::srgb_u8(0x8b, 0xe9, 0xfd), // apps
     Color::srgb_u8(0xbe, 0xf6, 0xe8), // other
 ];
+
+/// Slabs under stacked floors: a shade above the floor so they read against it.
+pub const SLAB: Color = Color::srgb_u8(0x10, 0x26, 0x33);

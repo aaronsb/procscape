@@ -1,15 +1,17 @@
 //! A synthetic machine of about 1,040 processes (the reference count) for previews without a
 //! collector: `kthreadd` with its kernel workers, and `systemd` with services, a desktop
-//! session, a browser and a few shells. It is laid out and fed like live data.
+//! session, a browser and a few shells. Each user process gets a synthetic memory map shaped
+//! like a real one. It is laid out and fed like live data.
 
 use std::sync::mpsc::Sender;
 
 use procscape_layout::{Node, Placement};
-use procscape_protocol::ProcessId;
+use procscape_protocol::{PathId, Perms, ProcessId, Region};
 
 use crate::{
+    cards::{self, Card},
     category,
-    towers::{FOOTPRINT, FeedEvent, TowerSpec},
+    towers::{FeedEvent, TowerSpec},
 };
 
 /// Deterministic hash for demo content (the `SplitMix64` finalizer).
@@ -122,23 +124,165 @@ fn machine() -> Vec<Node> {
     m.nodes
 }
 
+/// Paths the synthetic maps refer to; entry `i` is path id `i + 1`.
+const PATHS: [&str; 12] = [
+    "/usr/bin/demo",
+    "[heap]",
+    "[stack]",
+    "[vvar]",
+    "[vdso]",
+    "/usr/lib/libc.so.6",
+    "/usr/lib/libm.so.6",
+    "/usr/lib/libstdc++.so.6",
+    "/usr/lib/libssl.so.3",
+    "/usr/lib/libQt6Core.so.6",
+    "/usr/lib/libgtk-4.so.1",
+    "/usr/lib/locale/locale-archive",
+];
+const EXE: u32 = 1;
+const HEAP: u32 = 2;
+const STACK: u32 = 3;
+const VVAR: u32 = 4;
+const VDSO: u32 = 5;
+const FIRST_LIBRARY: u32 = 6;
+/// Libraries in [`PATHS`], from [`FIRST_LIBRARY`].
+const LIBRARIES: u32 = 6;
+const LOCALE: u32 = 12;
+
+fn path(id: PathId) -> &'static str {
+    id.0.checked_sub(1).map_or("", |i| PATHS[i as usize])
+}
+
+/// Builds a map region by region at rising addresses.
+struct MapBuilder {
+    regions: Vec<Region>,
+    next: u64,
+    seed: u64,
+}
+
+impl MapBuilder {
+    fn region(&mut self, len: u64, perms: u8, inode: u64, path: u32) {
+        let len = len.max(4096) & !4095;
+        self.regions.push(Region {
+            start: self.next,
+            end: self.next + len,
+            perms: Perms(perms),
+            offset: 0,
+            dev: if inode == 0 { 0 } else { 0x803 },
+            inode,
+            path: PathId(path),
+        });
+        self.next += len;
+    }
+
+    /// A size spread evenly in log between `lo` and `hi`.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    fn size(&mut self, lo: u64, hi: u64) -> u64 {
+        self.seed = hash(self.seed);
+        let (lo, hi) = ((lo as f64).ln(), (hi as f64).ln());
+        (lo + (hi - lo) * f64::from(unit(self.seed))).exp() as u64
+    }
+
+    /// A file mapped the way the loader maps a library: read-only, code, a guard,
+    /// read-only, writable.
+    fn file(&mut self, inode: u64, path: u32, scale: u64) {
+        const R: u8 = Perms::READ;
+        let layout = [
+            (self.size(4 << 10, 256 << 10), R),
+            (self.size(16 << 10, scale << 20), R | Perms::EXEC),
+            (self.size(4 << 10, 2 << 20), 0),
+            (self.size(4 << 10, 1 << 20), R),
+            (self.size(4 << 10, 64 << 10), R | Perms::WRITE),
+        ];
+        for (len, perms) in layout {
+            self.region(len, perms, inode, path);
+        }
+    }
+}
+
+/// A synthetic memory map; `weight` scales how much a process maps (1 for a daemon, more
+/// for a browser or an editor).
+fn map(pid: u32, weight: u64) -> Vec<Region> {
+    const RW: u8 = Perms::READ | Perms::WRITE;
+    let mut m = MapBuilder {
+        regions: Vec::new(),
+        next: 0x5555_0000_0000,
+        seed: hash(u64::from(pid)),
+    };
+    m.file(1, EXE, 2 * weight);
+    let heap = m.size(132 << 10, weight << 24);
+    m.region(heap, RW, 0, HEAP);
+    m.next = 0x7f00_0000_0000;
+    for _ in 0..m.size(2, 8 * weight) {
+        let len = m.size(4 << 10, weight << 26);
+        m.region(len, RW, 0, 0);
+    }
+    // Thread stacks, each under its guard page.
+    for _ in 0..m.size(1, 4 * weight) {
+        m.region(4096, 0, 0, 0);
+        m.region(8 << 20, RW, 0, 0);
+    }
+    if weight > 4 {
+        // A runtime's address-space cage.
+        m.region(16 << 30, 0, 0, 0);
+    }
+    let libraries = u32::try_from(m.size(4, 6 * weight)).map_or(LIBRARIES, |n| n.min(LIBRARIES));
+    for i in 0..libraries {
+        m.file(100 + u64::from(i), FIRST_LIBRARY + i, weight.min(8));
+    }
+    let locale = m.size(1 << 20, 4 << 20);
+    m.region(locale, Perms::READ, 99, LOCALE);
+    m.region(132 << 10, RW, 0, STACK);
+    m.region(16 << 10, Perms::READ, 0, VVAR);
+    m.region(8 << 10, Perms::READ | Perms::EXEC, 0, VDSO);
+    m.regions
+}
+
+/// How much a demo process maps, by name.
+fn weight(name: &str) -> u64 {
+    match name.split('/').next().unwrap_or(name) {
+        "chrome" | "code" => 6,
+        "plasmashell" | "kwin_wayland" | "Xwayland" => 8,
+        "node" | "cargo" => 3,
+        _ => 1,
+    }
+}
+
 /// Sends one reset holding the whole demo machine.
 pub fn feed(tx: &Sender<FeedEvent>) {
     let nodes = machine();
     let placement = Placement::full(&nodes);
+    let kthreadd = nodes.iter().find(|n| n.name == "kthreadd").map(|n| n.id);
+    let cards: Vec<Vec<Card>> = nodes
+        .iter()
+        .map(|n| {
+            let kernel = Some(n.id) == kthreadd || n.parent == kthreadd;
+            if kernel {
+                Vec::new()
+            } else {
+                cards::cards(&map(n.id.pid, weight(&n.name)), path)
+            }
+        })
+        .collect();
+    let towers: Vec<&[Card]> = cards.iter().map(Vec::as_slice).collect();
+    let reference = cards::calibrate(&towers);
     let towers = nodes
         .iter()
-        .filter_map(|n| {
-            let h = hash(u64::from(n.id.pid));
+        .zip(cards)
+        .filter_map(|(n, cards)| {
             Some(TowerSpec {
                 id: n.id,
                 category: n.category,
-                // Most towers modest, a few tall.
-                height: 1.0 + 15.0 * unit(hash(h)).powi(3),
-                width: FOOTPRINT * (0.7 + 0.8 * unit(hash(h ^ 1))),
+                stack: cards::stack(&cards, reference),
+                cards,
                 at: placement.spot(n.id)?,
             })
         })
         .collect();
     let _ = tx.send(FeedEvent::Reset(towers));
+    let _ = tx.send(FeedEvent::Floors(placement.upper_floors()));
 }

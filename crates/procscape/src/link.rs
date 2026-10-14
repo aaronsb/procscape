@@ -20,18 +20,18 @@ use std::{
 };
 
 use bevy::prelude::*;
-use procscape_layout::{Node, Placement};
+use procscape_layout::{Node, Placement, UpperFloor};
 use procscape_protocol::{
     ClientFrame, Delta, MapState, PROTOCOL_VERSION, PathId, ProcessId, ProcessRecord, ServerFrame,
     Snapshot,
-    classify::{Role, classify},
     framing::{self, MAX_FRAME},
     local_socket,
 };
 
 use crate::{
+    cards::{self, Card},
     category,
-    towers::{FOOTPRINT, FeedEvent, NOMINAL_HEIGHT, TowerSpec},
+    towers::{FeedEvent, TowerSpec},
 };
 
 /// How long to wait before reconnecting.
@@ -80,9 +80,11 @@ struct Mirror {
     seq: u64,
     paths: Vec<String>,
     processes: HashMap<ProcessId, ProcessRecord>,
-    /// Median process size at the last full layout; the volume rule's `ref` (SPEC §7).
+    /// The volume rule's reference size, set at each full layout (SPEC §7).
     reference: f64,
     placement: Placement,
+    /// Upper floors last sent to the tower system.
+    floors: Vec<UpperFloor>,
 }
 
 impl Mirror {
@@ -92,16 +94,11 @@ impl Mirror {
             .map_or("", String::as_str)
     }
 
-    /// Mapped bytes that hold memory: every region except guards.
-    fn size(&self, record: &ProcessRecord) -> u64 {
+    /// A process's memory cards; none when its map is empty or unreadable.
+    fn cards(&self, record: &ProcessRecord) -> Vec<Card> {
         match &record.maps {
-            MapState::Regions(regions) => regions
-                .0
-                .iter()
-                .filter(|r| classify(r.perms, self.path(r.path), r.len()).role != Role::Guard)
-                .map(procscape_protocol::Region::len)
-                .sum(),
-            _ => 0,
+            MapState::Regions(regions) => cards::cards(&regions.0, |id| self.path(id)),
+            _ => Vec::new(),
         }
     }
 
@@ -117,42 +114,36 @@ impl Mirror {
         }
     }
 
-    /// The tower for one process: its spot, and its size under the volume rule (SPEC §7)
-    /// applied to the whole process until towers are built from cards.
-    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    /// The tower for one process: its spot, and its cards under the volume rule (SPEC §7).
     fn spec(&mut self, id: ProcessId) -> Option<TowerSpec> {
         let record = self.processes.get(&id)?;
-        let size = self.size(record);
+        let cards = self.cards(record);
         let node = Self::node(record);
-        let (width, height) = if size == 0 || self.reference <= 0.0 {
-            // Kernel threads and unreadable maps: one small solid block.
-            (FOOTPRINT * 0.8, 2.0)
-        } else {
-            let v = (size as f64 / self.reference).powf(1.0 / 3.0);
-            let m = v.powf(1.0 / 3.0).clamp(0.6, 3.0);
-            let h = (f64::from(NOMINAL_HEIGHT) * v / (m * m)).clamp(0.5, 16.0);
-            (FOOTPRINT * m as f32, h as f32)
-        };
+        let stack = cards::stack(&cards, self.reference);
         Some(TowerSpec {
             id,
             category: node.category,
-            width,
-            height,
+            cards,
+            stack,
             at: self.placement.place(&node),
         })
     }
 
+    /// Sets the volume rule's reference size so the median tower stands at the nominal
+    /// height; it then holds until the next full layout so sizes stay comparable.
     fn calibrate(&mut self) {
-        let mut sizes: Vec<u64> = self
-            .processes
-            .values()
-            .map(|p| self.size(p))
-            .filter(|&s| s > 0)
-            .collect();
-        sizes.sort_unstable();
-        #[allow(clippy::cast_precision_loss)]
-        let median = sizes.get(sizes.len() / 2).map_or(0.0, |&s| s as f64);
-        self.reference = median;
+        let cards: Vec<Vec<Card>> = self.processes.values().map(|p| self.cards(p)).collect();
+        let towers: Vec<&[Card]> = cards.iter().map(Vec::as_slice).collect();
+        self.reference = cards::calibrate(&towers);
+    }
+
+    /// The upper floors, when they differ from those last sent.
+    fn floors_changed(&mut self) -> Option<FeedEvent> {
+        let floors = self.placement.upper_floors();
+        (floors != self.floors).then(|| {
+            self.floors.clone_from(&floors);
+            FeedEvent::Floors(floors)
+        })
     }
 
     /// Lays everything out afresh and returns every tower.
@@ -373,7 +364,10 @@ fn stream(
             .count()
             > 0
             && laid_out;
-        if !alive || (rearrange && !send_all(feed, [mirror.relayout()])) {
+        if !alive
+            || (rearrange && !send_all(feed, [mirror.relayout()]))
+            || !send_all(feed, mirror.floors_changed())
+        {
             return Ok(());
         }
         if let Ok(mut status) = link.status.lock() {

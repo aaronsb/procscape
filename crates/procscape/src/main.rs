@@ -4,13 +4,17 @@
 #![allow(clippy::needless_pass_by_value, clippy::cast_precision_loss)]
 
 mod camera;
+mod cards;
 mod category;
 mod demo;
 #[cfg(feature = "dev")]
 mod dev;
+mod faceted;
 mod link;
 mod palette;
 mod scene;
+mod slabs;
+mod tower_parts;
 mod towers;
 
 use std::time::Duration;
@@ -108,9 +112,11 @@ fn main() -> AppExit {
         .insert_resource(link)
         .add_plugins((
             FrameTimeDiagnosticsPlugin::default(),
+            faceted::FacetedPlugin,
             scene::ScenePlugin,
             camera::OrbitCameraPlugin,
             towers::TowerPlugin,
+            slabs::SlabPlugin,
         ));
     if !cli.demo {
         app.add_systems(Update, (link::show_status, link::rearrange_on_key));

@@ -14,6 +14,7 @@
 //! | `wait <frames>` | sent once that many more frames have run |
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
+//! | `look <pid> [<distance>]` | points the camera at that process's tower, from 40 away by default |
 //! | `rearrange` | asks the collector link for a fresh layout |
 //! | `quit` | exits the viewer |
 //!
@@ -225,6 +226,40 @@ fn parse_orbit(args: &str, current: OrbitCamera) -> Result<OrbitCamera, String> 
     }
 }
 
+/// Parses `<pid> [<distance>]` onto `orbit`: aimed a little above that process's tower.
+fn parse_look(
+    args: &str,
+    towers: &Query<(&Tower, &Transform)>,
+    current: OrbitCamera,
+) -> Result<OrbitCamera, String> {
+    const USAGE: &str = "usage: look <pid> [<distance>]";
+    let mut words = args.split_whitespace();
+    let pid: u32 = words
+        .next()
+        .and_then(|w| w.parse().ok())
+        .ok_or_else(|| USAGE.to_owned())?;
+    let distance = match words.next() {
+        None => 40.0,
+        Some(w) => w
+            .parse::<f32>()
+            .ok()
+            .filter(|d| d.is_finite())
+            .ok_or_else(|| USAGE.to_owned())?,
+    };
+    if words.next().is_some() {
+        return Err(USAGE.to_owned());
+    }
+    let (_, at) = towers
+        .iter()
+        .find(|(tower, _)| tower.id.pid == pid)
+        .ok_or_else(|| format!("no tower for pid {pid}"))?;
+    let mut orbit = current;
+    orbit.target = at.translation + Vec3::Y * 6.0;
+    orbit.distance = distance;
+    orbit.clamp_limits();
+    Ok(orbit)
+}
+
 /// Encodes a captured frame as an 8-bit RGB image at `path`.
 fn write_png(captured: &ScreenshotCaptured, path: &Path) -> Result<(), String> {
     let image = captured
@@ -245,7 +280,7 @@ fn handle_requests(
     target: Res<ViewTarget>,
     link: Res<Link>,
     mut cameras: Query<&mut OrbitCamera>,
-    towers: Query<(), With<Tower>>,
+    towers: Query<(&Tower, &Transform)>,
     entities: Query<()>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -317,8 +352,12 @@ fn handle_requests(
                 None
             }
             ("screenshot", _) => Some(error_reply("screenshot path must be absolute")),
-            ("orbit", args) => Some(match cameras.single_mut() {
-                Ok(mut orbit) => match parse_orbit(args, *orbit) {
+            ("orbit" | "look", args) => Some(match cameras.single_mut() {
+                Ok(mut orbit) => match if verb == "orbit" {
+                    parse_orbit(args, *orbit)
+                } else {
+                    parse_look(args, &towers, *orbit)
+                } {
                     Ok(next) => {
                         *orbit = next;
                         ok_reply()
