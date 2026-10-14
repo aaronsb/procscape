@@ -10,7 +10,7 @@
 //! | Request | Reply |
 //! |---|---|
 //! | `ping` | `{"ok":true}` |
-//! | `state` | pid, frame, fps, tower count, entity count, camera orbit |
+//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit |
 //! | `wait <frames>` | sent once that many more frames have run |
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
@@ -42,7 +42,8 @@ use procscape_protocol::local_socket::{self, Bound};
 use crate::{
     ViewTarget,
     camera::{OrbitCamera, apply_orbit},
-    scene::Tower,
+    link::{Link, LinkStatus},
+    towers::Tower,
 };
 
 /// Longest request line accepted, in bytes.
@@ -241,6 +242,7 @@ fn handle_requests(
     frame: Res<FrameCount>,
     diagnostics: Res<DiagnosticsStore>,
     target: Res<ViewTarget>,
+    link: Res<Link>,
     mut cameras: Query<&mut OrbitCamera>,
     towers: Query<(), With<Tower>>,
     entities: Query<()>,
@@ -266,8 +268,21 @@ fn handle_requests(
                         )
                     },
                 );
+                let link = match link.0.lock().map(|s| s.clone()) {
+                    Ok(LinkStatus::Live {
+                        collector_pid,
+                        seq,
+                        processes,
+                    }) => format!(
+                        r#"{{"state":"live","collector_pid":{collector_pid},"seq":{seq},"processes":{processes}}}"#
+                    ),
+                    Ok(LinkStatus::Down(reason)) => {
+                        format!(r#"{{"state":"down","reason":{}}}"#, json_string(&reason))
+                    }
+                    Ok(LinkStatus::Starting) | Err(_) => r#"{"state":"starting"}"#.to_owned(),
+                };
                 Some(format!(
-                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"camera":{camera}}}"#,
+                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera}}}"#,
                     std::process::id(),
                     frame.0,
                     towers.iter().count(),

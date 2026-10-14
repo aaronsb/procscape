@@ -21,19 +21,26 @@ cargo build --workspace
 cargo clippy --workspace --all-targets
 ```
 
-## Preview
-
-The viewer currently draws a synthetic field of 1,040 towers (the reference process count) until it can read the collector.
+## Run
 
 ```sh
-make preview     # window, with the dev control socket
+cargo run -p procscape-collector          # serves $XDG_RUNTIME_DIR/procscape/collector.sock
+make preview                              # viewer in a window, connected to the collector
+cargo run -p procscape-collector -- --dump --pid $$   # measured summary and one classified map
+```
+
+Unprivileged, the collector reads only your own processes' memory maps; other users' processes appear with their maps marked unreadable. It needs `cap_sys_ptrace` and `cap_dac_read_search` to read them all (SPEC §2). The window title shows the link state. `procscape --demo` draws a synthetic field of 1,040 towers instead.
+
+## Preview and capture
+
+```sh
 make headless    # offscreen 1600x900, with the dev control socket
 scripts/capture [--size WIDTHxHEIGHT] shot.png [orbit <yaw> <pitch> <distance> [<x> <y> <z>]]
 ```
 
 Builds with the `dev` feature listen on `$PROCSCAPE_DEV_SOCKET`, or `$XDG_RUNTIME_DIR/procscape/viewer-dev.sock` when unset, inside a directory that must be yours with mode `0700`. They answer one-line requests: `ping`, `state`, `wait <frames>`, `screenshot <absolute path>`, `orbit ...`, `quit`. Send one with `procscape dev <request>`. A viewer that cannot claim its socket exits; `scripts/capture` uses a private socket per run so it never drives another viewer. Release builds leave the feature out.
 
-Status: pre-alpha. The collector is an empty binary; the viewer renders demo data.
+Status: pre-alpha. Milestones 1 (collector) and 2 (viewer skeleton, without the fly camera) are in; towers are single solids until milestone 4.
 
 ## License
 

@@ -4,10 +4,14 @@
 #![allow(clippy::needless_pass_by_value, clippy::cast_precision_loss)]
 
 mod camera;
+mod category;
+mod demo;
 #[cfg(feature = "dev")]
 mod dev;
+mod link;
 mod palette;
 mod scene;
+mod towers;
 
 use std::time::Duration;
 
@@ -29,6 +33,10 @@ struct Cli {
     /// Render offscreen at the given size, e.g. 1600x900, with no window (for scripted capture).
     #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = parse_size)]
     headless: Option<UVec2>,
+
+    /// Show a synthetic field of 1,040 towers instead of connecting to the collector.
+    #[arg(long)]
+    demo: bool,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -95,11 +103,18 @@ fn main() -> AppExit {
         app.insert_resource(ViewTarget(RenderTarget::Window(WindowRef::Primary)));
     }
 
-    app.add_plugins((
-        FrameTimeDiagnosticsPlugin::default(),
-        scene::ScenePlugin,
-        camera::OrbitCameraPlugin,
-    ));
+    let (feed, link) = link::start(cli.demo);
+    app.insert_resource(towers::Feed(std::sync::Mutex::new(feed)))
+        .insert_resource(link)
+        .add_plugins((
+            FrameTimeDiagnosticsPlugin::default(),
+            scene::ScenePlugin,
+            camera::OrbitCameraPlugin,
+            towers::TowerPlugin,
+        ));
+    if !cli.demo {
+        app.add_systems(Update, link::show_status);
+    }
 
     #[cfg(feature = "dev")]
     app.add_plugins(dev::DevControlPlugin);
