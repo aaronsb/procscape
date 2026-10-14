@@ -132,14 +132,25 @@ fn parse_line(line: &[u8], paths: &mut PathTable) -> Option<Region> {
     })
 }
 
-/// Makes addresses relative to the first region, keeping sizes, order and gaps exact.
-pub fn rebase(regions: &mut [Region]) {
-    let Some(base) = regions.first().map(|r| r.start) else {
-        return;
-    };
+/// The gap a concealed map shows wherever the real map has any gap: one page.
+pub const CONCEALED_GAP: u64 = 0x1000;
+
+/// Hides a map's addresses (ADR-400). The first region starts at zero, touching regions
+/// still touch, and every other gap becomes [`CONCEALED_GAP`], so only sizes, order and
+/// adjacency remain: no fixed region, known first mapping or gap length can give back an
+/// address. Concealing a concealed map changes nothing.
+pub fn conceal(regions: &mut [Region]) {
+    let mut next = 0;
+    let mut previous_end = None;
     for region in regions {
-        region.start -= base;
-        region.end -= base;
+        let len = region.len();
+        if previous_end.is_some_and(|end| end != region.start) {
+            next += CONCEALED_GAP;
+        }
+        previous_end = Some(region.end);
+        region.start = next;
+        region.end = next + len;
+        next = region.end;
     }
 }
 
@@ -245,19 +256,92 @@ mod tests {
     }
 
     #[test]
-    fn should_rebase_keeping_sizes_order_and_gaps() {
+    fn should_conceal_keeping_sizes_order_and_adjacency() {
         let mut paths = PathTable::default();
         let original = parse_maps(MAPS, &mut paths).unwrap();
-        let mut rebased = original.clone();
-        rebase(&mut rebased);
-        assert_eq!(rebased[0].start, 0);
-        for (a, b) in original.iter().zip(&rebased) {
-            assert_eq!((a.len(), a.perms, a.path), (b.len(), b.perms, b.path));
+        let mut concealed = original.clone();
+        conceal(&mut concealed);
+        assert_eq!(concealed[0].start, 0);
+        for (a, b) in original.iter().zip(&concealed) {
+            assert_eq!(
+                (a.len(), a.perms, a.offset, a.dev, a.inode, a.path),
+                (b.len(), b.perms, b.offset, b.dev, b.inode, b.path)
+            );
         }
-        for (a, b) in original.windows(2).zip(rebased.windows(2)) {
-            assert_eq!(a[1].start - a[0].end, b[1].start - b[0].end);
+        for (a, b) in original.windows(2).zip(concealed.windows(2)) {
+            let gap = if a[1].start == a[0].end {
+                0
+            } else {
+                CONCEALED_GAP
+            };
+            assert_eq!(b[1].start - b[0].end, gap);
         }
-        rebase(&mut []);
+        let once = concealed.clone();
+        conceal(&mut concealed);
+        assert_eq!(concealed, once, "idempotent");
+        conceal(&mut []);
+    }
+
+    /// One layout, its randomized bases chosen by `bases`: a non-PIE executable at its
+    /// conventional address with the brk heap after it, two touching libraries in the mmap
+    /// area, the stack, the vDSO, and `[vsyscall]` at its fixed address.
+    fn layout(heap: u64, mmap: u64, stack: u64, vdso: u64) -> Vec<u8> {
+        format!(
+            "\
+0000000000400000-0000000000401000 r--p 00000000 103:02 10 /usr/bin/static
+0000000000401000-0000000000480000 r-xp 00001000 103:02 10 /usr/bin/static
+{:016x}-{:016x} rw-p 00000000 00:00 0 [heap]
+{:016x}-{:016x} r-xp 00000000 103:02 11 /usr/lib/libc.so.6
+{:016x}-{:016x} rw-p 00000000 00:00 0
+{:016x}-{:016x} rw-p 00000000 00:00 0 [stack]
+{:016x}-{:016x} r-xp 00000000 00:00 0 [vdso]
+ffffffffff600000-ffffffffff601000 --xp 00000000 00:00 0 [vsyscall]
+",
+            heap,
+            heap + 0x21000,
+            mmap,
+            mmap + 0x1000,
+            mmap + 0x1000,
+            mmap + 0x3000,
+            stack,
+            stack + 0x21000,
+            vdso,
+            vdso + 0x2000,
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn should_conceal_every_randomized_base() {
+        let mut paths = PathTable::default();
+        let mut a = parse_maps(
+            &layout(
+                0x0049_3000,
+                0x7f12_3456_7000,
+                0x7ffc_8000_0000,
+                0x7ffc_9000_0000,
+            ),
+            &mut paths,
+        )
+        .unwrap();
+        let mut b = parse_maps(
+            &layout(
+                0x01a0_0000,
+                0x7fa0_0000_0000,
+                0x7ffe_1234_5000,
+                0x7ffe_2000_0000,
+            ),
+            &mut paths,
+        )
+        .unwrap();
+        assert_ne!(a, b);
+        conceal(&mut a);
+        conceal(&mut b);
+        assert_eq!(
+            a, b,
+            "a concealed map says nothing about where anything was"
+        );
+        assert_eq!(a[3].end, a[4].start, "touching regions still touch");
     }
 
     #[test]

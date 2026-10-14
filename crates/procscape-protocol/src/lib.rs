@@ -303,8 +303,8 @@ pub enum ServerFrame {
         version: u32,
         /// Collector process id.
         collector_pid: u32,
-        /// Whether other users' maps carry absolute addresses; when false their addresses
-        /// are relative to each process's first region (SPEC §2, exposure).
+        /// Whether other users' maps carry absolute addresses; when false their first
+        /// region starts at zero and every nonzero gap is one page (SPEC §2, ADR-400).
         raw_addresses: bool,
     },
     /// Full state.

@@ -35,8 +35,8 @@ struct Cli {
     threads: usize,
 
     /// Send other users' memory maps with absolute addresses. By default their addresses are
-    /// made relative to each process's first region, which keeps layout exact without
-    /// revealing their address-space randomization (SPEC §2).
+    /// concealed: sizes, order and adjacency are kept, and every gap becomes one page, so
+    /// their address-space randomization stays hidden (SPEC §2, ADR-400).
     #[arg(long)]
     raw_addresses: bool,
 

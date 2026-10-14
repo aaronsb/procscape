@@ -14,7 +14,7 @@ use procscape_protocol::{
 };
 
 use crate::{
-    maps::{MapsError, PathTable, parse_maps, rebase},
+    maps::{MapsError, PathTable, conceal, parse_maps},
     procfs::{self, Buffers, MapsRead, Observed},
 };
 
@@ -26,8 +26,8 @@ struct Entry {
     maps_hash: Option<u64>,
     /// Torn reads in a row; see [`TORN_LIMIT`].
     torn_streak: u8,
-    /// The stored map's addresses are relative to its first region.
-    rebased: bool,
+    /// The stored map's addresses are concealed (ADR-400).
+    concealed: bool,
 }
 
 /// Torn reads in a row after which the map is reported unreadable rather than kept: a map
@@ -62,7 +62,7 @@ pub struct State {
     /// Set when the last tick compacted the table; viewers then need a snapshot, not a delta.
     compacted: bool,
     hasher: RandomState,
-    /// Send other users' maps with absolute addresses instead of rebasing them.
+    /// Send other users' maps with absolute addresses instead of concealing them (ADR-400).
     raw_addresses: bool,
     /// The collector's own uid; processes not wholly owned by it are other users'.
     uid: u32,
@@ -246,7 +246,7 @@ impl State {
         // `new_hash` is `None` when the map is unchanged, else the hash to remember.
         let parsed = matches!(o.maps, MapsRead::Changed { .. });
         // Another user's map, or one read while the process changed identity, travels
-        // rebased unless absolute addresses were asked for (SPEC §2).
+        // concealed unless absolute addresses were asked for (SPEC §2).
         let hide = !self.raw_addresses
             && (info.uid != self.uid || info.euid != self.uid || !o.uids_stable);
         let (mut maps, mut new_hash, torn) = match o.maps {
@@ -255,7 +255,7 @@ impl State {
                 match parse_maps(&raw, &mut self.paths) {
                     Ok(mut regions) => {
                         if hide {
-                            rebase(&mut regions);
+                            conceal(&mut regions);
                         }
                         let state = MapState::Regions(Regions(regions));
                         (Some(state), Some(Some(hash)), false)
@@ -279,8 +279,8 @@ impl State {
             new_hash = Some(None);
         }
 
-        // Whether a freshly read map was rebased.
-        let fresh_rebased = hide && matches!(maps, Some(MapState::Regions(_)));
+        // Whether a freshly read map was concealed.
+        let fresh_concealed = hide && matches!(maps, Some(MapState::Regions(_)));
 
         let Some(entry) = self.entries.get_mut(&id) else {
             let maps = maps.unwrap_or(MapState::Empty);
@@ -297,7 +297,7 @@ impl State {
                     maps,
                     maps_hash: new_hash.flatten(),
                     torn_streak,
-                    rebased: fresh_rebased,
+                    concealed: fresh_concealed,
                 },
             );
             return parsed;
@@ -310,24 +310,24 @@ impl State {
             delta.stats.push((id, o.stats));
             entry.stats = o.stats;
         }
-        let mut rebased = if maps.is_some() {
-            fresh_rebased
+        let mut concealed = if maps.is_some() {
+            fresh_concealed
         } else {
-            entry.rebased
+            entry.concealed
         };
         if maps.is_none() {
-            if hide && !entry.rebased {
+            if hide && !entry.concealed {
                 // The map's bytes are unchanged but it must now be hidden: the process
                 // belongs to another user (a setuid exec), or changed identity mid-read.
-                // Rebase the stored map at once rather than keep sending its absolute
+                // Conceal the stored map at once rather than keep sending its absolute
                 // addresses until it next changes.
                 if let MapState::Regions(Regions(regions)) = &entry.maps {
                     let mut regions = regions.clone();
-                    rebase(&mut regions);
+                    conceal(&mut regions);
                     maps = Some(MapState::Regions(Regions(regions)));
-                    rebased = true;
+                    concealed = true;
                 }
-            } else if !hide && entry.rebased {
+            } else if !hide && entry.concealed {
                 // Back to this user: parse again next tick for absolute addresses.
                 new_hash = Some(None);
             }
@@ -344,7 +344,7 @@ impl State {
             entry.maps_hash = hash;
         }
         entry.torn_streak = torn_streak;
-        entry.rebased = rebased;
+        entry.concealed = concealed;
         parsed
     }
 
@@ -518,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn should_rebase_a_known_map_when_its_process_becomes_another_users() {
+    fn should_conceal_a_known_map_when_its_process_becomes_another_users() {
         let mut state = State::new(1, false);
         let own = |state: &State, maps: MapsRead, euid: u32| {
             let mut o = observed(GOOD, 1);
@@ -546,12 +546,12 @@ mod tests {
         let setuid = own(&state, MapsRead::Same, me.wrapping_add(1));
         let mut delta = empty_delta();
         state.absorb(setuid, None, &mut delta);
-        assert_eq!(delta.maps.len(), 1, "the rebased map is sent");
+        assert_eq!(delta.maps.len(), 1, "the concealed map is sent");
         assert_eq!(first_start(&state, id), Some(0));
     }
 
     #[test]
-    fn should_rebase_a_map_read_while_the_process_changed_identity() {
+    fn should_conceal_a_map_read_while_the_process_changed_identity() {
         let mut state = State::new(1, false);
         let mut torn_identity = observed(GOOD, 1);
         (torn_identity.info.uid, torn_identity.info.euid) = (state.uid, state.uid);
