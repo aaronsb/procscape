@@ -1,19 +1,27 @@
 //! Labels (SPEC §8, §14): a process's name over its lid, and `family ×N` over each hull.
 //!
 //! Labels are drawn in screen space with egui each frame. A process label fades out between
-//! 90 and 140 units from the camera; a family member's label shows only within 45, since its
-//! hull carries the family's label. Hull labels reach farther. Nearer labels win: a label that
+//! 90 and 140 units from the camera; a tower inside a hull shows its label only within 45,
+//! since the hull's label names it. Hull labels reach farther. Nearer labels win: a label that
 //! would overlap one already placed is skipped, and the same text is drawn at most once per
 //! 120 pixels.
+//!
+//! Text is laid out without a color, so egui's layout cache keeps each galley across frames
+//! while the fade changes; the color and fade are applied when painting.
 
-use bevy::prelude::*;
-use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Arc,
+};
+
+use bevy::{camera::CameraUpdateSystems, prelude::*, transform::TransformSystems};
+use bevy_egui::{EguiContexts, EguiPostUpdateSet, EguiPrimaryContextPass, egui};
 
 use crate::{camera::OrbitCamera, hulls::HullLabels, palette, towers::Tower};
 
 /// Process labels fade between these distances.
 const TOWER_FADE: (f32, f32) = (90.0, 140.0);
-/// Family members show their own labels only this close.
+/// Towers inside a hull show their own labels only this close.
 const MEMBER_REACH: f32 = 45.0;
 /// Hull labels fade between these distances.
 const HULL_FADE: (f32, f32) = (250.0, 400.0);
@@ -21,6 +29,9 @@ const HULL_FADE: (f32, f32) = (250.0, 400.0);
 const REPEAT_PX: f32 = 120.0;
 /// Space kept clear around each label.
 const MARGIN_PX: f32 = 2.0;
+/// Anchors this far outside the view are still considered, since a label is wider than its
+/// anchor; anything farther cannot reach the screen.
+const CULL_PX: f32 = 200.0;
 /// Height of a label's anchor over the lid.
 const LIFT: f32 = 0.6;
 const TOWER_FONT: f32 = 12.0;
@@ -31,52 +42,71 @@ pub struct LabelPlugin;
 
 impl Plugin for LabelPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(EguiPrimaryContextPass, draw);
-    }
-}
-
-/// A label that may be drawn: its text, where its bottom centre falls on screen, its size
-/// in pixels, and its distance from the camera.
-#[derive(Clone, Debug, PartialEq)]
-struct Candidate {
-    text: String,
-    at: Vec2,
-    size: Vec2,
-    depth: f32,
-}
-
-impl Candidate {
-    fn rect(&self) -> Rect {
-        Rect::from_corners(
-            self.at - Vec2::new(self.size.x * 0.5, self.size.y) - MARGIN_PX,
-            self.at + Vec2::new(self.size.x * 0.5, 0.0) + MARGIN_PX,
+        // Labels project the camera and towers as they will be drawn this frame, not as
+        // they stood last frame, so they never trail an orbit or a glide.
+        app.configure_sets(
+            PostUpdate,
+            EguiPostUpdateSet::EndPass
+                .after(TransformSystems::Propagate)
+                .after(CameraUpdateSystems),
         )
+        .add_systems(EguiPrimaryContextPass, draw);
     }
 }
 
-/// Which candidates to draw, nearest first: each one that overlaps no label already placed
-/// and repeats no placed text within [`REPEAT_PX`].
-fn place(candidates: &[Candidate]) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..candidates.len()).collect();
-    order.sort_by(|&a, &b| candidates[a].depth.total_cmp(&candidates[b].depth));
-    let mut placed: Vec<usize> = Vec::new();
-    for i in order {
-        let c = &candidates[i];
+/// A label placed on screen: its rect, its anchor (bottom centre), its distance from the
+/// camera, and a hash of its text for the repeat rule.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Slot {
+    rect: Rect,
+    at: Vec2,
+    depth: f32,
+    text: u64,
+}
+
+impl Slot {
+    fn new(at: Vec2, size: Vec2, depth: f32, text: u64) -> Self {
+        Self {
+            rect: Rect::from_corners(
+                at - Vec2::new(size.x * 0.5, size.y) - MARGIN_PX,
+                at + Vec2::new(size.x * 0.5, 0.0) + MARGIN_PX,
+            ),
+            at,
+            depth,
+            text,
+        }
+    }
+}
+
+/// Which slots to draw, nearest first: each one that overlaps no label already placed and
+/// repeats no placed text within [`REPEAT_PX`]. `order` and `placed` are reused buffers.
+fn place(slots: &[Slot], order: &mut Vec<usize>, placed: &mut Vec<usize>) {
+    order.clear();
+    order.extend(0..slots.len());
+    order.sort_by(|&a, &b| slots[a].depth.total_cmp(&slots[b].depth));
+    placed.clear();
+    for &i in order.iter() {
+        let c = &slots[i];
         let clear = placed.iter().all(|&j| {
-            let p = &candidates[j];
-            c.rect().intersect(p.rect()).is_empty()
+            let p = &slots[j];
+            c.rect.intersect(p.rect).is_empty()
                 && (c.text != p.text || c.at.distance(p.at) >= REPEAT_PX)
         });
         if clear {
             placed.push(i);
         }
     }
-    placed
 }
 
 /// Opacity at `distance` for a fade between `near` and `far`.
 fn fade(distance: f32, (near, far): (f32, f32)) -> f32 {
     ((far - distance) / (far - near)).clamp(0.0, 1.0)
+}
+
+fn text_hash(text: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
 }
 
 fn color32(color: Color, alpha: f32) -> egui::Color32 {
@@ -85,88 +115,108 @@ fn color32(color: Color, alpha: f32) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(r, g, b, (alpha * 255.0) as u8)
 }
 
-/// One label to lay out: text, world anchor, category, opacity and font size.
-struct Wanted {
-    text: String,
-    anchor: Vec3,
+/// A label that passed the distance and view checks this frame.
+struct Item {
+    galley: Arc<egui::Galley>,
     category: usize,
     alpha: f32,
-    font: f32,
 }
 
+/// Buffers reused from frame to frame.
+#[derive(Default)]
+struct Scratch {
+    items: Vec<Item>,
+    slots: Vec<Slot>,
+    order: Vec<usize>,
+    placed: Vec<usize>,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw(
     mut contexts: EguiContexts,
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
     towers: Query<(&Tower, &Name, &GlobalTransform)>,
     hulls: Res<HullLabels>,
+    mut scratch: Local<Scratch>,
 ) -> Result {
     let Ok((camera, view)) = cameras.single() else {
         return Ok(());
     };
+    let Some(viewport) = camera.logical_viewport_rect() else {
+        return Ok(());
+    };
+    let reach = viewport.inflate(CULL_PX);
     let eye = view.translation();
-    let mut wanted = Vec::new();
+    let ctx = contexts.ctx_mut()?;
+    // egui's points are logical pixels divided by its zoom factor.
+    let zoom = ctx.zoom_factor();
+    let Scratch {
+        items,
+        slots,
+        order,
+        placed,
+    } = &mut *scratch;
+    items.clear();
+    slots.clear();
+
+    let mut consider = |text: &str, anchor: Vec3, category: usize, alpha: f32, font: f32| {
+        let Ok(at) = camera.world_to_viewport(view, anchor) else {
+            return;
+        };
+        if !reach.contains(at) {
+            return;
+        }
+        let galley = ctx.fonts_mut(|f| {
+            f.layout_no_wrap(
+                text.to_owned(),
+                egui::FontId::proportional(font),
+                egui::Color32::PLACEHOLDER,
+            )
+        });
+        let size = Vec2::new(galley.size().x, galley.size().y) * zoom;
+        let slot = Slot::new(at, size, eye.distance(anchor), text_hash(text));
+        if slot.rect.intersect(viewport).is_empty() {
+            return;
+        }
+        slots.push(slot);
+        items.push(Item {
+            galley,
+            category,
+            alpha,
+        });
+    };
     for (tower, name, at) in &towers {
         let anchor = at.translation() + Vec3::Y * (tower.height + LIFT);
         let distance = eye.distance(anchor);
-        let member = hulls.members.contains(&tower.id);
         let alpha = fade(distance, TOWER_FADE);
-        if alpha > 0.0 && (!member || distance < MEMBER_REACH) {
-            wanted.push(Wanted {
-                text: name.as_str().to_owned(),
-                anchor,
-                category: tower.category,
-                alpha,
-                font: TOWER_FONT,
-            });
+        if alpha > 0.0 && (distance < MEMBER_REACH || !hulls.hulled.contains(&tower.id)) {
+            consider(name.as_str(), anchor, tower.category, alpha, TOWER_FONT);
         }
     }
     for (text, anchor, category) in &hulls.labels {
         let alpha = fade(eye.distance(*anchor), HULL_FADE);
         if alpha > 0.0 {
-            wanted.push(Wanted {
-                text: text.clone(),
-                anchor: *anchor + Vec3::Y * LIFT,
-                category: *category,
-                alpha,
-                font: HULL_FONT,
-            });
+            consider(text, *anchor + Vec3::Y * LIFT, *category, alpha, HULL_FONT);
         }
     }
 
-    let ctx = contexts.ctx_mut()?;
-    let mut candidates = Vec::with_capacity(wanted.len());
-    let mut galleys = Vec::with_capacity(wanted.len());
-    for w in &wanted {
-        let Ok(at) = camera.world_to_viewport(view, w.anchor) else {
-            continue;
-        };
-        let galley = ctx.fonts_mut(|f| {
-            f.layout_no_wrap(
-                w.text.clone(),
-                egui::FontId::proportional(w.font),
-                color32(palette::CATEGORIES[w.category], w.alpha),
-            )
-        });
-        candidates.push(Candidate {
-            text: w.text.clone(),
-            at,
-            size: Vec2::new(galley.size().x, galley.size().y),
-            depth: eye.distance(w.anchor),
-        });
-        galleys.push((galley, w.alpha));
-    }
+    place(slots, order, placed);
     let painter = ctx.layer_painter(egui::LayerId::background());
-    for i in place(&candidates) {
-        let c = &candidates[i];
-        let (galley, alpha) = &galleys[i];
-        let top_left = egui::pos2(c.at.x - c.size.x * 0.5, c.at.y - c.size.y);
+    for &i in placed.iter() {
+        let (slot, item) = (&slots[i], &items[i]);
+        let size = item.galley.size();
+        let top_left = egui::pos2(slot.at.x / zoom - size.x * 0.5, slot.at.y / zoom - size.y);
         // A soft shadow keeps light text readable over light towers.
         painter.galley_with_override_text_color(
             top_left + egui::vec2(1.0, 1.0),
-            galley.clone(),
-            color32(palette::BACKGROUND, alpha * 0.8),
+            item.galley.clone(),
+            color32(palette::BACKGROUND, item.alpha * 0.8),
         );
-        painter.galley(top_left, galley.clone(), egui::Color32::WHITE);
+        painter.galley(
+            top_left,
+            item.galley.clone(),
+            color32(palette::CATEGORIES[item.category], item.alpha),
+        );
     }
     Ok(())
 }
@@ -175,30 +225,38 @@ fn draw(
 mod tests {
     use super::*;
 
-    fn candidate(text: &str, x: f32, depth: f32) -> Candidate {
-        Candidate {
-            text: text.into(),
-            at: Vec2::new(x, 100.0),
-            size: Vec2::new(40.0, 14.0),
+    fn slot(text: &str, x: f32, depth: f32) -> Slot {
+        Slot::new(
+            Vec2::new(x, 100.0),
+            Vec2::new(40.0, 14.0),
             depth,
-        }
+            text_hash(text),
+        )
+    }
+
+    fn placed(slots: &[Slot]) -> Vec<usize> {
+        let (mut order, mut placed) = (Vec::new(), Vec::new());
+        place(slots, &mut order, &mut placed);
+        placed
     }
 
     #[test]
     fn should_keep_the_nearer_of_two_overlapping_labels() {
-        let placed = place(&[candidate("far", 10.0, 80.0), candidate("near", 30.0, 20.0)]);
-        assert_eq!(placed, [1]);
+        assert_eq!(
+            placed(&[slot("far", 10.0, 80.0), slot("near", 30.0, 20.0)]),
+            [1]
+        );
     }
 
     #[test]
     fn should_draw_the_same_text_once_per_repeat_distance() {
-        let c = [
-            candidate("kworker", 0.0, 10.0),
-            candidate("kworker", 60.0, 11.0),
-            candidate("kworker", 200.0, 12.0),
-            candidate("zsh", 60.0 + 50.0, 13.0),
+        let s = [
+            slot("kworker", 0.0, 10.0),
+            slot("kworker", 60.0, 11.0),
+            slot("kworker", 200.0, 12.0),
+            slot("zsh", 60.0 + 50.0, 13.0),
         ];
-        assert_eq!(place(&c), [0, 2, 3]);
+        assert_eq!(placed(&s), [0, 2, 3]);
     }
 
     #[test]

@@ -259,6 +259,8 @@ struct Shape {
     /// `family ×N` (SPEC §8).
     label: String,
     prism: Prism,
+    /// The towers it wraps.
+    members: Vec<ProcessId>,
 }
 
 impl Shape {
@@ -275,11 +277,11 @@ impl Shape {
 fn prisms(families: &[Family], towers: &HashMap<ProcessId, Member>) -> Vec<Shape> {
     let mut out = Vec::new();
     for family in families {
-        let members: Vec<Member> = family
+        let (ids, members): (Vec<ProcessId>, Vec<Member>) = family
             .members
             .iter()
-            .filter_map(|id| towers.get(id).copied())
-            .collect();
+            .filter_map(|id| Some((*id, *towers.get(id)?)))
+            .unzip();
         for cluster in clusters(&members) {
             if cluster.len() >= CLUSTER_MIN {
                 let picked: Vec<Member> = cluster.iter().map(|&i| members[i]).collect();
@@ -287,6 +289,7 @@ fn prisms(families: &[Family], towers: &HashMap<ProcessId, Member>) -> Vec<Shape
                     category: family.category,
                     label: format!("{} ×{}", family.name, picked.len()),
                     prism: prism(&picked),
+                    members: cluster.iter().map(|&i| ids[i]).collect(),
                 });
             }
         }
@@ -299,16 +302,19 @@ fn prisms(families: &[Family], towers: &HashMap<ProcessId, Member>) -> Vec<Shape
 struct Drawn {
     /// Each hull and its fill and edge entities.
     hulls: Vec<(Shape, [Entity; 2])>,
+    /// Every tower in a family, hulled or not: a stray that moves may join a cluster.
+    family_members: HashSet<ProcessId>,
 }
 
-/// What the labels need from the hulls: one label per hull, and which towers belong to a
-/// family, since members show their own labels only up close (SPEC §8).
+/// What the labels need from the hulls: one label per hull, and which towers stand inside
+/// one, since those show their own labels only up close (SPEC §8). A family member outside
+/// every hull (a stray, or one of a cluster too small for a hull) keeps its own label.
 #[derive(Resource, Default)]
 pub struct HullLabels {
     /// Text, anchor and category of each hull's label.
     pub labels: Vec<(String, Vec3, usize)>,
-    /// Towers in a family.
-    pub members: HashSet<ProcessId>,
+    /// Towers inside a hull.
+    pub hulled: HashSet<ProcessId>,
 }
 
 /// Brings the hulls up to date when the families change, a member tower changes, or a
@@ -329,13 +335,13 @@ fn follow_families(
 ) {
     let left = removed.read().count() > 0;
     if families.is_changed() {
-        published.members = families
+        drawn.family_members = families
             .0
             .iter()
             .flat_map(|f| f.members.iter().copied())
             .collect();
     }
-    let touched = changed.iter().any(|t| published.members.contains(&t.id));
+    let touched = changed.iter().any(|t| drawn.family_members.contains(&t.id));
     if !families.is_changed() && !touched && !left {
         return;
     }
@@ -390,6 +396,13 @@ fn follow_families(
             .hulls
             .iter()
             .map(|(s, _)| (s.label.clone(), s.anchor(), s.category)),
+    );
+    published.hulled.clear();
+    published.hulled.extend(
+        drawn
+            .hulls
+            .iter()
+            .flat_map(|(s, _)| s.members.iter().copied()),
     );
 }
 
@@ -564,5 +577,57 @@ mod tests {
         let grown = hull_entities(&mut app);
         assert_eq!(grown.len(), 2);
         assert!(grown.iter().all(|e| !first.contains(e)));
+    }
+
+    fn hull_app(towers: &[Tower], families: Vec<Family>) -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .add_plugins(HullPlugin);
+        for &t in towers {
+            app.world_mut().spawn(t);
+        }
+        app.insert_resource(Families(families));
+        app.update();
+        app
+    }
+
+    fn family(pids: &[u32]) -> Family {
+        Family {
+            category: 0,
+            name: "agetty".into(),
+            members: pids
+                .iter()
+                .map(|&pid| ProcessId {
+                    pid,
+                    start_ticks: u64::from(pid),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn should_publish_only_the_towers_inside_a_hull_and_clear_with_the_families() {
+        // Three together and a stray far away: only the three are hulled.
+        let towers = [
+            tower(1, 0.0, 8.0),
+            tower(2, 15.0, 8.0),
+            tower(3, 30.0, 8.0),
+            tower(4, 400.0, 8.0),
+        ];
+        let mut app = hull_app(&towers, vec![family(&[1, 2, 3, 4])]);
+        let labels = app.world().resource::<HullLabels>();
+        let mut hulled: Vec<u32> = labels.hulled.iter().map(|id| id.pid).collect();
+        hulled.sort_unstable();
+        assert_eq!(hulled, [1, 2, 3]);
+        assert_eq!(labels.labels.len(), 1);
+        assert_eq!(labels.labels[0].0, "agetty ×3");
+
+        app.insert_resource(Families(Vec::new()));
+        app.update();
+        let labels = app.world().resource::<HullLabels>();
+        assert!(labels.labels.is_empty() && labels.hulled.is_empty());
+        assert!(hull_entities(&mut app).is_empty());
     }
 }

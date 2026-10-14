@@ -562,4 +562,23 @@ mod tests {
             ..committed
         }));
     }
+
+    #[test]
+    fn should_rename_a_tower_spawned_earlier_in_the_same_frame() {
+        let first = tower(1, spot(0.0));
+        let renamed = TowerSpec {
+            name: "after-exec".into(),
+            ..first.clone()
+        };
+        let mut app = frame(vec![
+            FeedEvent::Upsert(vec![first]),
+            FeedEvent::Upsert(vec![renamed]),
+        ]);
+        let name = app
+            .world_mut()
+            .query_filtered::<&Name, With<Tower>>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(name.as_str(), "after-exec");
+    }
 }

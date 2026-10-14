@@ -98,7 +98,7 @@ Lesson from the reference: rebuilding everything per snapshot cost 150–250 ms 
 - One ECS entity per process tower, memory card (or instanced card range), bus section, family hull, family line section, network marker and file tile.
 - Data deltas map to component changes; Bevy change detection decides what is re-uploaded. A delta touching 5 processes touches 5 towers.
 - Instanced draws for cards, bus sections and lids, with buffers reused and grown (×1.5) rather than reallocated.
-- No per-frame allocation in steady state (glows, labels, particles reuse buffers). The one exception is what egui draws (the legend, the details panel and the labels): egui rebuilds its widgets, text and meshes every frame by design. The panels cost a small fixed amount; labels are bounded by their fade distance, so their cost follows how many towers are near the camera, never the size of the system.
+- No per-frame allocation in steady state (glows, particles and label buffers are reused). The one exception is egui's own work for what it draws (the legend, the details panel and the labels): it rebuilds widgets and meshes every frame by design, and takes each label's text by value. The panels cost a small fixed amount; labels are bounded by their fade distance and the view, so their cost follows how many towers are near the camera, never the size of the system.
 - **Pacing:** apply deltas at most once per frame budget; coalesce bursts so only the newest state is applied.
 - **Pause:** stop applying data; keep merging in the background; resume jumps to the latest state.
 
