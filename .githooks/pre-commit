@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Refuse a commit whose tree fails formatting or clippy. Enable with `make hooks`.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+if ! make --no-print-directory lint >/tmp/procscape-pre-commit.log 2>&1; then
+    grep -E '^(error|warning)|-->|Diff in' /tmp/procscape-pre-commit.log | head -20 >&2
+    echo "pre-commit: make lint failed; full output in /tmp/procscape-pre-commit.log" >&2
+    exit 1
+fi

@@ -1,6 +1,325 @@
-//! Wire types and length-prefixed framing shared by `procscape-collector` and the `procscape` viewer.
+//! Wire types, framing, user-private sockets and the region classifier shared by `procscape-collector` and the
+//! `procscape` viewer (SPEC §3).
 //!
-//! The encoding is versioned binary (`postcard`); see `docs/SPEC.md` §2–3.
+//! Frames are a little-endian `u32` length followed by a `postcard` payload ([`framing`]).
+//! The collector sends [`ServerFrame`]s; the viewer sends [`ClientFrame`]s.
 
-/// Protocol version carried in the handshake; bumped on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 0;
+pub mod classify;
+pub mod framing;
+pub mod local_socket;
+mod regions;
+
+use serde::{Deserialize, Serialize};
+
+pub use regions::{Perms, Region, Regions, decode_dev, encode_dev};
+
+/// Protocol version carried in [`ServerFrame::Hello`]; bumped on any incompatible change.
+pub const PROTOCOL_VERSION: u32 = 2;
+
+/// A process identity. PID reuse yields a new identity because the start time differs.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct ProcessId {
+    /// Process id.
+    pub pid: u32,
+    /// Start time in clock ticks since boot (`/proc/PID/stat` field 22).
+    pub start_ticks: u64,
+}
+
+/// Index into the per-connection path table. Zero means the region has no path.
+#[derive(
+    Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default,
+)]
+pub struct PathId(pub u32);
+
+impl PathId {
+    /// The id of a region with no path.
+    pub const NONE: Self = Self(0);
+}
+
+/// The slow-changing facts about a process; they change on `exec` or reparenting.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct ProcessInfo {
+    /// Identity of this process.
+    pub id: ProcessId,
+    /// Identity of the parent, when it is still running and readable.
+    pub parent: Option<ProcessId>,
+    /// `comm` name.
+    pub name: String,
+    /// Command-line arguments; empty for kernel threads.
+    pub cmdline: Vec<String>,
+    /// Real user id.
+    pub uid: u32,
+    /// Effective user id.
+    pub euid: u32,
+}
+
+/// The fast-changing figures about a process, sent only when they move.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ProcessStats {
+    /// Scheduler state letter from `stat` (`R`, `S`, `D`, ...).
+    pub state: u8,
+    /// Number of threads.
+    pub threads: u32,
+    /// Resident set size in bytes.
+    pub rss_bytes: u64,
+    /// Minor page faults since start.
+    pub minor_faults: u64,
+    /// Major page faults since start.
+    pub major_faults: u64,
+}
+
+/// The memory map of a process as the collector last read it.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub enum MapState {
+    /// No map: kernel threads, or a process that exited mid-read.
+    Empty,
+    /// The map could not be read; the reason is shown instead of silently dropping it.
+    Unreadable(String),
+    /// Regions sorted by start address.
+    Regions(Regions),
+}
+
+/// How a process's map changed. Most changes touch a few regions in the middle of a long
+/// map, so the collector sends only what differs between an unchanged front and back.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub enum MapChange {
+    /// The whole new state.
+    Replace(MapState),
+    /// Keep the first `keep_front` and last `keep_back` regions; replace the rest with `middle`.
+    Splice {
+        /// Unchanged regions at the start.
+        keep_front: u32,
+        /// Unchanged regions at the end.
+        keep_back: u32,
+        /// The regions between them.
+        middle: Regions,
+    },
+}
+
+impl MapChange {
+    /// The smallest change that turns `old` into `new`.
+    #[must_use]
+    pub fn between(old: &MapState, new: &MapState) -> Self {
+        let (MapState::Regions(old), MapState::Regions(new)) = (old, new) else {
+            return Self::Replace(new.clone());
+        };
+        let (old, new) = (&old.0, &new.0);
+        let front = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        let back = old[front..]
+            .iter()
+            .rev()
+            .zip(new[front..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        match (u32::try_from(front), u32::try_from(back)) {
+            (Ok(keep_front), Ok(keep_back)) => Self::Splice {
+                keep_front,
+                keep_back,
+                middle: Regions(new[front..new.len() - back].to_vec()),
+            },
+            _ => Self::Replace(MapState::Regions(Regions(new.clone()))),
+        }
+    }
+
+    /// Applies this change to `current`.
+    ///
+    /// # Errors
+    /// Fails if a splice does not fit the current map; the viewer then resyncs.
+    pub fn apply(self, current: &mut MapState) -> Result<(), &'static str> {
+        match self {
+            Self::Replace(state) => *current = state,
+            Self::Splice {
+                keep_front,
+                keep_back,
+                middle,
+            } => {
+                let MapState::Regions(Regions(regions)) = current else {
+                    return Err("splice onto a map without regions");
+                };
+                let (front, back) = (keep_front as usize, keep_back as usize);
+                if front + back > regions.len() {
+                    return Err("splice keeps more regions than the map has");
+                }
+                regions.splice(front..regions.len() - back, middle.0);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A whole process: in a snapshot, and in a delta for a process that appeared.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct ProcessRecord {
+    /// Slow-changing facts.
+    pub info: ProcessInfo,
+    /// Fast-changing figures.
+    pub stats: ProcessStats,
+    /// Memory map.
+    pub maps: MapState,
+}
+
+/// The full state, sent on connect and on every resync.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct Snapshot {
+    /// Sequence number of this state.
+    pub seq: u64,
+    /// Capture time, Unix milliseconds.
+    pub captured_at_ms: u64,
+    /// Path table; entry `i` is [`PathId`] `i + 1`. Restarts with every snapshot.
+    pub paths: Vec<String>,
+    /// Every process.
+    pub processes: Vec<ProcessRecord>,
+}
+
+/// Changes since `base`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct Delta {
+    /// Sequence number of the state after this delta.
+    pub seq: u64,
+    /// Sequence number this delta applies to; a viewer at any other sequence must resync.
+    pub base: u64,
+    /// Capture time, Unix milliseconds.
+    pub captured_at_ms: u64,
+    /// Paths appended to the table, continuing its numbering.
+    pub new_paths: Vec<String>,
+    /// Processes that appeared.
+    pub added: Vec<ProcessRecord>,
+    /// Existing processes whose facts changed.
+    pub info: Vec<ProcessInfo>,
+    /// Existing processes whose figures moved.
+    pub stats: Vec<(ProcessId, ProcessStats)>,
+    /// Existing processes whose map changed.
+    pub maps: Vec<(ProcessId, MapChange)>,
+    /// Processes that exited.
+    pub exited: Vec<ProcessId>,
+}
+
+/// Per-region figures from `smaps` for the focused process, in the order of its map.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct RegionUsage {
+    /// Resident bytes.
+    pub rss: u64,
+    /// Proportional set size in bytes.
+    pub pss: u64,
+    /// Swapped-out bytes.
+    pub swap: u64,
+    /// Anonymous bytes.
+    pub anonymous: u64,
+}
+
+/// Focus-tier detail for the selected process (SPEC §3.2).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct FocusDetail {
+    /// The focused process.
+    pub id: ProcessId,
+    /// One entry per region of the map the viewer holds at `seq`.
+    pub usage: Vec<RegionUsage>,
+    /// Sequence of the map these figures align with.
+    pub seq: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(starts: &[u64]) -> MapState {
+        MapState::Regions(Regions(
+            starts
+                .iter()
+                .map(|&s| Region {
+                    start: s * 0x1000,
+                    end: s * 0x1000 + 0x800,
+                    perms: Perms(Perms::READ),
+                    offset: 0,
+                    dev: 0,
+                    inode: 0,
+                    path: PathId::NONE,
+                })
+                .collect(),
+        ))
+    }
+
+    #[test]
+    fn should_splice_only_the_changed_middle() {
+        let (old, new) = (map(&[1, 2, 3, 4, 5]), map(&[1, 2, 9, 10, 4, 5]));
+        let change = MapChange::between(&old, &new);
+        let MapChange::Splice {
+            keep_front,
+            keep_back,
+            ref middle,
+        } = change
+        else {
+            panic!("expected a splice, got {change:?}");
+        };
+        assert_eq!((keep_front, keep_back, middle.0.len()), (2, 2, 2));
+        let mut current = old;
+        change.apply(&mut current).unwrap();
+        assert_eq!(current, new);
+    }
+
+    #[test]
+    fn should_handle_growth_shrinkage_and_identity() {
+        for (old, new) in [
+            (map(&[1, 2]), map(&[1, 2, 3])),
+            (map(&[1, 2, 3]), map(&[2])),
+            (map(&[1, 2, 3]), map(&[1, 2, 3])),
+            (map(&[]), map(&[7])),
+        ] {
+            let mut current = old.clone();
+            MapChange::between(&old, &new).apply(&mut current).unwrap();
+            assert_eq!(current, new);
+        }
+    }
+
+    #[test]
+    fn should_replace_when_either_side_has_no_regions() {
+        let change = MapChange::between(&MapState::Empty, &map(&[1]));
+        assert_eq!(change, MapChange::Replace(map(&[1])));
+    }
+
+    #[test]
+    fn should_refuse_a_splice_that_does_not_fit() {
+        let change = MapChange::Splice {
+            keep_front: 3,
+            keep_back: 3,
+            middle: Regions::default(),
+        };
+        assert!(change.apply(&mut map(&[1, 2])).is_err());
+        let change = MapChange::Splice {
+            keep_front: 0,
+            keep_back: 0,
+            middle: Regions::default(),
+        };
+        assert!(change.apply(&mut MapState::Empty).is_err());
+    }
+}
+
+/// Frames from collector to viewer. `Hello` stays the first variant in every version.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub enum ServerFrame {
+    /// First frame on every connection.
+    Hello {
+        /// [`PROTOCOL_VERSION`] of the collector.
+        version: u32,
+        /// Collector process id.
+        collector_pid: u32,
+        /// Whether other users' maps carry absolute addresses; when false their addresses
+        /// are relative to each process's first region (SPEC §2, exposure).
+        raw_addresses: bool,
+    },
+    /// Full state.
+    Snapshot(Snapshot),
+    /// Changes since a base sequence.
+    Delta(Delta),
+    /// Focus-tier figures.
+    Focus(FocusDetail),
+}
+
+/// Frames from viewer to collector.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ClientFrame {
+    /// Send a fresh snapshot.
+    Resync,
+    /// Read `smaps` for this process about once a second, or stop with `None`.
+    Focus(Option<ProcessId>),
+}

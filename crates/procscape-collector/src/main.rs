@@ -1,8 +1,191 @@
-//! `procscape-collector`: reads `/proc` and streams snapshots and deltas over a Unix socket.
+//! `procscape-collector`: reads `/proc` and streams snapshots and deltas to the viewer over a
+//! user-private Unix socket (SPEC §2–3). It holds whatever capabilities it was started with
+//! and never listens on the network.
 
-fn main() {
+mod maps;
+mod procfs;
+mod server;
+mod state;
+
+use std::{
+    io,
+    process::ExitCode,
+    time::{Duration, Instant},
+};
+
+use clap::Parser;
+use procscape_protocol::{
+    MapState, ServerFrame,
+    classify::{Role, classify},
+    framing, local_socket,
+};
+
+use crate::state::State;
+
+/// Command-line interface.
+#[derive(Parser, Debug)]
+#[command(version, about)]
+struct Cli {
+    /// Seconds between reads of `/proc`.
+    #[arg(long, default_value_t = 1.0)]
+    interval: f64,
+
+    /// Reader threads.
+    #[arg(long, default_value_t = 4)]
+    threads: usize,
+
+    /// Send other users' memory maps with absolute addresses. By default their addresses are
+    /// made relative to each process's first region, which keeps layout exact without
+    /// revealing their address-space randomization (SPEC §2).
+    #[arg(long)]
+    raw_addresses: bool,
+
+    /// Log each tick to stderr.
+    #[arg(long, short)]
+    verbose: bool,
+
+    /// Read `/proc` twice, print a summary and exit instead of serving.
+    #[arg(long)]
+    dump: bool,
+
+    /// With `--dump`, also print this process's map with each region's role.
+    #[arg(long, requires = "dump")]
+    pid: Option<u32>,
+}
+
+fn encoded_len(frame: &ServerFrame) -> io::Result<usize> {
+    let mut out = Vec::new();
+    framing::write_frame(&mut out, frame, &mut Vec::new())?;
+    Ok(out.len())
+}
+
+#[allow(clippy::cast_precision_loss)] // display only
+fn mib(bytes: usize) -> f64 {
+    bytes as f64 / f64::from(1 << 20)
+}
+
+fn dump(cli: &Cli, interval: Duration) -> io::Result<()> {
+    let mut state = State::new(cli.threads, cli.raw_addresses);
+    let started = Instant::now();
+    state.tick();
+    let first_ms = started.elapsed().as_secs_f64() * 1e3;
+    let snapshot = state.snapshot();
+
+    let mut regions = 0;
+    let (mut kernel, mut unreadable) = (0, 0);
+    let mut roles = [0usize; Role::ALL.len()];
+    for p in &snapshot.processes {
+        match &p.maps {
+            MapState::Empty => kernel += 1,
+            MapState::Unreadable(_) => unreadable += 1,
+            MapState::Regions(r) => {
+                regions += r.0.len();
+                for region in &r.0 {
+                    let class = classify(region.perms, state.path(region.path), region.len());
+                    roles[Role::ALL.iter().position(|x| *x == class.role).unwrap_or(0)] += 1;
+                }
+            }
+        }
+    }
+    let snapshot_bytes = encoded_len(&ServerFrame::Snapshot(snapshot.clone()))?;
     println!(
-        "procscape-collector (protocol v{})",
-        procscape_protocol::PROTOCOL_VERSION
+        "snapshot: {} processes ({kernel} without a map, {unreadable} unreadable), {regions} regions, {} paths",
+        snapshot.processes.len(),
+        state.path_count()
     );
+    println!(
+        "  first read {first_ms:.0} ms (parse included) · encoded {:.2} MiB",
+        mib(snapshot_bytes)
+    );
+    let role_counts: Vec<String> = Role::ALL
+        .iter()
+        .zip(roles)
+        .map(|(r, n)| format!("{} {n}", r.label()))
+        .collect();
+    println!("  roles: {}", role_counts.join(" · "));
+
+    std::thread::sleep(interval);
+    let delta = state.tick();
+    let r = state.report;
+    println!(
+        "delta after {:.1} s: {} added, {} exited, {} info, {} stats, {} maps changed, {} new paths · encoded {} B",
+        interval.as_secs_f64(),
+        delta.added.len(),
+        delta.exited.len(),
+        delta.info.len(),
+        delta.stats.len(),
+        delta.maps.len(),
+        delta.new_paths.len(),
+        encoded_len(&ServerFrame::Delta(delta.clone()))?
+    );
+    println!(
+        "  read {:.0} ms · apply {:.1} ms · {} maps parsed",
+        r.read_ms, r.apply_ms, r.maps_parsed
+    );
+
+    if let Some(pid) = cli.pid {
+        let snapshot = state.snapshot();
+        let Some(p) = snapshot.processes.iter().find(|p| p.info.id.pid == pid) else {
+            println!("pid {pid}: not found");
+            return Ok(());
+        };
+        // Names and paths come from other users' processes: print them escaped.
+        println!("\npid {pid} {:?} {:?}", p.info.name, p.info.cmdline);
+        match &p.maps {
+            MapState::Regions(r) => {
+                for region in &r.0 {
+                    let path = state.path(region.path);
+                    let class = classify(region.perms, path, region.len());
+                    println!(
+                        "{:012x}-{:012x} {} {:>10} {:<9} {:<15} {path:?}",
+                        region.start,
+                        region.end,
+                        region.perms,
+                        region.len(),
+                        class.role.label(),
+                        format!("{:?}", class.object),
+                    );
+                }
+            }
+            other => println!("{other:?}"),
+        }
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    // Capabilities make a core dump or a same-user ptrace a way into other processes' data.
+    if let Err(e) =
+        rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
+    {
+        eprintln!("procscape-collector: cannot mark the process non-dumpable: {e}");
+        return ExitCode::FAILURE;
+    }
+    let cli = Cli::parse();
+    if !(cli.interval.is_finite() && cli.interval >= 0.1) {
+        eprintln!("procscape-collector: --interval must be at least 0.1 seconds");
+        return ExitCode::from(2);
+    }
+    let interval = Duration::from_secs_f64(cli.interval);
+
+    let result = if cli.dump {
+        dump(&cli, interval)
+    } else {
+        local_socket::default_path("PROCSCAPE_SOCKET", "collector.sock")
+            .and_then(|path| local_socket::bind(&path))
+            .and_then(|bound| {
+                eprintln!(
+                    "procscape-collector listening on {}",
+                    bound.path().display()
+                );
+                server::run(bound, interval, cli.threads, cli.raw_addresses, cli.verbose)
+            })
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("procscape-collector: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }

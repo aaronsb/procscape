@@ -1,0 +1,350 @@
+//! The collector's view of the system, advanced one tick at a time into deltas (SPEC §3.3).
+
+use std::{
+    collections::{HashMap, HashSet},
+    hash::RandomState,
+    sync::atomic::{AtomicUsize, Ordering},
+    thread,
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+
+use procscape_protocol::{
+    Delta, MapChange, MapState, ProcessId, ProcessInfo, ProcessRecord, ProcessStats, Regions,
+    Snapshot,
+};
+
+use crate::{
+    maps::{PathTable, parse_maps, rebase},
+    procfs::{self, Buffers, MapsRead, Observed},
+};
+
+/// One known process.
+struct Entry {
+    info: ProcessInfo,
+    stats: ProcessStats,
+    maps: MapState,
+    maps_hash: Option<u64>,
+}
+
+/// How long the last tick took and what it found, for logs and `--dump`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TickReport {
+    /// Wall time spent reading `/proc`, milliseconds.
+    pub read_ms: f64,
+    /// Wall time spent parsing changed maps and building the delta, milliseconds.
+    pub apply_ms: f64,
+    /// Processes seen.
+    pub processes: usize,
+    /// Maps re-parsed because their raw bytes changed.
+    pub maps_parsed: usize,
+}
+
+/// The path table is compacted once it holds more entries than this and twice as many
+/// as it held after the last compaction.
+const COMPACT_FLOOR: usize = 4096;
+
+/// Everything the collector knows, plus the sequence number of that state.
+pub struct State {
+    entries: HashMap<ProcessId, Entry>,
+    paths: PathTable,
+    /// Table size that triggers the next compaction.
+    compact_at: usize,
+    /// Set when the last tick compacted the table; viewers then need a snapshot, not a delta.
+    compacted: bool,
+    hasher: RandomState,
+    /// Send other users' maps with absolute addresses instead of rebasing them.
+    raw_addresses: bool,
+    /// The collector's own uid; processes not wholly owned by it are other users'.
+    uid: u32,
+    seq: u64,
+    threads: usize,
+    page_size: u64,
+    /// Figures from the last tick.
+    pub report: TickReport,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn list_pids() -> Vec<u32> {
+    std::fs::read_dir("/proc")
+        .map(|dir| {
+            dir.flatten()
+                .filter_map(|e| e.file_name().to_str()?.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+impl State {
+    /// An empty state that reads `/proc` with `threads` reader threads.
+    pub fn new(threads: usize, raw_addresses: bool) -> Self {
+        Self {
+            entries: HashMap::new(),
+            paths: PathTable::default(),
+            compact_at: COMPACT_FLOOR,
+            compacted: false,
+            hasher: RandomState::new(),
+            raw_addresses,
+            uid: rustix::process::getuid().as_raw(),
+            seq: 0,
+            threads: threads.max(1),
+            page_size: rustix::param::page_size() as u64,
+            report: TickReport::default(),
+        }
+    }
+
+    /// Sequence number of the current state.
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+
+    /// Whether the last tick compacted the path table, so its delta's path ids are stale and
+    /// every viewer needs a snapshot instead.
+    pub fn compacted(&self) -> bool {
+        self.compacted
+    }
+
+    /// Number of distinct paths seen so far.
+    pub fn path_count(&self) -> usize {
+        self.paths.len()
+    }
+
+    /// The path for a region's path id.
+    pub fn path(&self, id: procscape_protocol::PathId) -> &str {
+        self.paths.get(id)
+    }
+
+    /// Reads every process in parallel; maps whose raw bytes are unchanged are not copied.
+    fn read_all(&self) -> Vec<Observed> {
+        let pids = list_pids();
+        let next = AtomicUsize::new(0);
+        let previous = |id: ProcessId| self.entries.get(&id).and_then(|e| e.maps_hash);
+        thread::scope(|scope| {
+            let workers: Vec<_> = (0..self.threads)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut buf = Buffers::default();
+                        let mut found = Vec::new();
+                        loop {
+                            let i = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(&pid) = pids.get(i) else { break };
+                            if let Some(o) = procfs::read_process(
+                                pid,
+                                self.page_size,
+                                &self.hasher,
+                                previous,
+                                &mut buf,
+                            ) {
+                                found.push(o);
+                            }
+                        }
+                        found
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|w| w.join().unwrap_or_default())
+                .collect()
+        })
+    }
+
+    /// Reads `/proc` and returns the changes since the previous tick as a delta.
+    pub fn tick(&mut self) -> Delta {
+        let started = Instant::now();
+        let observed = self.read_all();
+        let read_done = Instant::now();
+
+        let by_pid: HashMap<u32, ProcessId> = observed
+            .iter()
+            .map(|o| (o.info.id.pid, o.info.id))
+            .collect();
+        let base = self.seq;
+        let mut delta = Delta {
+            seq: base + 1,
+            base,
+            captured_at_ms: now_ms(),
+            new_paths: Vec::new(),
+            added: Vec::new(),
+            info: Vec::new(),
+            stats: Vec::new(),
+            maps: Vec::new(),
+            exited: Vec::new(),
+        };
+        let mut seen = HashSet::with_capacity(observed.len());
+        let mut maps_parsed = 0;
+        for o in observed {
+            seen.insert(o.info.id);
+            let parent = by_pid.get(&o.ppid).copied();
+            maps_parsed += usize::from(self.absorb(o, parent, &mut delta));
+        }
+
+        self.entries.retain(|id, _| {
+            let alive = seen.contains(id);
+            if !alive {
+                delta.exited.push(*id);
+            }
+            alive
+        });
+        delta.new_paths = self.paths.take_new();
+        self.seq = delta.seq;
+        self.compacted = self.paths.len() > self.compact_at;
+        if self.compacted {
+            let regions = self.entries.values_mut().flat_map(|e| match &mut e.maps {
+                MapState::Regions(r) => r.0.iter_mut(),
+                _ => [].iter_mut(),
+            });
+            self.paths = self.paths.compacted(regions);
+            self.compact_at = (self.paths.len() * 2).max(COMPACT_FLOOR);
+        }
+        self.report = TickReport {
+            read_ms: (read_done - started).as_secs_f64() * 1e3,
+            apply_ms: read_done.elapsed().as_secs_f64() * 1e3,
+            processes: self.entries.len(),
+            maps_parsed,
+        };
+        delta
+    }
+
+    /// Folds one observed process into the state and records what changed in `delta`.
+    /// Returns whether its map was re-parsed.
+    fn absorb(&mut self, o: Observed, parent: Option<ProcessId>, delta: &mut Delta) -> bool {
+        let id = o.info.id;
+        let mut info = o.info;
+        info.parent = parent.filter(|p| *p != id);
+        if !o.uids_read
+            && let Some(known) = self.entries.get(&id)
+        {
+            (info.uid, info.euid) = (known.info.uid, known.info.euid);
+        }
+        // `new_hash` is `None` when the map is unchanged, else the hash to remember.
+        let parsed = matches!(o.maps, MapsRead::Changed { .. });
+        let (maps, new_hash) = match o.maps {
+            MapsRead::Same => (None, None),
+            MapsRead::Changed { hash, raw } => {
+                let foreign = info.uid != self.uid || info.euid != self.uid;
+                let state = match parse_maps(&raw, &mut self.paths) {
+                    Ok(mut regions) => {
+                        if foreign && !self.raw_addresses {
+                            rebase(&mut regions);
+                        }
+                        MapState::Regions(Regions(regions))
+                    }
+                    Err(e) => MapState::Unreadable(e),
+                };
+                (Some(state), Some(Some(hash)))
+            }
+            MapsRead::Empty => (Some(MapState::Empty), Some(None)),
+            MapsRead::Unreadable(e) => (Some(MapState::Unreadable(e)), Some(None)),
+        };
+
+        let Some(entry) = self.entries.get_mut(&id) else {
+            let maps = maps.unwrap_or(MapState::Empty);
+            delta.added.push(ProcessRecord {
+                info: info.clone(),
+                stats: o.stats,
+                maps: maps.clone(),
+            });
+            self.entries.insert(
+                id,
+                Entry {
+                    info,
+                    stats: o.stats,
+                    maps,
+                    maps_hash: new_hash.flatten(),
+                },
+            );
+            return parsed;
+        };
+        if entry.info != info {
+            delta.info.push(info.clone());
+            entry.info = info;
+        }
+        if entry.stats != o.stats {
+            delta.stats.push((id, o.stats));
+            entry.stats = o.stats;
+        }
+        if let Some(maps) = maps
+            && maps != entry.maps
+        {
+            delta
+                .maps
+                .push((id, MapChange::between(&entry.maps, &maps)));
+            entry.maps = maps;
+        }
+        if let Some(hash) = new_hash {
+            entry.maps_hash = hash;
+        }
+        parsed
+    }
+
+    /// The whole current state.
+    pub fn snapshot(&self) -> Snapshot {
+        let mut processes: Vec<ProcessRecord> = self
+            .entries
+            .values()
+            .map(|e| ProcessRecord {
+                info: e.info.clone(),
+                stats: e.stats,
+                maps: e.maps.clone(),
+            })
+            .collect();
+        processes.sort_unstable_by_key(|p| p.info.id);
+        Snapshot {
+            seq: self.seq,
+            captured_at_ms: now_ms(),
+            paths: self.paths.all().to_vec(),
+            processes,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_see_this_process_and_then_report_only_changes() {
+        let mut state = State::new(2, false);
+        let first = state.tick();
+        let me = std::process::id();
+        let mine = first
+            .added
+            .iter()
+            .find(|p| p.info.id.pid == me)
+            .expect("this process");
+        assert!(matches!(mine.maps, MapState::Regions(_)));
+        assert_eq!((first.base, first.seq), (0, 1));
+        assert!(!first.new_paths.is_empty());
+
+        let second = state.tick();
+        assert_eq!((second.base, second.seq), (1, 2));
+        assert!(
+            second.added.iter().all(|p| p.info.id.pid != me),
+            "a known process is not re-added"
+        );
+        assert!(
+            second.added.len() < first.added.len() / 2,
+            "most processes are already known"
+        );
+    }
+
+    #[test]
+    fn should_snapshot_every_known_process_with_parents_resolved() {
+        let mut state = State::new(2, false);
+        state.tick();
+        let snap = state.snapshot();
+        assert_eq!(snap.seq, 1);
+        let me = snap
+            .processes
+            .iter()
+            .find(|p| p.info.id.pid == std::process::id())
+            .unwrap();
+        let parent = me.info.parent.expect("the test runner's parent is visible");
+        assert!(snap.processes.iter().any(|p| p.info.id == parent));
+    }
+}
