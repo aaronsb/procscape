@@ -148,67 +148,10 @@ impl State {
         };
         let mut seen = HashSet::with_capacity(observed.len());
         let mut maps_parsed = 0;
-
         for o in observed {
-            let id = o.info.id;
-            seen.insert(id);
-            let mut info = o.info;
-            info.parent = by_pid.get(&o.ppid).copied().filter(|p| *p != id);
-            // `new_hash` is `None` when the map is unchanged, else the hash to remember.
-            let (maps, new_hash) = match o.maps {
-                MapsRead::Same => (None, None),
-                MapsRead::Changed { hash, raw } => {
-                    maps_parsed += 1;
-                    let state = match parse_maps(&raw, &mut self.paths) {
-                        Ok(regions) => MapState::Regions(Regions(regions)),
-                        Err(e) => MapState::Unreadable(e),
-                    };
-                    (Some(state), Some(Some(hash)))
-                }
-                MapsRead::Empty => (Some(MapState::Empty), Some(None)),
-                MapsRead::Unreadable(e) => (Some(MapState::Unreadable(e)), Some(None)),
-            };
-
-            match self.entries.get_mut(&id) {
-                None => {
-                    let maps = maps.unwrap_or(MapState::Empty);
-                    delta.added.push(ProcessRecord {
-                        info: info.clone(),
-                        stats: o.stats,
-                        maps: maps.clone(),
-                    });
-                    self.entries.insert(
-                        id,
-                        Entry {
-                            info,
-                            stats: o.stats,
-                            maps,
-                            maps_hash: new_hash.flatten(),
-                        },
-                    );
-                }
-                Some(entry) => {
-                    if entry.info != info {
-                        delta.info.push(info.clone());
-                        entry.info = info;
-                    }
-                    if entry.stats != o.stats {
-                        delta.stats.push((id, o.stats));
-                        entry.stats = o.stats;
-                    }
-                    if let Some(maps) = maps
-                        && maps != entry.maps
-                    {
-                        delta
-                            .maps
-                            .push((id, MapChange::between(&entry.maps, &maps)));
-                        entry.maps = maps;
-                    }
-                    if let Some(hash) = new_hash {
-                        entry.maps_hash = hash;
-                    }
-                }
-            }
+            seen.insert(o.info.id);
+            let parent = by_pid.get(&o.ppid).copied();
+            maps_parsed += usize::from(self.absorb(o, parent, &mut delta));
         }
 
         self.entries.retain(|id, _| {
@@ -227,6 +170,72 @@ impl State {
             maps_parsed,
         };
         delta
+    }
+
+    /// Folds one observed process into the state and records what changed in `delta`.
+    /// Returns whether its map was re-parsed.
+    fn absorb(&mut self, o: Observed, parent: Option<ProcessId>, delta: &mut Delta) -> bool {
+        let id = o.info.id;
+        let mut info = o.info;
+        info.parent = parent.filter(|p| *p != id);
+        if !o.uids_read
+            && let Some(known) = self.entries.get(&id)
+        {
+            (info.uid, info.euid) = (known.info.uid, known.info.euid);
+        }
+        // `new_hash` is `None` when the map is unchanged, else the hash to remember.
+        let parsed = matches!(o.maps, MapsRead::Changed { .. });
+        let (maps, new_hash) = match o.maps {
+            MapsRead::Same => (None, None),
+            MapsRead::Changed { hash, raw } => {
+                let state = match parse_maps(&raw, &mut self.paths) {
+                    Ok(regions) => MapState::Regions(Regions(regions)),
+                    Err(e) => MapState::Unreadable(e),
+                };
+                (Some(state), Some(Some(hash)))
+            }
+            MapsRead::Empty => (Some(MapState::Empty), Some(None)),
+            MapsRead::Unreadable(e) => (Some(MapState::Unreadable(e)), Some(None)),
+        };
+
+        let Some(entry) = self.entries.get_mut(&id) else {
+            let maps = maps.unwrap_or(MapState::Empty);
+            delta.added.push(ProcessRecord {
+                info: info.clone(),
+                stats: o.stats,
+                maps: maps.clone(),
+            });
+            self.entries.insert(
+                id,
+                Entry {
+                    info,
+                    stats: o.stats,
+                    maps,
+                    maps_hash: new_hash.flatten(),
+                },
+            );
+            return parsed;
+        };
+        if entry.info != info {
+            delta.info.push(info.clone());
+            entry.info = info;
+        }
+        if entry.stats != o.stats {
+            delta.stats.push((id, o.stats));
+            entry.stats = o.stats;
+        }
+        if let Some(maps) = maps
+            && maps != entry.maps
+        {
+            delta
+                .maps
+                .push((id, MapChange::between(&entry.maps, &maps)));
+            entry.maps = maps;
+        }
+        if let Some(hash) = new_hash {
+            entry.maps_hash = hash;
+        }
+        parsed
     }
 
     /// The whole current state.
