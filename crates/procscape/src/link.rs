@@ -187,17 +187,12 @@ impl Mirror {
         for id in &gone {
             self.placement.remove(*id);
         }
-        let known: HashSet<ProcessId> = self.processes.keys().copied().collect();
-        let added: Vec<ProcessId> = fresh
+        // Anything without a spot is new, including processes a failed delta added just
+        // before this resync; they are placed parents first like any newcomer.
+        let (survivors, added): (Vec<ProcessId>, Vec<ProcessId>) = fresh
             .keys()
-            .filter(|id| !known.contains(id))
             .copied()
-            .collect();
-        let survivors: Vec<ProcessId> = fresh
-            .keys()
-            .filter(|id| known.contains(id))
-            .copied()
-            .collect();
+            .partition(|&id| self.placement.spot(id).is_some());
         self.seq = snapshot.seq;
         self.paths = snapshot.paths;
         self.processes = fresh;
@@ -211,8 +206,8 @@ impl Mirror {
 struct Applied {
     /// Processes that appeared.
     added: Vec<ProcessId>,
-    /// Existing processes whose tower may look different.
-    touched: Vec<ProcessId>,
+    /// Existing processes whose tower may look different, each once.
+    touched: HashSet<ProcessId>,
     /// Processes that exited.
     exited: Vec<ProcessId>,
     /// Every map splice fitted; when false the mirror is stale and must resync.
@@ -229,10 +224,10 @@ impl Mirror {
             added.push(record.info.id);
             self.processes.insert(record.info.id, record);
         }
-        let mut touched = Vec::new();
+        let mut touched = HashSet::new();
         for info in delta.info {
             if let Some(p) = self.processes.get_mut(&info.id) {
-                touched.push(info.id);
+                touched.insert(info.id);
                 p.info = info;
             }
         }
@@ -244,7 +239,7 @@ impl Mirror {
         let mut fits = true;
         for (id, change) in delta.maps {
             if let Some(p) = self.processes.get_mut(&id) {
-                touched.push(id);
+                touched.insert(id);
                 fits &= change.apply(&mut p.maps).is_ok();
             }
         }
@@ -371,7 +366,13 @@ fn stream(
             }
             ServerFrame::Hello { .. } | ServerFrame::Focus(_) => true,
         };
-        let rearrange = laid_out && commands.try_iter().any(|c| c == LinkCommand::Rearrange);
+        // Drain every queued press: several presses ask for one Rearrange.
+        let rearrange = commands
+            .try_iter()
+            .filter(|&c| c == LinkCommand::Rearrange)
+            .count()
+            > 0
+            && laid_out;
         if !alive || (rearrange && !send_all(feed, [mirror.relayout()])) {
             return Ok(());
         }
@@ -431,5 +432,69 @@ pub fn start(demo: bool) -> (Receiver<FeedEvent>, Link) {
 pub fn rearrange_on_key(keys: Res<ButtonInput<KeyCode>>, link: Res<Link>) {
     if keys.just_pressed(KeyCode::KeyR) {
         let _ = link.commands.send(LinkCommand::Rearrange);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use procscape_protocol::{ProcessInfo, ProcessStats};
+
+    fn pid(n: u32) -> ProcessId {
+        ProcessId {
+            pid: n,
+            start_ticks: u64::from(n),
+        }
+    }
+
+    fn record(n: u32, parent: Option<u32>, name: &str) -> ProcessRecord {
+        ProcessRecord {
+            info: ProcessInfo {
+                id: pid(n),
+                parent: parent.map(pid),
+                name: name.to_owned(),
+                cmdline: Vec::new(),
+                uid: 1000,
+                euid: 1000,
+            },
+            stats: ProcessStats::default(),
+            maps: MapState::Empty,
+        }
+    }
+
+    #[test]
+    fn should_place_a_new_parent_and_child_from_a_resync_without_moving_survivors() {
+        let mut mirror = Mirror::default();
+        for r in [record(1, None, "systemd"), record(10, Some(1), "zsh")] {
+            mirror.processes.insert(r.info.id, r);
+        }
+        mirror.relayout();
+        let zsh = mirror.placement.spot(pid(10));
+
+        // The resync brings a new shell and its child, listed child first.
+        let (specs, gone) = mirror.adopt(Snapshot {
+            seq: 5,
+            captured_at_ms: 0,
+            paths: Vec::new(),
+            processes: vec![
+                record(31, Some(30), "node"),
+                record(30, Some(1), "bash"),
+                record(1, None, "systemd"),
+                record(10, Some(1), "zsh"),
+            ],
+        });
+        assert!(gone.is_empty());
+        assert_eq!(specs.len(), 4);
+        assert_eq!(
+            mirror.placement.spot(pid(10)),
+            zsh,
+            "a survivor never moves"
+        );
+        let child = mirror.placement.spot(pid(31)).unwrap();
+        let parent = mirror.placement.spot(pid(30)).unwrap();
+        assert!(
+            child.at.y > parent.at.y,
+            "the child stands behind its new parent"
+        );
     }
 }

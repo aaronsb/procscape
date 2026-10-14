@@ -189,7 +189,10 @@ fn restyle<F: bevy::ecs::query::QueryFilter>(
     }
     t.scale = target.scale;
     if let Some(mut moving) = moving {
+        // Re-target from where the part is now, so it never jumps.
+        moving.from = t.translation;
         moving.to = target.translation;
+        moving.elapsed = 0.0;
     } else if glide && t.translation.distance_squared(target.translation) > 1e-6 {
         commands.entity(entity).insert(Glide {
             from: t.translation,
@@ -282,6 +285,11 @@ fn apply_feed(
                 };
                 bounds.set_if_neq(grown);
             }
+        }
+        // A Reset is applied alone in its frame, so the glides it starts exist before any
+        // later update re-targets them.
+        if glide {
+            return;
         }
     }
 }

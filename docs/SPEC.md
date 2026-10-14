@@ -120,7 +120,7 @@ Coordinates: `x` across, `y` in depth (children toward `+y`), and a floor index;
 
 - A leaf group of 24 or more with several categories splits into one sub-cube per category, in category order.
 - Within a category (or a small mixed group), siblings sharing a family name, 3 or more, get their own block in first-seen order; the rest pool into one block.
-- A group of 24 or more stacks onto ⌊∛(n · 855.6 / 18²)⌋ floors (24 → 3, 300 → 9), filled with contiguous slices of ⌈n / floors⌉ in sibling order.
+- A block (a family block, the pool, or an unsplit group) of 24 or more stacks onto ⌊∛(n · 855.6 / 18²)⌋ floors (24 → 3, 300 → 9), filled with contiguous slices of ⌈n / floors⌉ in sibling order.
 
 **Stable placement:**
 

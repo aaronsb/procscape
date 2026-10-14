@@ -103,8 +103,10 @@ fn fit_floor(
     if !bounds.is_changed() {
         return;
     }
-    let centre = (bounds.lo + bounds.hi) * 0.5;
-    let half = (bounds.hi - bounds.lo) * 0.5 + Vec2::splat(FLOOR_MARGIN);
+    // Snap to whole grid cells so the lines stay put in the world as the floor grows.
+    let centre = ((bounds.lo + bounds.hi) * 0.5 / GRID_CELL).round() * GRID_CELL;
+    let half = (((bounds.hi - bounds.lo) * 0.5 + Vec2::splat(FLOOR_MARGIN)) / GRID_CELL).ceil()
+        * GRID_CELL;
     for mut slab in &mut slabs {
         *slab = Transform::from_xyz(centre.x, 0.0, centre.y).with_scale(Vec3::new(
             half.x * 2.0,

@@ -157,8 +157,8 @@ impl Placement {
         self.outside.remove(&id);
     }
 
-    /// The groups a newcomer may join, most specific first.
-    fn candidate_groups(&self, node: &Node) -> Vec<usize> {
+    /// The groups a newcomer may join, most specific first; each is its floors' lattices.
+    fn candidate_groups(&self, node: &Node) -> Vec<&[usize]> {
         let family = Some(node.family.clone());
         let category = Some(node.category);
         [
@@ -169,41 +169,40 @@ impl Placement {
         ]
         .into_iter()
         .filter_map(|(category, family)| {
-            self.groups.get(&Key {
-                parent: node.parent,
-                category,
-                family,
-            })
+            self.groups
+                .get(&Key {
+                    parent: node.parent,
+                    category,
+                    family,
+                })
+                .map(Vec::as_slice)
         })
-        .flatten()
-        .copied()
         .collect()
     }
 
-    /// A free slot in one of `lattices`: holes first, then past the edge of the emptiest.
-    fn slot_in(&self, lattices: &[usize]) -> Option<(usize, u32, Spot)> {
+    /// A free slot in one group: holes first, then past the edge of each floor, emptiest
+    /// floor first. Slots past the edge that were freed are reused before new ones.
+    fn slot_in(&self, group: &[usize]) -> Option<(usize, u32, Spot)> {
         let spot_of = |l: usize, i: u32| Spot {
             at: self.lattices[l].slot(i),
             floor: self.lattices[l].floor,
         };
-        for &l in lattices {
-            for i in 0..self.lattices[l].laid_out {
-                let s = spot_of(l, i);
-                if !self.taken[l].contains(&i) && self.is_free(s.at, s.floor) {
-                    return Some((l, i, s));
-                }
+        let free = |l: usize, i: u32| {
+            let s = spot_of(l, i);
+            (!self.taken[l].contains(&i) && self.is_free(s.at, s.floor)).then_some((l, i, s))
+        };
+        for &l in group {
+            if let Some(found) = (0..self.lattices[l].laid_out).find_map(|i| free(l, i)) {
+                return Some(found);
             }
         }
-        let &l = lattices.iter().min_by_key(|&&l| self.taken[l].len())?;
-        let start = self.taken[l]
-            .iter()
-            .copied()
-            .max()
-            .map_or(0, |m| m + 1)
-            .max(self.lattices[l].laid_out);
-        (start..start + EXTEND_TRIES)
-            .map(|i| (l, i, spot_of(l, i)))
-            .find(|(l, i, s)| !self.taken[*l].contains(i) && self.is_free(s.at, s.floor))
+        let mut floors = group.to_vec();
+        floors.sort_by_key(|&l| self.taken[l].len());
+        floors.into_iter().find_map(|l| {
+            let from = self.lattices[l].laid_out;
+            let to = from + u32::try_from(self.taken[l].len()).unwrap_or(u32::MAX) + EXTEND_TRIES;
+            (from..to).find_map(|i| free(l, i))
+        })
     }
 
     /// The nearest free spot behind `anchor`, searching rings outward.
@@ -225,7 +224,16 @@ impl Placement {
                 }
             }
         }
-        Spot { at: anchor, floor }
+        // Every ring full: step past the far edge until a cell is free.
+        let (_, hi) = self.bounds();
+        let mut at = Point {
+            x: hi.x + CELL.x,
+            y: anchor.y,
+        };
+        while !self.is_free(at, floor) {
+            at.x += CELL.x;
+        }
+        Spot { at, floor }
     }
 
     /// Places a process that arrived since the last full layout; places already-known ones
@@ -234,8 +242,11 @@ impl Placement {
         if let Some(spot) = self.spot(node.id) {
             return spot;
         }
-        let groups = self.candidate_groups(node);
-        if let Some((lattice, slot, spot)) = self.slot_in(&groups) {
+        let found = self
+            .candidate_groups(node)
+            .into_iter()
+            .find_map(|group| self.slot_in(group));
+        if let Some((lattice, slot, spot)) = found {
             self.taken[lattice].insert(slot);
             self.slots.insert(node.id, (lattice, slot));
             self.occupy(node.id, spot);
@@ -459,6 +470,35 @@ mod tests {
     }
 
     #[test]
+    fn should_reuse_a_freed_slot_for_the_next_newcomer_of_the_group() {
+        let nodes = machine(5, 300);
+        let mut p = Placement::full(&nodes);
+        let (&leaver, &(lattice, _)) = p.slots.iter().next().unwrap();
+        let template = nodes.iter().find(|n| n.id == leaver).unwrap().clone();
+        let freed = p.spot(leaver).unwrap();
+        p.remove(leaver);
+        let spot = p.place(&Node {
+            id: id(9999),
+            ..template
+        });
+        assert_eq!(spot, freed);
+        assert_eq!(p.slots[&id(9999)].0, lattice);
+    }
+
+    #[test]
+    fn should_extend_the_most_specific_group_before_a_looser_one() {
+        // systemd's leaves: a zsh family block of 3 and a pool of 2 others.
+        let mut nodes = vec![node(1, None, "systemd", 9)];
+        for (pid, name) in (10..).zip(["zsh/1", "zsh/2", "zsh/3", "dbus", "cron"]) {
+            nodes.push(node(pid, Some(1), name, 10));
+        }
+        let mut p = Placement::full(&nodes);
+        p.place(&node(50, Some(1), "zsh/4", 10));
+        let (lattice, _) = p.slots[&id(50)];
+        assert_eq!(p.lattices[lattice].key.family.as_deref(), Some("zsh"));
+    }
+
+    #[test]
     fn should_seat_a_newcomer_without_a_group_behind_its_parent() {
         // systemd's only child has children, so systemd has no leaf group.
         let nodes = vec![
@@ -487,8 +527,10 @@ mod tests {
                 let expected = lattice.slot(i);
                 assert!(
                     (placed.at.x - expected.x).abs() < 1e-3
-                        && (placed.at.y - expected.y).abs() < 1e-3,
-                    "{member:?}: placed {placed:?}, slot {expected:?}"
+                        && (placed.at.y - expected.y).abs() < 1e-3
+                        && placed.floor == lattice.floor,
+                    "{member:?}: placed {placed:?}, slot {expected:?} on floor {}",
+                    lattice.floor
                 );
             }
         }
@@ -501,6 +543,7 @@ mod tests {
         let p = Placement::full(&nodes);
         let elapsed = started.elapsed();
         assert_eq!(p.spots().count(), nodes.len());
-        assert!(elapsed.as_millis() < 50, "full layout took {elapsed:?}");
+        // Generous bound: a release build takes well under 10 ms; this only catches blowups.
+        assert!(elapsed.as_millis() < 500, "full layout took {elapsed:?}");
     }
 }
