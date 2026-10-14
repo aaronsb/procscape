@@ -40,6 +40,13 @@ observable:
 agent:
   name: claude-code
   model: claude-opus-5-5
+considered:
+  - operator: aaronsb
+    said: "No, rethink"
+    via: session question on whether the articulated look is acceptable for guaranteed separation
+  - operator: aaronsb
+    said: "Corner steps, Face drops, Bends in general, Tall corridors,  I am working up some examples visually"
+    via: session question on which parts of the articulated look are the problem
 status: proposed
 date: 2026-10-14
 deciders:
