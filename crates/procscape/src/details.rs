@@ -3,13 +3,16 @@
 //! [`Details`] is plain data, built on the link thread (or the demo's) from the mirrored
 //! record of the one selected process and rewritten in a shared slot after each frame it
 //! applies; the main thread only draws it. Until the slot holds the selected process, the
-//! panel says it is reading.
+//! panel says it is reading, or that the collector is unavailable.
 //!
 //! The memory section shows the totals by role as one stacked bar with a legend. Each role's
 //! figure is its virtual size; in the bar a guard region counts as one page, as it does in the
 //! tower (SPEC §7), so a multi-gigabyte cage reads as present without hiding the rest.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
@@ -21,7 +24,7 @@ use procscape_protocol::{
 use crate::{
     cards::GUARD_BYTES,
     legend,
-    link::{Link, LinkCommand},
+    link::{Link, LinkCommand, LinkStatus},
     select::{SelectRequest, Selected},
 };
 
@@ -31,6 +34,36 @@ const PANEL_WIDTH: f32 = 300.0;
 const BAR_HEIGHT: f32 = 14.0;
 /// Tallest the command line grows before it scrolls, in points.
 const CMDLINE_HEIGHT: f32 = 72.0;
+
+/// The shared slot holding the selected process's details: written by the link thread (or
+/// the demo's), read by the panel.
+#[derive(Clone, Debug, Default)]
+pub struct DetailsSlot(Arc<Mutex<Option<Details>>>);
+
+impl DetailsSlot {
+    /// Replaces the details the panel shows.
+    pub fn publish(&self, details: Option<Details>) {
+        *self.lock() = details;
+    }
+
+    /// How many handles share the slot.
+    #[cfg(test)]
+    pub fn holders(&self) -> usize {
+        Arc::strong_count(&self.0)
+    }
+
+    /// The slot's contents. A writer that panicked leaves a whole value or none, so a
+    /// poisoned lock is read as it stands.
+    pub fn lock(&self) -> MutexGuard<'_, Option<Details>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The details in `slot` if they are `id`'s; a slot still holding an earlier selection, or a
+/// process that has since exited, shows nothing.
+fn shown(slot: Option<&Details>, id: ProcessId) -> Option<&Details> {
+    slot.filter(|d| d.id == id)
+}
 
 /// What the panel shows about one process.
 #[derive(Clone, Debug, PartialEq)]
@@ -139,7 +172,7 @@ fn usage<'a>(regions: &[procscape_protocol::Region], path: impl Fn(PathId) -> &'
     let mut totals = [(0_u64, 0_u32); Role::ALL.len()];
     for region in regions {
         let role = classify(region.perms, path(region.path), region.len()).role;
-        let slot = &mut totals[Role::ALL.iter().position(|&r| r == role).unwrap_or(0)];
+        let slot = &mut totals[role.index()];
         slot.0 += region.len();
         slot.1 += 1;
     }
@@ -166,16 +199,20 @@ fn user(uid: u32, users: &HashMap<u32, String>) -> String {
         .map_or_else(|| uid.to_string(), |name| format!("{name} ({uid})"))
 }
 
-/// User names by id from the text of `/etc/passwd`; malformed lines are skipped.
+/// User names by id from the text of `/etc/passwd`; malformed lines are skipped. Where two
+/// names share an id the first wins, as it does for `getpwuid`.
 fn parse_passwd(text: &str) -> HashMap<u32, String> {
-    text.lines()
-        .filter_map(|line| {
-            let mut fields = line.split(':');
-            let name = fields.next().filter(|n| !n.is_empty())?;
-            let uid = fields.nth(1)?.parse().ok()?;
-            Some((uid, name.to_owned()))
-        })
-        .collect()
+    let mut users = HashMap::new();
+    for line in text.lines() {
+        let mut fields = line.split(':');
+        let Some(name) = fields.next().filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        if let Some(uid) = fields.nth(1).and_then(|f| f.parse().ok()) {
+            users.entry(uid).or_insert_with(|| name.to_owned());
+        }
+    }
+    users
 }
 
 /// User names by id, read once from `/etc/passwd`; empty when it cannot be read, and ids
@@ -195,7 +232,8 @@ fn binary(bytes: u64) -> String {
     #[allow(clippy::cast_precision_loss)]
     let mut value = bytes as f64 / 1024.0;
     let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
+    // Step up before rounding to one decimal could print 1024.0.
+    while value >= 1023.95 && unit + 1 < UNITS.len() {
         value /= 1024.0;
         unit += 1;
     }
@@ -256,10 +294,8 @@ fn panel(
         return Ok(());
     };
     let ctx = contexts.ctx_mut()?;
-    let Ok(slot) = link.details.lock() else {
-        return Ok(());
-    };
-    let details = slot.as_ref().filter(|d| d.id == selection.id);
+    let slot = link.details.lock();
+    let details = shown(slot.as_ref(), selection.id);
     let name = names.get(selection.root).map_or("", Name::as_str);
     let mut open = true;
     egui::Window::new(format!("{name} · {}", selection.id.pid))
@@ -272,9 +308,14 @@ fn panel(
             ui.set_width(PANEL_WIDTH);
             match details {
                 Some(details) => facts(ui, details),
-                None => {
-                    ui.weak("Reading…");
-                }
+                None => match &*link.status.lock().unwrap_or_else(PoisonError::into_inner) {
+                    LinkStatus::Down(reason) => {
+                        ui.weak(format!("Collector unavailable: {reason}"));
+                    }
+                    _ => {
+                        ui.weak("Reading…");
+                    }
+                },
             }
         });
     if !open {
@@ -474,8 +515,14 @@ mod tests {
 
     #[test]
     fn should_skip_malformed_passwd_lines() {
-        let users = parse_passwd("good:x:5:5::/:/bin/sh\n:x:6:6::/:\nnouid:x:abc:1\nshort:x\n\n");
-        assert_eq!(users, HashMap::from([(5, "good".to_owned())]));
+        let users = parse_passwd(
+            "good:x:5:5::/:/bin/sh\n:x:6:6::/:\nnouid:x:abc:1\nshort:x\n\nalias:x:5:5::/:\n",
+        );
+        assert_eq!(
+            users,
+            HashMap::from([(5, "good".to_owned())]),
+            "the first name wins"
+        );
     }
 
     #[test]
@@ -485,6 +532,8 @@ mod tests {
         assert_eq!(binary(1024), "1.0 KiB");
         assert_eq!(binary(1536 << 10), "1.5 MiB");
         assert_eq!(binary(16 << 30), "16.0 GiB");
+        assert_eq!(binary((1 << 20) - 1), "1.0 MiB", "never 1024.0 KiB");
+        assert_eq!(binary((1 << 30) - 1), "1.0 GiB");
         assert_eq!(binary(u64::MAX), "16.0 EiB");
     }
 
@@ -505,14 +554,14 @@ mod tests {
     #[test]
     fn should_tell_the_link_each_time_the_selection_changes() {
         use crate::{link::LinkStatus, select::Selection};
-        use std::sync::{Arc, Mutex, mpsc};
+        use std::sync::mpsc;
         let (tx, rx) = mpsc::channel();
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .init_resource::<Selected>()
             .insert_resource(Link {
                 status: Arc::new(Mutex::new(LinkStatus::Starting)),
-                details: Arc::default(),
+                details: DetailsSlot::default(),
                 commands: tx,
             })
             .add_message::<SelectRequest>()
@@ -532,5 +581,96 @@ mod tests {
             [LinkCommand::Select(None), LinkCommand::Select(Some(pid))],
             "once at start, once per change"
         );
+    }
+
+    #[test]
+    fn should_show_only_the_selected_processs_details() {
+        let d = Details::new(&record(0, 0, MapState::Empty), |_| "", &HashMap::new());
+        let id = d.id;
+        let reused = ProcessId {
+            start_ticks: id.start_ticks + 1,
+            ..id
+        };
+        let slot = Some(d);
+        assert_eq!(shown(slot.as_ref(), id).map(|d| d.id), Some(id));
+        assert!(
+            shown(slot.as_ref(), reused).is_none(),
+            "a recycled PID is another process"
+        );
+        assert!(shown(None, id).is_none());
+    }
+
+    #[test]
+    fn should_tell_the_link_when_the_selected_tower_goes() {
+        use crate::{
+            link::LinkStatus,
+            select::SelectPlugin,
+            towers::{Extent, Tower},
+        };
+        use bevy::gizmos::GizmoAsset;
+        use bevy_egui::input::EguiWantsInput;
+        use procscape_layout::{Point, Spot};
+        use std::sync::mpsc;
+        let (tx, rx) = mpsc::channel();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, SelectPlugin, DetailsPlugin))
+            .init_resource::<Assets<GizmoAsset>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<EguiWantsInput>()
+            .insert_resource(Link {
+                status: Arc::new(Mutex::new(LinkStatus::Starting)),
+                details: DetailsSlot::default(),
+                commands: tx,
+            });
+        let id = ProcessId {
+            pid: 9,
+            start_ticks: 9,
+        };
+        let tower = Tower {
+            id,
+            at: Spot {
+                at: Point { x: 0.0, y: 0.0 },
+                floor: 0,
+            },
+            category: 0,
+            width: 2.0,
+            height: 8.0,
+        };
+        let root = app
+            .world_mut()
+            .spawn((
+                tower,
+                Extent::default(),
+                Transform::default(),
+                GlobalTransform::default(),
+            ))
+            .id();
+        app.world_mut().write_message(SelectRequest::Pid(9));
+        app.update();
+        app.world_mut().despawn(root);
+        app.update();
+        app.update();
+        let sent: Vec<LinkCommand> = rx.try_iter().collect();
+        assert_eq!(
+            sent.last(),
+            Some(&LinkCommand::Select(None)),
+            "the link stops reading a process whose tower is gone: {sent:?}"
+        );
+        assert!(sent.contains(&LinkCommand::Select(Some(id))));
+    }
+
+    #[test]
+    fn should_keep_publishing_after_a_writer_panicked() {
+        let slot = DetailsSlot::default();
+        let writer = slot.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = writer.lock();
+            panic!("a writer panics holding the lock");
+        })
+        .join();
+        let d = Details::new(&record(0, 0, MapState::Empty), |_| "", &HashMap::new());
+        slot.publish(Some(d.clone()));
+        assert_eq!(*slot.lock(), Some(d));
     }
 }

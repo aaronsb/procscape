@@ -31,7 +31,7 @@ use procscape_protocol::{
 use crate::{
     cards::{self, Card},
     category,
-    details::{self, Details},
+    details::{self, Details, DetailsSlot},
     palette,
     slots::{Layout, Stacked},
     towers::{FeedEvent, TowerSpec},
@@ -77,18 +77,9 @@ pub struct Link {
     /// Latest status.
     pub status: Arc<Mutex<LinkStatus>>,
     /// The selected process's details, rewritten after each frame the link applies.
-    pub details: Arc<Mutex<Option<Details>>>,
+    pub details: DetailsSlot,
     /// Commands to the link thread, or to the demo's.
     pub commands: Sender<LinkCommand>,
-}
-
-impl Link {
-    /// Replaces the details the panel shows.
-    pub fn publish(&self, details: Option<Details>) {
-        if let Ok(mut slot) = self.details.lock() {
-            *slot = details;
-        }
-    }
 }
 
 /// The collector's state as mirrored here, and where each process stands.
@@ -119,6 +110,16 @@ impl Mirror {
         id.0.checked_sub(1)
             .and_then(|i| self.paths.get(i as usize))
             .map_or("", String::as_str)
+    }
+
+    /// The details of the selected process; none when nothing is selected or it has gone.
+    fn details(
+        &self,
+        selected: Option<ProcessId>,
+        users: &HashMap<u32, String>,
+    ) -> Option<Details> {
+        let record = self.processes.get(&selected?)?;
+        Some(Details::new(record, |id| self.path(id), users))
     }
 
     /// A process's memory cards; none when its map is empty or unreadable.
@@ -391,7 +392,7 @@ pub fn spawn(feed: Sender<FeedEvent>, link: Link, commands: Receiver<LinkCommand
                     Ok(()) => "collector closed the connection".to_owned(),
                     Err(e) => e.to_string(),
                 };
-                link.publish(None);
+                link.details.publish(None);
                 if let Ok(mut status) = link.status.lock() {
                     *status = LinkStatus::Down(reason);
                 }
@@ -494,11 +495,7 @@ fn stream(
             ServerFrame::Hello { .. } | ServerFrame::Focus(_) => true,
         };
         let rearrange = drain(commands, selected) && laid_out;
-        link.publish(
-            selected
-                .and_then(|id| mirror.processes.get(&id))
-                .map(|record| Details::new(record, |id| mirror.path(id), &users)),
-        );
+        link.details.publish(mirror.details(*selected, &users));
         if !alive
             || (rearrange && !send_all(feed, mirror.relayout()))
             || !send_all(feed, mirror.layers_changed().into_iter().flatten())
@@ -560,11 +557,11 @@ pub fn start(demo: bool) -> (Receiver<FeedEvent>, Link) {
     let (commands, commands_rx) = mpsc::channel();
     let link = Link {
         status: Arc::default(),
-        details: Arc::default(),
+        details: DetailsSlot::default(),
         commands,
     };
     if demo {
-        crate::demo::feed(&tx, link.clone(), commands_rx);
+        crate::demo::feed(&tx, link.details.clone(), commands_rx);
     } else {
         spawn(tx, link.clone(), commands_rx);
     }
@@ -919,5 +916,27 @@ mod tests {
         tx.send(LinkCommand::Select(None)).unwrap();
         assert!(!drain(&rx, &mut selected));
         assert_eq!(selected, None);
+    }
+
+    #[test]
+    fn should_detail_the_selected_process_until_it_exits() {
+        let mut mirror = Mirror {
+            processes: [record(1, None, "init"), record(2, Some(1), "shell")]
+                .into_iter()
+                .map(|r| (r.info.id, r))
+                .collect(),
+            ..Mirror::default()
+        };
+        let users = HashMap::new();
+        assert_eq!(mirror.details(None, &users), None);
+        let shell = mirror.details(Some(pid(2)), &users).expect("selected");
+        assert_eq!((shell.id, shell.name.as_str()), (pid(2), "shell"));
+        assert_eq!(
+            mirror.details(Some(pid(1)), &users).map(|d| d.id),
+            Some(pid(1)),
+            "a new selection replaces the last"
+        );
+        mirror.processes.remove(&pid(2));
+        assert_eq!(mirror.details(Some(pid(2)), &users), None, "exited");
     }
 }

@@ -19,8 +19,8 @@ use procscape_protocol::{
 use crate::{
     cards::{self, Card},
     category,
-    details::Details,
-    link::{Link, LinkCommand},
+    details::{Details, DetailsSlot},
+    link::LinkCommand,
     palette,
     slots::Layout,
     towers::{FeedEvent, TowerSpec},
@@ -307,8 +307,8 @@ fn record(node: &Node, session: bool, regions: Option<Vec<Region>>) -> ProcessRe
 }
 
 /// Sends one reset holding the whole demo machine, then answers selections on `commands`
-/// with details into `link` until the viewer goes.
-pub fn feed(tx: &Sender<FeedEvent>, link: Link, commands: Receiver<LinkCommand>) {
+/// with details into `slot` until every sender of `commands` is gone.
+pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCommand>) {
     let nodes = machine();
     let placement = Placement::full(&nodes);
     let kthreadd = nodes.iter().find(|n| n.name == "kthreadd").map(|n| n.id);
@@ -366,7 +366,7 @@ pub fn feed(tx: &Sender<FeedEvent>, link: Link, commands: Receiver<LinkCommand>)
         .spawn(move || {
             for command in commands {
                 if let LinkCommand::Select(id) = command {
-                    link.publish(
+                    slot.publish(
                         id.and_then(|id| records.get(&id))
                             .map(|r| Details::new(r, path, &users)),
                     );
@@ -383,15 +383,15 @@ mod tests {
     use super::*;
     use crate::details::Memory;
     use std::{
-        sync::{Arc, mpsc},
+        sync::mpsc,
         time::{Duration, Instant},
     };
 
     /// Waits up to a second for the demo to publish details meeting `done`.
-    fn published(link: &Link, done: impl Fn(&Option<Details>) -> bool) -> Option<Details> {
+    fn published(slot: &DetailsSlot, done: impl Fn(&Option<Details>) -> bool) -> Option<Details> {
         let until = Instant::now() + Duration::from_secs(1);
         loop {
-            let details = link.details.lock().unwrap().clone();
+            let details = slot.lock().clone();
             if done(&details) || Instant::now() > until {
                 return details;
             }
@@ -403,12 +403,8 @@ mod tests {
     fn should_answer_selections_with_details() {
         let (feed_tx, _feed_rx) = mpsc::channel();
         let (commands, commands_rx) = mpsc::channel();
-        let link = Link {
-            status: Arc::default(),
-            details: Arc::default(),
-            commands: commands.clone(),
-        };
-        feed(&feed_tx, link.clone(), commands_rx);
+        let slot = DetailsSlot::default();
+        feed(&feed_tx, slot.clone(), commands_rx);
         let id = |pid| ProcessId {
             pid,
             start_ticks: u64::from(pid),
@@ -418,17 +414,25 @@ mod tests {
         let kworker = nodes.iter().find(|n| n.name == "kworker/0").unwrap().id;
 
         commands.send(LinkCommand::Select(Some(kwin))).unwrap();
-        let d = published(&link, Option::is_some).expect("details for kwin_wayland");
+        let d = published(&slot, Option::is_some).expect("details for kwin_wayland");
         assert_eq!((d.id, d.user.as_str()), (kwin, "demo (1000)"));
         assert!(matches!(d.memory, Memory::Mapped(_)));
 
         commands.send(LinkCommand::Select(Some(kworker))).unwrap();
-        let d = published(&link, |d| d.as_ref().is_some_and(|d| d.id == kworker)).unwrap();
+        let d = published(&slot, |d| d.as_ref().is_some_and(|d| d.id == kworker)).unwrap();
         assert_eq!((d.user.as_str(), d.memory), ("root (0)", Memory::None));
 
         commands
             .send(LinkCommand::Select(Some(id(999_999))))
             .unwrap();
-        assert_eq!(published(&link, Option::is_none), None, "no such process");
+        assert_eq!(published(&slot, Option::is_none), None, "no such process");
+
+        // With its last sender gone the thread ends, dropping its hold on the slot.
+        drop(commands);
+        let until = Instant::now() + Duration::from_secs(1);
+        while slot.holders() > 1 && Instant::now() < until {
+            thread::yield_now();
+        }
+        assert_eq!(slot.holders(), 1, "the responder thread has exited");
     }
 }
