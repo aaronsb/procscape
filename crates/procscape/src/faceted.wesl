@@ -3,7 +3,13 @@
 // constant width in pixels at any zoom. Face diagonals never show.
 //
 // Tag layout: sRGB red, green, blue in bits 16-23, 8-15 and 0-7; bit 24 hides the bottom
-// edge and bit 25 the top edge of side faces, for stripes stacked inside one card.
+// edge and bit 25 the top edge of side faces, for stripes stacked inside one card; bits 26-28
+// pick a pattern (faceted.rs `Pattern`).
+//
+// A pattern is drawn in world units on the plane of each face, so a stretched box shows the
+// same density as any other, in the face color scaled darker, or lighter on a dark face, so
+// hue and saturation hold (palette.rs `ink`). It is antialiased, and fades to the plain color
+// once one repeat spans only a few pixels.
 //
 // The mesh's UVs run 0..1 across every face, with v rising upward on side faces.
 
@@ -29,6 +35,19 @@ var<uniform> facets: Facets;
 
 const HIDE_BOTTOM: u32 = 1u << 24u;
 const HIDE_TOP: u32 = 1u << 25u;
+const PATTERN_SHIFT: u32 = 26u;
+// One repeat of a pattern, in world units.
+const PERIOD: f32 = 0.4;
+// Half the width of a stripe, and the radius of a dot, as fractions of a repeat.
+const STRIPE: f32 = 0.16;
+const HATCH: f32 = 0.1;
+const DOT: f32 = 0.22;
+// A pattern is fully drawn above this many pixels per repeat and gone below half of it.
+const PATTERN_PX: f32 = 6.0;
+// The ink rule, as in palette.rs.
+const DARK_FACE: f32 = 0.06;
+const INK_DARKER: f32 = 0.6;
+const INK_LIGHTER: f32 = 1.9;
 const FAR: f32 = 1e6;
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
@@ -46,6 +65,56 @@ fn edge_distance(t: f32, hide_low: bool, hide_high: bool) -> vec2<f32> {
     return vec2<f32>(min(low, high), 1.0 / px);
 }
 
+// Coverage of a band of half-width `half` around each whole value of `t`, which changes by
+// `aa` per pixel.
+fn band(t: f32, half: f32, aa: f32) -> f32 {
+    let d = abs(fract(t + 0.5) - 0.5);
+    return 1.0 - smoothstep(half - aa, half + aa, d);
+}
+
+// How much of this point the pattern covers, at `q` in repeats on the face plane, which
+// changes by `fw` per pixel. Derivatives are taken by the caller, outside this branch, since
+// a pattern is chosen per instance.
+fn pattern_coverage(kind: u32, q: vec2<f32>, fw: vec2<f32>) -> f32 {
+    let aa = max(fw.x + fw.y, 1e-5);
+    switch kind {
+        case 1u: {
+            return band(q.x + q.y, STRIPE, aa);
+        }
+        case 2u: {
+            let d = length(fract(q) - 0.5);
+            return 1.0 - smoothstep(DOT - aa, DOT + aa, d);
+        }
+        case 3u: {
+            return max(band(q.x + q.y, HATCH, aa), band(q.x - q.y, HATCH, aa));
+        }
+        case 4u: {
+            return band(q.x, STRIPE, max(fw.x, 1e-5));
+        }
+        default: {
+            return 0.0;
+        }
+    }
+}
+
+// The point's position on its face's plane: across and up on a side, across on a top.
+fn face_plane(world: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
+    let n = abs(normal);
+    if n.y > 0.5 {
+        return world.xz;
+    }
+    if n.x > n.z {
+        return world.zy;
+    }
+    return world.xy;
+}
+
+fn ink(face: vec3<f32>) -> vec3<f32> {
+    let luminance = dot(face, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let k = select(INK_DARKER, INK_LIGHTER, luminance < DARK_FACE);
+    return min(face * k, vec3<f32>(1.0));
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
@@ -55,7 +124,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         f32((tag >> 8u) & 0xffu),
         f32(tag & 0xffu),
     ) / 255.0;
-    pbr_input.material.base_color = vec4<f32>(srgb_to_linear(srgb), pbr_input.material.base_color.a);
+    var face = srgb_to_linear(srgb);
+    let q = face_plane(in.world_position.xyz, in.world_normal) / PERIOD;
+    let fw = fwidth(q);
+    let repeat_px = 1.0 / max(max(fw.x, fw.y), 1e-6);
+    let shown = smoothstep(PATTERN_PX * 0.5, PATTERN_PX, repeat_px);
+    let coverage = pattern_coverage((tag >> PATTERN_SHIFT) & 7u, q, fw) * shown;
+    face = mix(face, ink(face), coverage);
+    pbr_input.material.base_color = vec4<f32>(face, pbr_input.material.base_color.a);
 
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);

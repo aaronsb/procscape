@@ -25,6 +25,7 @@ use crate::{
     cards::GUARD_BYTES,
     legend,
     link::{Link, LinkCommand, LinkStatus},
+    palette,
     select::{SelectRequest, Selected},
 };
 
@@ -396,7 +397,8 @@ fn memory(ui: &mut egui::Ui, usage: &Usage) {
             egui::pos2(left, rect.top()),
             egui::pos2(left + width, rect.bottom()),
         );
-        ui.painter().rect_filled(piece, 0.0, color(role.role));
+        let pattern = palette::role_pattern(role.role);
+        legend::fill(ui.painter(), piece, color(role.role), pattern);
         left += width;
     }
     ui.painter().rect_stroke(
@@ -407,7 +409,8 @@ fn memory(ui: &mut egui::Ui, usage: &Usage) {
     );
     egui::Grid::new("roles").num_columns(3).show(ui, |ui| {
         for role in &usage.roles {
-            legend::row(ui, color(role.role), role.role.label());
+            let pattern = palette::role_pattern(role.role);
+            legend::row(ui, color(role.role), pattern, role.role.label());
             ui.label(binary(role.bytes));
             ui.weak(regions(role.regions as usize));
             ui.end_row();

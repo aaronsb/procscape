@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use procscape_protocol::classify::Role;
 
-use crate::{category, palette};
+use crate::{category, faceted::Pattern, palette};
 
 /// Draws the legend every frame.
 pub struct LegendPlugin;
@@ -16,19 +16,90 @@ impl Plugin for LegendPlugin {
     }
 }
 
+/// One repeat of a pattern in a swatch or bar, in points.
+const PATTERN_PERIOD: f32 = 4.0;
+
 fn color32([r, g, b]: [u8; 3]) -> egui::Color32 {
     egui::Color32::from_rgb(r, g, b)
 }
 
-/// One row: a swatch and its name.
-pub(crate) fn row(ui: &mut egui::Ui, color: egui::Color32, name: &str) {
+/// A pattern's ink on `color`, by the rule the towers use.
+fn ink(color: egui::Color32) -> egui::Color32 {
+    let face = Color::srgb_u8(color.r(), color.g(), color.b()).to_linear();
+    let [r, g, b, _] = Color::from(palette::ink(face)).to_srgba().to_u8_array();
+    egui::Color32::from_rgb(r, g, b)
+}
+
+/// Stripes across `rect`, rising to the right when `rising`, else falling.
+fn diagonals(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke, rising: bool) {
+    let (h, mut t) = (rect.height(), -rect.height());
+    while t < rect.width() {
+        let (low, high) = (
+            egui::pos2(rect.left() + t, rect.bottom()),
+            egui::pos2(rect.left() + t + h, rect.top()),
+        );
+        let (a, b) = if rising {
+            (low, high)
+        } else {
+            (
+                egui::pos2(low.x, rect.top()),
+                egui::pos2(high.x, rect.bottom()),
+            )
+        };
+        painter.line_segment([a, b], stroke);
+        t += PATTERN_PERIOD;
+    }
+}
+
+/// Fills `rect` with `color` and draws `pattern` over it, as the towers draw it.
+pub(crate) fn fill(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    color: egui::Color32,
+    pattern: Pattern,
+) {
+    painter.rect_filled(rect, 0.0, color);
+    let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+    let ink = ink(color);
+    let line = egui::Stroke::new(1.2, ink);
+    match pattern {
+        Pattern::Solid => {}
+        Pattern::Diagonal => diagonals(&painter, rect, line, true),
+        Pattern::Crosshatch => {
+            let thin = egui::Stroke::new(0.8, ink);
+            diagonals(&painter, rect, thin, true);
+            diagonals(&painter, rect, thin, false);
+        }
+        Pattern::Vertical => {
+            let mut x = rect.left() + PATTERN_PERIOD * 0.5;
+            while x < rect.right() {
+                painter.vline(x, rect.y_range(), line);
+                x += PATTERN_PERIOD;
+            }
+        }
+        Pattern::Dots => {
+            let mut y = rect.top() + PATTERN_PERIOD * 0.5;
+            while y < rect.bottom() {
+                let mut x = rect.left() + PATTERN_PERIOD * 0.5;
+                while x < rect.right() {
+                    painter.circle_filled(egui::pos2(x, y), 0.9, ink);
+                    x += PATTERN_PERIOD;
+                }
+                y += PATTERN_PERIOD;
+            }
+        }
+    }
+}
+
+/// One row: a swatch in its color and pattern, and its name.
+pub(crate) fn row(ui: &mut egui::Ui, color: egui::Color32, pattern: Pattern, name: &str) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        fill(ui.painter(), rect, color, pattern);
         // An outline keeps dark swatches, such as guard, visible on the dark panel.
-        ui.painter().rect(
+        ui.painter().rect_stroke(
             rect,
-            2.0,
-            color,
+            0.0,
             egui::Stroke::new(1.0, egui::Color32::from_gray(90)),
             egui::StrokeKind::Inside,
         );
@@ -62,14 +133,15 @@ fn legend(ctx: &egui::Context) {
                             ui.label(egui::RichText::new("Processes").strong().size(11.0));
                             for (color, name) in palette::CATEGORIES.iter().zip(category::NAMES) {
                                 let [r, g, b, _] = color.to_srgba().to_u8_array();
-                                row(ui, color32([r, g, b]), name);
+                                row(ui, color32([r, g, b]), Pattern::Solid, name);
                             }
                         });
                         ui.add_space(12.0);
                         ui.vertical(|ui| {
                             ui.label(egui::RichText::new("Memory").strong().size(11.0));
                             for role in Role::ALL {
-                                row(ui, color32(role.rgb()), role.label());
+                                let pattern = palette::role_pattern(role);
+                                row(ui, color32(role.rgb()), pattern, role.label());
                             }
                         });
                     });

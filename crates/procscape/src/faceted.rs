@@ -44,6 +44,41 @@ impl MaterialExtension for Facets {
 pub const HIDE_BOTTOM: u32 = 1 << 24;
 /// Hides the top edge of a box's side faces.
 pub const HIDE_TOP: u32 = 1 << 25;
+/// Where a box's [`Pattern`] sits in its tag.
+const PATTERN_SHIFT: u32 = 26;
+
+/// A pattern drawn over a box's faces in a lighter or darker shade of its own color, so roles
+/// whose colors sit close together still read apart (SPEC §3.1). Its density is fixed in world
+/// units, and it fades to the plain color where it would be too small to see.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pattern {
+    /// No pattern.
+    #[default]
+    Solid,
+    /// Stripes rising at 45°.
+    Diagonal,
+    /// A square grid of dots.
+    Dots,
+    /// Stripes at both 45° angles.
+    Crosshatch,
+    /// Upright stripes.
+    Vertical,
+}
+
+impl Pattern {
+    /// The pattern's bits in a tag; `faceted.wesl` reads them with the same numbering.
+    #[must_use]
+    pub fn bits(self) -> u32 {
+        let index = match self {
+            Self::Solid => 0,
+            Self::Diagonal => 1,
+            Self::Dots => 2,
+            Self::Crosshatch => 3,
+            Self::Vertical => 4,
+        };
+        index << PATTERN_SHIFT
+    }
+}
 
 /// The tag value for a box of sRGB color `rgb` with edge `flags`.
 #[must_use]
@@ -177,5 +212,45 @@ mod tests {
     #[test]
     fn should_pack_color_and_flags_into_the_tag() {
         assert_eq!(tag_value([0x12, 0x34, 0x56], HIDE_TOP), 0x0212_3456);
+    }
+
+    #[test]
+    fn should_keep_pattern_bits_apart_from_color_and_edge_flags() {
+        let all = [
+            Pattern::Solid,
+            Pattern::Diagonal,
+            Pattern::Dots,
+            Pattern::Crosshatch,
+            Pattern::Vertical,
+        ];
+        for (i, p) in all.iter().enumerate() {
+            assert_eq!(p.bits() & (0xff_ffff | HIDE_BOTTOM | HIDE_TOP), 0, "{p:?}");
+            assert_eq!(
+                p.bits() >> PATTERN_SHIFT,
+                u32::try_from(i).unwrap(),
+                "{p:?}"
+            );
+            assert!(
+                p.bits() >> PATTERN_SHIFT < 8,
+                "fits the shader's three bits"
+            );
+        }
+    }
+
+    #[test]
+    fn should_match_the_shader_on_the_pattern_bits_and_ink_rule() {
+        let shader = include_str!("faceted.wesl");
+        for line in [
+            format!("const PATTERN_SHIFT: u32 = {PATTERN_SHIFT}u;"),
+            format!("const DARK_FACE: f32 = {};", crate::palette::DARK_FACE),
+            format!("const INK_DARKER: f32 = {};", crate::palette::INK_DARKER),
+            format!("const INK_LIGHTER: f32 = {};", crate::palette::INK_LIGHTER),
+            "case 1u: {\n            return band(q.x + q.y, STRIPE, aa);".to_owned(),
+            "case 2u: {\n            let d = length(fract(q) - 0.5);".to_owned(),
+            "case 3u: {\n            return max(band(q.x + q.y, HATCH, aa)".to_owned(),
+            "case 4u: {\n            return band(q.x, STRIPE".to_owned(),
+        ] {
+            assert!(shader.contains(&line), "faceted.wesl lacks {line:?}");
+        }
     }
 }

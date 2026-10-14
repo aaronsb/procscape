@@ -196,6 +196,7 @@ fn card_parts(
                 if b < hi {
                     flags |= HIDE_TOP;
                 }
+                let flags = flags | palette::role_pattern(stripe.role).bits();
                 boxed(a, b, tone.stripe(stripe.role), flags, Finish::Solid);
             }
             start = end;
@@ -396,5 +397,25 @@ mod tests {
                 .unwrap();
             assert_eq!(top.tag & HIDE_TOP, 0, "broken: {broken}");
         }
+    }
+
+    #[test]
+    fn should_pattern_each_stripe_by_its_role_and_leave_the_lid_plain() {
+        let spec = spec(vec![library()], vec![slot(0.0, 1.0, false)]);
+        let mut out = Vec::new();
+        parts(&spec, &mut out);
+        let pattern_of = |tag: u32| tag & !(0xff_ffff | faceted::HIDE_BOTTOM | faceted::HIDE_TOP);
+        let (lid, stripes) = out.split_last().unwrap();
+        assert_eq!(
+            stripes
+                .iter()
+                .map(|p| pattern_of(p.tag))
+                .collect::<Vec<_>>(),
+            [
+                palette::role_pattern(Role::ReadOnly).bits(),
+                palette::role_pattern(Role::Code).bits()
+            ]
+        );
+        assert_eq!(pattern_of(lid.tag), 0, "the lid is plain");
     }
 }

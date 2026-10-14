@@ -50,16 +50,18 @@ Process identity is `(pid, start_time_ticks)`; PID reuse is a new identity. The 
 
 One classifier, in the shared protocol crate, assigns each region a **role** that drives color, and an **object** that names what is mapped. Both ends run it on the same fields, so the role never travels on the wire and the collector and viewer never disagree. Before any rule runs, the collector decodes the kernel's octal escapes in paths (`\012` for a newline) and a ` (deleted)` suffix is stripped and recorded as a flag.
 
-| Role | Rule (first match wins) | Color |
-|---|---|---|
-| guard | no read, write or execute permission | `#0f1d26` |
-| kernel | `[vdso]`, `[vvar]`, `[vvar_vclock]`, `[vsyscall]` | `#7a8696` |
-| stack | `[stack]` (the main thread's; the kernel has not named thread stacks since 2016, so they read as writable) | `#ab8add` |
-| heap | `[heap]` | `#6cda92` |
-| shared | shared mapping, `/dev/shm/…`, `/SYSV…` (a private `memfd`, such as JIT code, follows its permissions) | `#e8a65a` |
-| code | executable | `#5ddad4` |
-| writable | writable | `#347d91` |
-| read-only | anything else | `#244b5e` |
+| Role | Rule (first match wins) | Color | Pattern |
+|---|---|---|---|
+| guard | no read, write or execute permission | `#0f1d26` | solid |
+| kernel | `[vdso]`, `[vvar]`, `[vvar_vclock]`, `[vsyscall]` | `#7a8696` | upright stripes |
+| stack | `[stack]` (the main thread's; the kernel has not named thread stacks since 2016, so they read as writable) | `#ab8add` | solid |
+| heap | `[heap]` | `#6cda92` | solid |
+| shared | shared mapping, `/dev/shm/…`, `/SYSV…` (a private `memfd`, such as JIT code, follows its permissions) | `#e8a65a` | cross-hatch |
+| code | executable | `#5ddad4` | solid |
+| writable | writable | `#347d91` | diagonal stripes |
+| read-only | anything else | `#244b5e` | dots |
+
+The three file-backed roles (code, writable, read-only) sit close together in color, so each also carries its own **pattern**, and kernel and shared memory carry theirs. A pattern is drawn in a shade of the role's own color, darker, or lighter on a dark face, so hue and saturation hold; the legend and the details panel draw the same patterns.
 
 | Object | Rule |
 |---|---|
@@ -164,7 +166,7 @@ The look is an old mainframe's racks of memory cards, stacked and stylized, neve
 - **One card per mapped object:** consecutive regions mapping the same file, by device and inode (a library's read-only, code, read-only and writable mappings, typically four or five), form one card; a path alone is not enough, since distinct `memfd`s share names. The card is striped by role with each stripe's thickness proportional to its region's share of the volume. Every other region is its own card. This replaces striding as the main reduction of the ~370 regions an average process maps.
 - **Card cap:** if a tower still has more than 64 cards at its layout, consecutive cards merge evenly by count into 64 striped cards, and each merged card owns the address range from its first card's start to the next merged card's (ADR-300). A merged card shows one stripe for every role inside it, never just the first, in role order so the same members always draw alike.
 - **Selected tower:** expands to one card per region, and with the focus tier (section 3.2) shows resident memory as a solid core inside each card, its volume the resident share and the rest of the card translucent.
-- **Card color:** the role color from section 3.1, blended 50/50 toward the tower's category color.
+- **Card color:** the role color from section 3.1, blended 50/50 toward the tower's category color, with the role's pattern over it. A pattern repeats every 0.4 units on the plane of each face, whatever the card's size; it is antialiased and fades to the plain color once a repeat spans fewer than about 6 pixels, so distant towers do not shimmer. Lids, joins and kernel-thread blocks are plain.
 - **Stable slots** (ADR-300): a tower's slots and its fit under the volume rule are fixed at its layout: when it first appears, on Rearrange, and when it no longer fits. In a merged tower every card joins the slot whose address range holds it. Otherwise a card keeps its slot while its first region's start survives, and newcomers take the empty slots between their surviving address neighbors, lowest first; a newcomer that took a slot keeps it from then on. A slot changes height only when its own memory does; an unmapped card leaves an empty slot of its height until the next Rearrange. A tower laid out afresh is one whose newcomers outnumber the empty slots between their neighbors, or whose height would pass the cap. Activity at an address therefore lights the same spot every time. Under `--conceal`, another user's start addresses shift when an earlier region changes, so those towers relay out more often (#31).
 - Kernel threads have no map: one solid card in their category color.
 - A category-colored lid, slightly overhanging (+0.3), height 0.35.
@@ -251,7 +253,7 @@ From the knowledge-graph explorer this project borrows its look, re-implemented 
   - totals by role as one horizontal stacked bar with a legend: each role's virtual size and region count, the bar weighing a guard region as one page as the tower does (section 7);
   - an address-space strip with the gaps compressed, linked to the tower so hovering either highlights both;
   - a region table grouped by mapped object, collapsible, sortable by address, size or resident size, with resident and proportional sizes once the focus tier has read them.
-- **Memory legend:** the role colors from section 3.1 next to the category legend.
+- **Memory legend:** the role colors and patterns from section 3.1 next to the category legend.
 - **Search** by PID or name filters what is drawn.
 - **Pause (P)** and **Rearrange**.
 - **Fault glow:** until activity probes exist, minor and major page faults per second from `stat` drive a glow at the tower base, so busy processes read from a distance.
