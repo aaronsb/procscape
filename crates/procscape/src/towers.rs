@@ -92,6 +92,9 @@ impl Placed {
 #[derive(Resource, Default)]
 struct Grid {
     columns: u32,
+    /// Position of slot 0, fixed when the grid is laid out so no slot ever moves as the
+    /// grid grows; new rows extend past the far edge.
+    origin: Vec2,
     towers: HashMap<ProcessId, Placed>,
     free: BTreeSet<u32>,
     next: u32,
@@ -99,6 +102,19 @@ struct Grid {
 }
 
 impl Grid {
+    /// A grid of `columns` columns centred on the floor for `count` towers.
+    fn laid_out(columns: u32, count: u32, fitted: bool) -> Self {
+        let columns = columns.max(1);
+        let rows = count.div_ceil(columns).max(1);
+        Self {
+            columns,
+            origin: -PITCH * Vec2::new(columns as f32, rows as f32) * 0.5 + PITCH * 0.5,
+            next: count,
+            fitted,
+            ..default()
+        }
+    }
+
     fn take_slot(&mut self) -> u32 {
         self.free.pop_first().unwrap_or_else(|| {
             self.next += 1;
@@ -108,10 +124,8 @@ impl Grid {
 
     fn position(&self, slot: u32) -> Vec2 {
         let columns = self.columns.max(1);
-        let rows = self.next.div_ceil(columns).max(1);
         let cell = Vec2::new((slot % columns) as f32, (slot / columns) as f32);
-        let origin = -PITCH * Vec2::new(columns as f32, rows as f32) * 0.5 + PITCH * 0.5;
-        origin + cell * PITCH
+        self.origin + cell * PITCH
     }
 }
 
@@ -225,12 +239,8 @@ fn apply_feed(
                 for placed in grid.towers.values() {
                     placed.despawn(&mut commands);
                 }
-                *grid = Grid {
-                    columns,
-                    fitted: grid.fitted,
-                    ..default()
-                };
-                grid.next = u32::try_from(towers.len()).unwrap_or(u32::MAX);
+                let count = u32::try_from(towers.len()).unwrap_or(u32::MAX);
+                *grid = Grid::laid_out(columns, count, grid.fitted);
                 for (slot, spec) in (0..).zip(&towers) {
                     spawn(&mut commands, &assets, &mut grid, spec, slot);
                 }
@@ -303,11 +313,7 @@ mod tests {
 
     #[test]
     fn should_reuse_the_lowest_freed_slot() {
-        let mut grid = Grid {
-            columns: 4,
-            next: 6,
-            ..default()
-        };
+        let mut grid = Grid::laid_out(4, 6, false);
         grid.free.extend([4, 1]);
         assert_eq!(grid.take_slot(), 1);
         assert_eq!(grid.take_slot(), 4);
@@ -315,12 +321,19 @@ mod tests {
     }
 
     #[test]
+    fn should_keep_every_slot_in_place_as_the_grid_grows() {
+        let mut grid = Grid::laid_out(2, 4, false);
+        let before: Vec<Vec2> = (0..4).map(|slot| grid.position(slot)).collect();
+        for _ in 0..3 {
+            grid.take_slot();
+        }
+        let after: Vec<Vec2> = (0..4).map(|slot| grid.position(slot)).collect();
+        assert_eq!(after, before);
+    }
+
+    #[test]
     fn should_center_the_grid_on_the_origin() {
-        let grid = Grid {
-            columns: 2,
-            next: 4,
-            ..default()
-        };
+        let grid = Grid::laid_out(2, 4, false);
         let corners = [grid.position(0), grid.position(3)];
         assert_eq!(corners[0], -corners[1]);
     }
