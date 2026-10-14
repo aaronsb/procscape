@@ -20,7 +20,7 @@ Continue work on **procscape** (`/home/aaron/Projects/viz/graph/procscape`), a n
 - **#18** family hulls (clustered prisms) and the egui legend.
 - **#20** labels: process names and `family ×N`, fade, overlap and repeat rules.
 - **#21** the flaky tests (#17, #19). The collector keeps the last map on a torn read, and malformed lines are reported by number, with no addresses.
-- **#24** the setuid race (#22): uids are re-read after `maps`, and a known process that becomes foreign is rebased in place.
+- **#24** the setuid race (#22): uids are re-read after `maps`, and a known process that becomes foreign is hidden in place.
 - **#25** fly camera, which finishes milestone 2: F, WASD/EQ, Shift; Esc lands on the floor point in view.
 
 **STATE — IN FLIGHT.** Nothing parked; `main` is clean.

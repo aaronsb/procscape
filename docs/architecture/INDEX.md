@@ -18,4 +18,4 @@ _Privilege, exposure of other users' data, the local socket_
 
 | ADR | Title | Status |
 |-----|-------|--------|
-| [ADR-400](./security/ADR-400-hidden-maps-keep-no-address-information.md) | Hidden maps keep no address information | proposed |
+| [ADR-400](./security/ADR-400-other-users-maps-are-sent-raw-by-default-and-fully-concealed-on-request.md) | Other users' maps are sent raw by default and fully concealed on request | proposed |

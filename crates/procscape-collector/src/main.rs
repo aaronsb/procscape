@@ -34,11 +34,12 @@ struct Cli {
     #[arg(long, default_value_t = 4)]
     threads: usize,
 
-    /// Send other users' memory maps with absolute addresses. By default their addresses are
-    /// concealed: sizes, order and adjacency are kept, and every gap becomes one page, so
-    /// their address-space randomization stays hidden (SPEC §2, ADR-400).
+    /// Conceal other users' memory maps: keep sizes, order and adjacency, and make every gap
+    /// one page, so their address-space randomization stays hidden from every process of this
+    /// user, not only the viewer. By default every map keeps its absolute addresses
+    /// (SPEC §2, ADR-400).
     #[arg(long)]
-    raw_addresses: bool,
+    conceal: bool,
 
     /// Log each tick to stderr.
     #[arg(long, short)]
@@ -65,7 +66,7 @@ fn mib(bytes: usize) -> f64 {
 }
 
 fn dump(cli: &Cli, interval: Duration) -> io::Result<()> {
-    let mut state = State::new(cli.threads, cli.raw_addresses);
+    let mut state = State::new(cli.threads, cli.conceal);
     let started = Instant::now();
     state.tick();
     let first_ms = started.elapsed().as_secs_f64() * 1e3;
@@ -178,7 +179,7 @@ fn main() -> ExitCode {
                     "procscape-collector listening on {}",
                     bound.path().display()
                 );
-                server::run(bound, interval, cli.threads, cli.raw_addresses, cli.verbose)
+                server::run(bound, interval, cli.threads, cli.conceal, cli.verbose)
             })
     };
     match result {

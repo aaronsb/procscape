@@ -62,8 +62,8 @@ pub struct State {
     /// Set when the last tick compacted the table; viewers then need a snapshot, not a delta.
     compacted: bool,
     hasher: RandomState,
-    /// Send other users' maps with absolute addresses instead of concealing them (ADR-400).
-    raw_addresses: bool,
+    /// Conceal other users' maps (ADR-400); otherwise every map keeps its absolute addresses.
+    conceal: bool,
     /// The collector's own uid; processes not wholly owned by it are other users'.
     uid: u32,
     seq: u64,
@@ -90,15 +90,16 @@ fn list_pids() -> Vec<u32> {
 }
 
 impl State {
-    /// An empty state that reads `/proc` with `threads` reader threads.
-    pub fn new(threads: usize, raw_addresses: bool) -> Self {
+    /// An empty state that reads `/proc` with `threads` reader threads, concealing other
+    /// users' maps when `conceal` is set.
+    pub fn new(threads: usize, conceal: bool) -> Self {
         Self {
             entries: HashMap::new(),
             paths: PathTable::default(),
             compact_at: COMPACT_FLOOR,
             compacted: false,
             hasher: RandomState::new(),
-            raw_addresses,
+            conceal,
             uid: rustix::process::getuid().as_raw(),
             seq: 0,
             threads: threads.max(1),
@@ -245,10 +246,10 @@ impl State {
         }
         // `new_hash` is `None` when the map is unchanged, else the hash to remember.
         let parsed = matches!(o.maps, MapsRead::Changed { .. });
-        // Another user's map, or one read while the process changed identity, travels
-        // concealed unless absolute addresses were asked for (SPEC §2).
-        let hide = !self.raw_addresses
-            && (info.uid != self.uid || info.euid != self.uid || !o.uids_stable);
+        // Under `--conceal`, another user's map, or one read while the process changed
+        // identity, travels concealed (SPEC §2, ADR-400).
+        let hide =
+            self.conceal && (info.uid != self.uid || info.euid != self.uid || !o.uids_stable);
         let (mut maps, mut new_hash, torn) = match o.maps {
             MapsRead::Same => (None, None, false),
             MapsRead::Changed { hash, raw } => {
@@ -509,55 +510,93 @@ mod tests {
         assert_eq!(state.entries[&id].torn_streak, 0);
     }
 
-    /// The first region's start, or `None` without regions.
-    fn first_start(state: &State, id: ProcessId) -> Option<u64> {
+    /// Two regions with a gap between them, so a plain shift and a concealed map differ.
+    const GAPPED: &[u8] = b"\
+7f0000001000-7f0000002000 r--p 00000000 00:00 0
+7f0000005000-7f0000006000 rw-p 00000000 00:00 0
+";
+    const GAPPED_ABSOLUTE: [(u64, u64); 2] = [
+        (0x7f00_0000_1000, 0x7f00_0000_2000),
+        (0x7f00_0000_5000, 0x7f00_0000_6000),
+    ];
+    const GAPPED_CONCEALED: [(u64, u64); 2] = [(0, 0x1000), (0x2000, 0x3000)];
+
+    /// The stored map's region spans; empty without regions.
+    fn spans(state: &State, id: ProcessId) -> Vec<(u64, u64)> {
         match &state.entries[&id].maps {
-            MapState::Regions(Regions(r)) => r.first().map(|r| r.start),
-            _ => None,
+            MapState::Regions(Regions(r)) => r.iter().map(|r| (r.start, r.end)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The `GAPPED` process as `euid` sees it, its users read stably.
+    fn gapped(state: &State, maps: MapsRead, euid: u32) -> Observed {
+        let mut o = observed(GAPPED, 1);
+        (o.info.uid, o.info.euid, o.maps) = (state.uid, euid, maps);
+        o
+    }
+
+    fn changed() -> MapsRead {
+        MapsRead::Changed {
+            hash: 1,
+            raw: GAPPED.to_vec(),
         }
     }
 
     #[test]
-    fn should_conceal_a_known_map_when_its_process_becomes_another_users() {
+    fn should_send_another_users_map_raw_by_default() {
         let mut state = State::new(1, false);
-        let own = |state: &State, maps: MapsRead, euid: u32| {
-            let mut o = observed(GOOD, 1);
-            (o.info.uid, o.info.euid, o.maps) = (state.uid, euid, maps);
-            o
-        };
-        let id = observed(GOOD, 1).info.id;
+        let other = gapped(&state, changed(), state.uid.wrapping_add(1));
+        let id = other.info.id;
+        state.absorb(other, None, &mut empty_delta());
+        assert_eq!(spans(&state, id), GAPPED_ABSOLUTE);
+    }
+
+    #[test]
+    fn should_conceal_a_known_map_when_its_process_becomes_another_users() {
+        let mut state = State::new(1, true);
         let me = state.uid;
-        let first = own(
-            &state,
-            MapsRead::Changed {
-                hash: 1,
-                raw: GOOD.to_vec(),
-            },
-            me,
-        );
+        let first = gapped(&state, changed(), me);
+        let id = first.info.id;
         state.absorb(first, None, &mut empty_delta());
-        assert_eq!(
-            first_start(&state, id),
-            Some(0x7f00_0000_1000),
-            "own map is absolute"
-        );
+        assert_eq!(spans(&state, id), GAPPED_ABSOLUTE, "own map is absolute");
 
         // A setuid exec: same map bytes, a new effective user.
-        let setuid = own(&state, MapsRead::Same, me.wrapping_add(1));
+        let setuid = gapped(&state, MapsRead::Same, me.wrapping_add(1));
         let mut delta = empty_delta();
         state.absorb(setuid, None, &mut delta);
         assert_eq!(delta.maps.len(), 1, "the concealed map is sent");
-        assert_eq!(first_start(&state, id), Some(0));
+        assert_eq!(spans(&state, id), GAPPED_CONCEALED);
+    }
+
+    #[test]
+    fn should_read_absolute_addresses_again_when_a_process_returns_to_this_user() {
+        let mut state = State::new(1, true);
+        let me = state.uid;
+        let other = gapped(&state, changed(), me.wrapping_add(1));
+        let id = other.info.id;
+        state.absorb(other, None, &mut empty_delta());
+        assert_eq!(spans(&state, id), GAPPED_CONCEALED);
+
+        // Back to this user with unchanged bytes: the stored map stays concealed, and its
+        // hash is forgotten so the next read is parsed again.
+        state.absorb(gapped(&state, MapsRead::Same, me), None, &mut empty_delta());
+        assert_eq!(spans(&state, id), GAPPED_CONCEALED);
+        assert!(state.entries[&id].concealed);
+        assert_eq!(state.entries[&id].maps_hash, None);
+
+        state.absorb(gapped(&state, changed(), me), None, &mut empty_delta());
+        assert_eq!(spans(&state, id), GAPPED_ABSOLUTE);
+        assert!(!state.entries[&id].concealed);
     }
 
     #[test]
     fn should_conceal_a_map_read_while_the_process_changed_identity() {
-        let mut state = State::new(1, false);
-        let mut torn_identity = observed(GOOD, 1);
-        (torn_identity.info.uid, torn_identity.info.euid) = (state.uid, state.uid);
+        let mut state = State::new(1, true);
+        let mut torn_identity = gapped(&state, changed(), state.uid);
         torn_identity.uids_stable = false;
         let id = torn_identity.info.id;
         state.absorb(torn_identity, None, &mut empty_delta());
-        assert_eq!(first_start(&state, id), Some(0));
+        assert_eq!(spans(&state, id), GAPPED_CONCEALED);
     }
 }

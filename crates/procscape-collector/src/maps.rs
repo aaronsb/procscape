@@ -132,7 +132,9 @@ fn parse_line(line: &[u8], paths: &mut PathTable) -> Option<Region> {
     })
 }
 
-/// The gap a concealed map shows wherever the real map has any gap: one page.
+/// The gap a concealed map shows wherever the real map has any gap. Nonzero, so separate
+/// regions stay distinguishable from touching ones; one page, the smallest gap a real map
+/// can have.
 pub const CONCEALED_GAP: u64 = 0x1000;
 
 /// Hides a map's addresses (ADR-400). The first region starts at zero, touching regions

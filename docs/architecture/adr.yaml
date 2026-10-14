@@ -2,7 +2,7 @@
 # Defines domain numbering and validation rules.
 # Used by: docs/scripts/adr  — and, if the doc catalog is installed,
 #          docs/scripts/{doc,doclint}: prose docs share these same domain bands
-#          (the "shared first octet"; catalog ids are DD.NNN.P). See ADR-302.
+#          (the "shared first octet"; catalog ids are DD.NNN.P).
 #
 # Customize domains for your project. Each domain reserves a number range.
 # New ADRs get the next available number in their domain.
@@ -36,7 +36,7 @@ domains:
     description: Privilege, exposure of other users' data, the local socket
     folder: security
 
-# The record contract (ADR-304). With `contract: adr/v1`, records are typed:
+# The record contract. With `contract: adr/v1`, records are typed:
 # each declares a kind, and a decision names a verb, a capability and its
 # basis. Delete this line and the v1 blocks below to stay on adr/v0.
 contract: adr/v1
@@ -57,9 +57,8 @@ kinds:
     edges: { supersedes: evidence }
 
 # What the project does, one line each. A record's `capability` names one of
-# these, and a decision adds, cuts, changes or constrains them. Replace the
-# `core` placeholder with the project's own list. `process` and `adr` apply
-# to every project that keeps these records.
+# these, and a decision adds, cuts, changes or constrains them. `process`
+# and `adr` apply to every project that keeps these records.
 capabilities:
   collection: Reading /proc into processes, maps and relations
   transport: The local socket, framing and the wire format
@@ -67,6 +66,8 @@ capabilities:
   layout: Placing towers, families and floors
   rendering: Drawing towers, cards, hulls, labels and buses
   interaction: Camera, picking, selection and panels
+  activity: Live activity from eBPF probes and fault counters
+  capture: The capture journal and recorded sessions
   process: Conventions, documentation and the development process that belong to no product capability
   adr: Decision records, their contract and the adr tool
 
