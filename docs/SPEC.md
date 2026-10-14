@@ -30,21 +30,64 @@ Two processes:
 | `procscape` (viewer) | Unprivileged | Layout, scene graph, rendering, UI |
 
 - **Transport:** a Unix domain socket in `$XDG_RUNTIME_DIR/procscape/collector.sock`, directory mode `0700`, socket mode `0600`. The collector verifies the peer with `SO_PEERCRED` and accepts only the user that started it. No TCP listener exists.
-- **Wire format:** a versioned binary encoding (e.g. `postcard` or `bincode` over length-prefixed frames). Never JSON: the reference variant spent 42 MB on its first snapshot and ~1 MB/s on deltas.
+- **Wire format:** versioned binary frames (section 3.3). Never JSON: the reference variant sent every process every second as JSON with hex-string addresses and a full path per region.
 - **Privilege:** the collector needs `cap_sys_ptrace` and `cap_dac_read_search` for memory maps, environment and file descriptors; `cap_bpf` and `cap_perfmon` only for live activity (file I/O, IPC, signals, scheduling). Activity probes are optional and off unless requested. Recommended launch grants capabilities for one run (`setpriv`/ambient capabilities) instead of persistent file capabilities. The collector should stay small enough to audit by eye.
 - **Language:** Rust for both. The viewer uses **Bevy** (ECS, PBR, shadows, wgpu on Vulkan) with **egui** (`bevy_egui`) for panels.
 
 ## 3. Data model
 
-Process identity is `(pid, start_time_ticks)`; PID reuse is a new identity.
+Process identity is `(pid, start_time_ticks)`; PID reuse is a new identity. The collector reads a process's start time before and after reading its files and discards the read if the two differ.
 
-- **Process:** identity, parent identity, name (`comm`), command line, uid/euid with user names, RSS, thread count, state.
-- **Memory map:** regions with start, end, permissions (r/w/x), offset, path or pseudo-path (`[heap]`, `[stack]`, …). Sorted by start address.
+- **Process:** identity, parent identity, name (`comm`), command line, uid/euid with user names, RSS, thread count, state, minor and major fault counts.
+- **Memory map:** regions sorted by start address, each with start, length, permissions (read, write, execute, shared or private), file offset, device, inode, path id (section 3.3), and the region role from section 3.1. A process whose map could not be read carries the reason; maps are never truncated silently.
 - **Descriptors and relations:** sockets, pipes, unix sockets, eventfds, files. A relation joins an endpoint (process, fd, resource) to a peer endpoint when the peer is known; flags for *shared* (same resource held by several processes) and *candidate* (peer inferred, not confirmed).
 - **Network endpoints:** remote address, port, protocol, optional resolved host name.
 - **Activity (optional, eBPF):** file reads/writes with bytes, IPC traffic between endpoints, signals sent, per-CPU scheduling. Activity drives particles and glows; it never changes layout.
 
-**Streaming:** one full snapshot on connect, then deltas carrying only changed processes (with memory-map upserts/removals keyed by start address) and changed relations. In a measured second on a desktop: ~5 processes' maps change and several hundred relation records are re-sent, most unchanged in content. The protocol should send only real changes.
+### 3.1 Memory regions
+
+One classifier, in the shared protocol crate, assigns each region a **role** that drives color, and an **object** that names what is mapped. The collector and the viewer never classify differently.
+
+| Role | Rule (first match wins) | Color |
+|---|---|---|
+| guard | no read, write or execute permission | `#0f1d26` |
+| kernel | `[vdso]`, `[vvar]`, `[vvar_vclock]`, `[vsyscall]` | `#7a8696` |
+| stack | `[stack]` or `[stack:<tid>]` | `#ab8add` |
+| heap | `[heap]` | `#6cda92` |
+| shared | shared mapping, `/dev/shm/…`, `/memfd:…`, `/SYSV…` | `#e8a65a` |
+| code | executable | `#5ddad4` |
+| writable | writable | `#347d91` |
+| read-only | anything else | `#244b5e` |
+
+| Object | Rule |
+|---|---|
+| library | path whose file name matches `\.so` followed by `.` or the end of the name |
+| file | any other absolute path; ` (deleted)` is stripped and recorded as a flag |
+| named anonymous | `[anon:<name>]` or `[anon_shmem:<name>]`, keeping the name |
+| pseudo | any other bracketed name |
+| anonymous | no path |
+
+A **reservation** flag marks guard regions of 1 GiB or more (runtime address-space cages), so the volume rule can keep them from dominating a tower.
+
+### 3.2 Collection tiers
+
+Measured on the reference desktop without privileges (850 of 946 processes readable, 150k regions): reading every `maps` file takes ~67 ms on one thread, almost all of it in the kernel; only **6 of 852** maps changed in one second; raw maps text is 15 MB. `scripts/probe-proc.py` repeats the measurement.
+
+- **Landscape tier, every process, every second:** read `stat`, `status` and `cmdline`, and read `maps` as raw bytes. Hash the raw bytes and parse only when the hash differs from the last read. Work is spread across a small thread pool so a pass at full scale (~395k regions, ~180 ms of CPU) never delays the next tick.
+- **Focus tier, one process, about once a second:** when the viewer selects a process, the collector reads its `smaps` and adds resident, proportional, swap and anonymous bytes per region. On the measured 6,930-region process `smaps` took 22 ms and 5.5 MB; reading it for every process every second would not be affordable.
+
+### 3.3 Protocol
+
+Frames travel over the Unix socket as a little-endian `u32` length followed by a `postcard` payload. Integers are varints, so small numbers cost one byte.
+
+- **Hello (collector → viewer):** protocol version and collector pid. A version mismatch closes the connection with a message.
+- **Snapshot:** sequence number, capture time, every process with its full map, and the path table.
+- **Delta:** sequence number and the base sequence it applies to; processes that appeared or whose fields changed; identities that exited; for each process whose raw maps hash changed, its whole new map; new path-table entries. Unchanged processes are not sent. A viewer that receives a delta whose base is not its current sequence asks for a snapshot.
+- **Requests (viewer → collector):** *resync* (send a fresh snapshot: on a sequence gap, on demand, and when a capture starts), and *focus* `<identity>` or *focus none*.
+- **Focus detail:** the focused process's per-region `smaps` figures, sent each time they are read.
+- **Paths:** each distinct path is sent once per connection and then referred to by a numeric id; a snapshot restarts the table.
+- **Regions:** each region's start is encoded as its distance from the previous region's end, and its size as a length, so a typical region costs about 12 bytes. Estimated full snapshot at the reference scale: ~5 MB; a typical one-second delta: tens of kilobytes.
+- There is no periodic full snapshot; the reference variant's 60-second refresh caused multi-megabyte spikes.
 
 ## 4. Scene graph and update model
 
@@ -104,10 +147,12 @@ A legend lists the categories with their swatches.
 
 The look is an old mainframe's racks of memory cards, stacked and stylized, never skeuomorphic.
 
-- Each memory region is one solid card; cards stack in address order from the floor, separated by a thin gap (0.12). Card size follows the volume rule below.
-- Card color: the memory-type color (stack `#ab8add`, heap `#6cda92`, executable `#5ddad4`, writable `#347d91`, read-only `#244b5e`) blended 50/50 toward the tower's category color.
-- **Stable slots:** a region that survives a delta (same start address) keeps its slot even if its size changed; an unmapped region leaves a gap; a new region fills the free gap nearest its address neighbor (minimum height 0.06); only when nothing fits is that tower laid out afresh. Activity at an address therefore lights the same spot every time.
-- Towers with very many regions show a strided subset unless selected (cap ~64 cards).
+- **Cards:** cards stack in address order from the floor, separated by a thin gap (0.12); address gaps between regions are not drawn. Card size follows the volume rule below.
+- **One card per mapped object:** consecutive regions with the same path (a library's read-only, code, read-only and writable mappings, typically four or five) form one card, striped by role with each stripe's thickness proportional to its region's share of the volume. Every other region is its own card. This replaces striding as the main reduction of the ~370 regions an average process maps.
+- **Card cap:** if a tower still has more than 64 cards, consecutive cards merge into striped cards until it fits. A merged card shows the stripes of every role inside it, never just the first.
+- **Selected tower:** expands to one card per region, and with the focus tier (section 3.2) shows resident memory as a solid core inside each card, its volume the resident share and the rest of the card translucent.
+- **Card color:** the role color from section 3.1, blended 50/50 toward the tower's category color.
+- **Stable slots:** a card keeps its slot while its first region's start address survives. Surviving cards resize under the volume rule and keep their order; an unmapped card leaves its slot empty until the next Rearrange; a new card takes the empty slot nearest its address neighbor, and only when none fits is that tower laid out afresh. Activity at an address therefore lights the same spot every time.
 - Kernel threads have no map: one solid card in their category color.
 - A category-colored lid, slightly overhanging (+0.3), height 0.35.
 
@@ -118,8 +163,8 @@ The look is an old mainframe's racks of memory cards, stacked and stylized, neve
 - **Width bounds:** `m` stays within 0.6–3.0. 0.6 (1.3 wide) keeps the thinnest card visible; 3.0 (6.6 wide) leaves clear space inside the 9.6 x-pitch. Where a width bound binds, height takes up the difference.
 - **Broken cards:** a card still taller than 4 at its widest is drawn the way charts draw a broken axis: two clean solid ends joined by a short translucent section, together 4 tall. The translucent join, tinted in the card's color, marks the elided middle without a literal tear; the card's true size shows on hover and in the details panel. The other cards in the tower keep their true proportions.
 - **Tower cap:** a tower's total height is capped at 16 so the tower and lid fit inside the 18 floor pitch of stacked blocks. A tower over the cap first widens its cards within the width bound, then breaks its largest cards; only if it is still over does it scale card heights down uniformly, and its lid then marks it as clipped.
-- **Strided towers:** when a tower shows a strided subset, each shown card carries the summed volume of the regions it stands for.
-- **Size source:** region size comes from `maps` (virtual size), which is free to read. Huge reservations (multi-TB address-space reservations by some runtimes) are what γ and the clamps must absorb. Per-region resident size needs `smaps`, which is far costlier at ~395k regions; adopt it only if measurement shows the collector can afford it.
+- **Merged cards:** a card standing for several regions carries their summed volume.
+- **Size source:** card volume comes from virtual size, read from `maps` for every process. Regions flagged as reservations (section 3.1) count at the nominal card volume, so a multi-terabyte cage reads as present without dwarfing the tower. Resident size is shown only for the selected tower, from the focus tier.
 
 ## 8. Family hulls
 
@@ -185,9 +230,16 @@ From the knowledge-graph explorer this project borrows its look, re-implemented 
 
 - **Orbit** (drag), **pan** (right drag), **zoom** (scroll), **Fit all**.
 - **Fly mode** (F): pointer-lock mouse-look; W/S along the view, A/D strafe, E/Q up/down, Shift ×4; speed scales with world size; Esc returns to orbit with the target placed ahead of the camera.
-- **Select** a tower, bus, hull member, file tile or network marker; a details panel shows the process (PID, users, command line) and the memory card under the cursor.
+- **Hover** highlights the card under the cursor and shows a tooltip: object name or path, role, permissions, size in binary units (KiB, MiB, GiB), address range, file offset, and resident size when the focus tier has it. Picking tests the ray in the tower's own coordinates, so towers on upper floors report the right card.
+- **Select** a tower, card, bus, hull member, file tile or network marker; selecting a tower also focuses the collector on it (section 3.2).
+- **Details panel** (egui) for the selected process: PID, users, command line, and a memory section:
+  - totals by role as one horizontal stacked bar with a legend;
+  - an address-space strip with the gaps compressed, linked to the tower so hovering either highlights both;
+  - a region table grouped by mapped object, collapsible, sortable by address, size or resident size, with resident and proportional sizes once the focus tier has read them.
+- **Memory legend:** the role colors from section 3.1 next to the category legend.
 - **Search** by PID or name filters what is drawn.
 - **Pause (P)** and **Rearrange**.
+- **Fault glow:** until activity probes exist, minor and major page faults per second from `stat` drive a glow at the tower base, so busy processes read from a distance.
 
 ## 16. Performance budget
 
@@ -201,12 +253,12 @@ Lessons carried over: never rebuild the scene wholesale; reuse per-process deriv
 
 ## 17. Milestones
 
-1. **Collector skeleton:** read processes and memory maps; Unix socket with peer check; full snapshot + deltas; a CLI dump for testing.
+1. **Collector skeleton:** landscape tier (stat, status, cmdline, maps with raw-hash change detection) on a thread pool; region classifier; Unix socket with peer check; hello, snapshot, delta and resync; a CLI dump for testing.
 2. **Viewer skeleton:** Bevy app, camera (orbit + fly), grid floor, skybox, towers as single solids from the snapshot.
 3. **Layout:** tree layout, leaf/branch wrapping, sub-cubes, family blocks, stacking, stable placement, Rearrange.
-4. **Towers:** memory cards with stable slots, tint, lids, two-tone faceted material, speculars, shadows.
+4. **Towers:** object cards with role stripes, the volume rule, stable slots, tint, lids, two-tone faceted material, speculars, shadows.
 5. **Categories and hulls:** classification, legend, family clusters, convex hulls, labels.
 6. **Connections:** relations in the collector; routing, lanes, rounded corners, bundling; floor tinting.
-7. **Interaction:** selection, details panel, search, pause.
+7. **Interaction:** hover and card picking, selection, focus tier, details panel with the memory section, search, pause.
 8. **Activity:** eBPF probes in the collector; light pipes, pulses and glows.
 9. **Capture journal:** start/stop capture to a file, beginning with a full snapshot. Replay comes later.
