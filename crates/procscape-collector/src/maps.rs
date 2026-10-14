@@ -170,17 +170,14 @@ impl std::fmt::Display for MapsError {
 pub fn parse_maps(text: &[u8], paths: &mut PathTable) -> Result<Vec<Region>, MapsError> {
     let mut regions = Vec::new();
     let mut previous_end = 0;
-    for line in text.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
-        let region = parse_line(line, paths).ok_or_else(|| {
-            MapsError::Malformed(format!(
-                "unparsable maps line: {}",
-                String::from_utf8_lossy(line)
-            ))
-        })?;
+    for (number, line) in (1..).zip(text.split(|b| *b == b'\n').filter(|line| !line.is_empty())) {
+        // The line itself is not echoed: it carries absolute addresses, which another
+        // user's map must not reveal (SPEC §2).
+        let region = parse_line(line, paths)
+            .ok_or_else(|| MapsError::Malformed(format!("unparsable maps line {number}")))?;
         if region.start < previous_end || region.end < region.start {
             return Err(MapsError::Torn(format!(
-                "torn maps read: region at {:#x} overlaps the previous one",
-                region.start
+                "torn maps read at line {number}: a region overlaps the previous one"
             )));
         }
         previous_end = region.end;
@@ -294,8 +291,12 @@ mod tests {
 
     #[test]
     fn should_name_a_malformed_line() {
-        let err = parse_maps(b"not a maps line\n", &mut PathTable::default()).unwrap_err();
-        assert!(matches!(&err, MapsError::Malformed(e) if e.contains("not a maps line")));
+        let err = parse_maps(
+            b"7f0000001000-7f0000002000 r--p 00000000 00:00 0\nnot a maps line\n",
+            &mut PathTable::default(),
+        )
+        .unwrap_err();
+        assert_eq!(err, MapsError::Malformed("unparsable maps line 2".into()));
     }
 
     #[test]
@@ -306,7 +307,11 @@ mod tests {
         let regions = (0..20)
             .find_map(|_| {
                 let raw = std::fs::read("/proc/self/maps").unwrap();
-                parse_maps(&raw, &mut paths).ok()
+                match parse_maps(&raw, &mut paths) {
+                    Ok(regions) => Some(regions),
+                    Err(MapsError::Torn(_)) => None,
+                    Err(e) => panic!("{e}"),
+                }
             })
             .expect("an untorn read within 20 tries");
         assert!(
