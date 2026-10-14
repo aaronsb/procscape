@@ -16,23 +16,22 @@ Continue work on **procscape** (`/home/aaron/Projects/viz/graph/procscape`), a n
 
 **DECIDED (do not re-litigate).** Name `procscape` (free on crates.io). Stack: Rust for both processes; viewer on **Bevy** (PBR, shadows, wgpu/Vulkan) with **egui** via `bevy_egui`. Qt/C++ was considered and declined. Binary wire format (postcard/bincode, length-prefixed), never JSON.
 
-**TASKS** — recreate these with the task list tool before starting; they are the working set (SPEC §17 milestones).
+**STATUS (end of session 1).** Milestones 1 and 3 are merged; milestone 2 lacks only the fly camera. `cargo run -p procscape-collector` then `make preview` shows the live system laid out by process tree; `procscape --demo` shows a synthetic 1,040-process machine; `scripts/capture [--demo] out.png [dev request]` captures headless frames. `make check` is green (67 tests). `make hooks` enables a pre-commit hook that runs `make lint`.
 
-1. **[DONE] Set up the repository and workspace.** Cargo workspace (`crates/procscape-protocol`, `crates/procscape-collector`, `crates/procscape`), Bevy 0.20.0 + bevy_egui 0.43.1 pinned (MSRV 1.97.1), workspace lints forbid `unsafe` and warn on clippy pedantic, `make check` runs fmt, clippy `-D warnings` and tests.
-**[DONE] Preview harness.** The viewer runs windowed or `--headless WxH` and renders a synthetic 1,040-tower field with grid floor, background, key light and shadows. The `dev` feature adds a user-only control socket (`ping`, `state`, `wait`, `screenshot`, `orbit`, `quit`) and `scripts/capture` does a one-shot headless capture. Use it to look at every visible change: capture, read the image, describe it.
+**TASKS** — the working set; recreate them with the task list tool.
 
-2. **[DONE, PR #4] Collector skeleton (milestone 1).** Protocol crate (wire types, splices, framing, classifier, private sockets), landscape tier on a thread pool with raw-maps hashing, socket server with hello/snapshot/delta/resync, `--dump`. Deferred review findings are issues #5–#8. Not yet exercised: a privileged run (`setpriv` with ambient `cap_sys_ptrace`, `cap_dac_read_search`) at the reference scale.
-3. **[DONE except fly camera, PR #9] Viewer skeleton (milestone 2).** The viewer mirrors the collector in a background thread and keeps one tower per process in stable grid slots, updated in place; the window title shows the link state; `--demo` keeps the synthetic field. Remaining: fly camera (SPEC §15).
-4. **[DONE, PR feat/layout] Layout (milestone 3).** `procscape-layout` crate: the reference's tree rules plus slot-grid placement so survivors never move and newcomers join their own group; Rearrange (`R`, dev `rearrange`) glides towers; floor follows the layout. Known looks to revisit: a very wide `kthreadd` tree (packs under 6 parts never wrap), and stacked floors without slabs (milestone 4).
-5. **[OPEN] Towers, categories and hulls (milestones 4–5).** Card stacks with stable slots, faceted two-tone material with hard speculars and shadows, category classification and legend, clustered convex hulls, labels (SPEC §6–8, §13–14).
-6. **[OPEN] Connections and light pipes (milestones 6, 8).** Relations in the collector; routing beneath floors with lanes, rounded corners and bundling; floor tinting; eBPF activity driving light-pipe pulses (SPEC §9–10).
-7. **[OPEN] Interaction and journal (milestones 7, 9).** Selection, details panel, search, pause; capture journal, replay deferred (SPEC §11, §15).
+1. **[IN PROGRESS] Towers from memory cards, floor slabs, categories and hulls (milestones 4–5).** SPEC §7, §8, §13, §14. Towers are single solids today (`crates/procscape/src/towers.rs`; size from `link.rs` `Mirror::spec`, volume rule at process level). Build one card per mapped object (consecutive regions with the same dev+inode) striped by role, the per-card volume rule, broken cards, stable card slots, instanced draws, two-tone faceted material; slabs under stacked floors; legend, family hulls, labels. Category rules are a first cut in `category.rs`.
+2. **[OPEN] Fly camera (finishes milestone 2).** SPEC §15; `camera.rs`; add a dev request to drive it.
+3. **[OPEN] Connections and light pipes (milestones 6, 8).** Relations in the collector; buses beneath floors; eBPF activity.
+4. **[OPEN] Interaction and capture journal (milestones 7, 9).** Picking, focus tier (collector already accepts `Focus`), egui details panel with the memory section, search, pause; capture journal.
+5. **[OPEN, needs the operator] Privileged collector run** at reference scale with ambient `cap_sys_ptrace`, `cap_dac_read_search` via `setpriv`; never exercised.
+6. **[OPEN] Issues #6, #7, #8, #10, #14** (collector performance and hardening, title allocation), each with a reopen condition.
 
-**DO NEXT.** Task 2. Alternatives: (a) spike Bevy rendering of ~100k instanced cards with the two-tone faceted material first, to retire the biggest rendering risk early; (b) design the protocol types and delta semantics on paper before writing the collector.
-
-**DECISIONS taken this session.**
+**DECISIONS taken.**
 1. Tower size follows a volume rule (SPEC §7): memory becomes card volume, and width (×0.6–×3.0 of nominal) and height both vary as a best fit, with tower height capped at 16. A card too tall even at full width is drawn broken, two clean ends joined by a translucent section, like a chart's broken axis. No tower may dwarf a nominal one by height alone.
 2. The journal is an explicit capture to a file, off by default (SPEC §11). Replay is deferred.
+4. Other users' map addresses are rebased by default; `--raw-addresses` opts in to absolute ones (SPEC §2).
+5. Layout: survivors never move between full layouts; Rearrange is always the operator's action and glides; the title counts towers outside their block (SPEC §5).
 3. After reviewing procinsh's memory path (SPEC §3.1–3.3, §7, §15): one region classifier shared by collector and viewer; a card per mapped object, striped by role; a landscape tier reading `maps` for every process and a focus tier reading `smaps` only for the selected one; changed processes resend their whole map, detected by hashing the raw file; no periodic full snapshot; a details panel with role totals, a gap-compressed address strip and a grouped region table.
 
 **HOSTING.** Private GitHub repo `aaronsb/procscape`; licensed `MIT OR Apache-2.0`.
