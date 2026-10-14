@@ -88,6 +88,9 @@ struct Mirror {
     floors: Vec<UpperFloor>,
     /// Families last sent to the tower system.
     families: Vec<Family>,
+    /// Membership may have changed since `families` was computed: a process arrived,
+    /// exited, was renamed or was reparented.
+    families_stale: bool,
 }
 
 impl Mirror {
@@ -157,12 +160,17 @@ impl Mirror {
             self.floors.clone_from(&floors);
             FeedEvent::Floors(floors)
         });
-        let nodes: Vec<Node> = self.processes.values().map(Self::node).collect();
-        let families = procscape_layout::families(&nodes);
-        let families = (families != self.families).then(|| {
-            self.families.clone_from(&families);
-            FeedEvent::Families(families)
-        });
+        let families = if self.families_stale {
+            self.families_stale = false;
+            let nodes: Vec<Node> = self.processes.values().map(Self::node).collect();
+            let families = procscape_layout::families(&nodes);
+            (families != self.families).then(|| {
+                self.families.clone_from(&families);
+                FeedEvent::Families(families)
+            })
+        } else {
+            None
+        };
         [floors, families]
     }
 
@@ -180,6 +188,7 @@ impl Mirror {
         let nodes: Vec<Node> = self.processes.values().map(Self::node).collect();
         self.placement = Placement::full(&nodes);
         self.families = procscape_layout::families(&nodes);
+        self.families_stale = false;
         let mut ids: Vec<ProcessId> = self.processes.keys().copied().collect();
         ids.sort_unstable();
         let towers = ids
@@ -228,6 +237,7 @@ impl Mirror {
         self.seq = snapshot.seq;
         self.paths = snapshot.paths;
         self.processes = fresh;
+        self.families_stale = true;
         let mut specs = self.settle(added);
         specs.extend(survivors.into_iter().filter_map(|id| self.spec(id)));
         (specs, gone)
@@ -251,6 +261,8 @@ impl Mirror {
     /// placement, newcomers are placed by [`Mirror::settle`].
     fn apply(&mut self, delta: Delta) -> Applied {
         self.paths.extend(delta.new_paths);
+        self.families_stale |=
+            !delta.added.is_empty() || !delta.info.is_empty() || !delta.exited.is_empty();
         let mut added = Vec::new();
         for record in delta.added {
             added.push(record.info.id);
@@ -578,5 +590,36 @@ mod tests {
         assert!(matches!(reset, FeedEvent::Reset(ref t) if t.len() == 1));
         assert!(matches!(floors, FeedEvent::Floors(ref f) if f.is_empty()));
         assert!(matches!(families, FeedEvent::Families(ref f) if f.is_empty()));
+    }
+
+    #[test]
+    fn should_resend_families_only_after_membership_changes() {
+        let mut mirror = Mirror::default();
+        mirror.processes.insert(pid(1), record(1, None, "systemd"));
+        for n in 10..13 {
+            let r = record(n, Some(1), &format!("agetty/{n}"));
+            mirror.processes.insert(r.info.id, r);
+        }
+        let [_, _, FeedEvent::Families(families)] = mirror.relayout() else {
+            panic!("a full layout sends the families");
+        };
+        assert_eq!(families.len(), 1);
+        let unchanged = mirror.layers_changed();
+        assert!(unchanged.iter().all(Option::is_none), "nothing changed");
+
+        // One agetty exits: the family falls below three and goes.
+        mirror.apply(Delta {
+            seq: 1,
+            base: 0,
+            captured_at_ms: 0,
+            new_paths: Vec::new(),
+            added: Vec::new(),
+            info: Vec::new(),
+            stats: Vec::new(),
+            maps: Vec::new(),
+            exited: vec![pid(12)],
+        });
+        let [_, families] = mirror.layers_changed();
+        assert!(matches!(families, Some(FeedEvent::Families(ref f)) if f.is_empty()));
     }
 }

@@ -410,4 +410,29 @@ mod tests {
             [2, 3, 4]
         );
     }
+
+    #[test]
+    fn should_split_a_family_name_across_categories() {
+        let mut nodes = vec![node(1, None, "init")];
+        // `node` puts names starting with k in category 1, the rest in 0.
+        for (pid, name) in [
+            (2, "kx/0"),
+            (3, "kx/1"),
+            (4, "kx/2"),
+            (5, "x/0"),
+            (6, "x/1"),
+        ] {
+            nodes.push(Node {
+                family: "x".into(),
+                ..node(pid, Some(1), name)
+            });
+        }
+        let families = families(&nodes);
+        assert_eq!(
+            families.len(),
+            1,
+            "only the category with three members: {families:?}"
+        );
+        assert_eq!(families[0].category, 1);
+    }
 }

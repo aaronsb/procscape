@@ -82,9 +82,10 @@ pub struct Tower {
     pub id: ProcessId,
     /// Where the layout put it.
     pub at: Spot,
-    /// Widest box, lid included.
+    /// Widest box, lid included, as of the last change larger than [`SIZE_SLACK`].
     pub width: f32,
-    /// Top of the lid above the tower's floor.
+    /// Top of the lid above the tower's floor, as of the last change larger than
+    /// [`SIZE_SLACK`].
     pub height: f32,
 }
 
@@ -139,13 +140,17 @@ struct Towers {
     fitted: bool,
 }
 
+/// Systems that read what the feed changed run after this set.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FeedApplied;
+
 /// Applies feed events to tower entities.
 pub struct TowerPlugin;
 
 impl Plugin for TowerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Towers>()
-            .add_systems(Update, (apply_feed, glide).chain());
+            .add_systems(Update, (apply_feed.in_set(FeedApplied), glide).chain());
     }
 }
 
@@ -514,5 +519,28 @@ mod tests {
             .unwrap();
         assert_eq!(t.translation, Vec3::new(50.0, 0.0, 0.0));
         assert_eq!(at.at, spot(50.0));
+    }
+
+    #[test]
+    fn should_follow_a_size_that_creeps_once_the_total_passes_the_slack() {
+        let committed = Tower {
+            id: id(),
+            at: spot(0.0),
+            width: 2.0,
+            height: 8.0,
+        };
+        let creep = |height| Tower {
+            height,
+            ..committed
+        };
+        assert!(!committed.moved(&creep(8.3)), "0.3 is within the slack");
+        assert!(
+            committed.moved(&creep(8.6)),
+            "0.6 from the committed size is past it"
+        );
+        assert!(committed.moved(&Tower {
+            at: spot(1.0),
+            ..committed
+        }));
     }
 }

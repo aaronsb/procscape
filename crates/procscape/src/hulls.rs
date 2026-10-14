@@ -7,10 +7,11 @@
 //! lid plus [`PAD`]. Ragged rows give it slanted faces. The fill is faint and the edges
 //! stronger, both in the family's category color.
 //!
-//! Hulls are rebuilt when the families change or a member tower arrives, leaves, moves or
-//! changes height noticeably; that is rare, so the few hull meshes are simply replaced.
+//! A hull is replaced only when its own prism changes: its family's membership changes, or
+//! a member arrives, leaves, moves or changes size noticeably. Like the slabs, a hull takes
+//! its new shape at once on Rearrange while the towers glide there.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -19,8 +20,12 @@ use bevy::{
     prelude::*,
 };
 use procscape_layout::{FLOOR_HEIGHT, Family};
+use procscape_protocol::ProcessId;
 
-use crate::{palette, towers::Tower};
+use crate::{
+    palette,
+    towers::{FeedApplied, Tower},
+};
 
 /// Padding around the members' towers.
 const PAD: f32 = 2.0;
@@ -56,7 +61,7 @@ impl Plugin for HullPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Families>()
             .add_systems(Startup, load_materials)
-            .add_systems(PostUpdate, follow_families);
+            .add_systems(Update, follow_families.after(FeedApplied));
     }
 }
 
@@ -123,8 +128,9 @@ fn clusters(members: &[Member]) -> Vec<Vec<usize>> {
     out
 }
 
-/// The convex hull of `points`, counter-clockwise seen from above, without collinear
-/// points (Andrew's monotone chain).
+/// The convex hull of `points` without collinear points (Andrew's monotone chain), in
+/// counter-clockwise order with x to the right and depth upward. Seen from above in Bevy,
+/// where depth runs toward the viewer, the same order is clockwise.
 fn convex_hull(mut points: Vec<Vec2>) -> Vec<Vec2> {
     points.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     points.dedup();
@@ -195,8 +201,9 @@ impl Prism {
         let mut indices = Vec::with_capacity(n * 6 + n * 3);
         for (i, &a) in self.outline.iter().enumerate() {
             let b = self.outline[(i + 1) % n];
-            let out = (b - a).perp().normalize_or_zero();
-            let normal = [out.y, 0.0, -out.x];
+            // Outward for this winding: the edge direction turned a quarter clockwise.
+            let edge = (b - a).normalize_or_zero();
+            let normal = [edge.y, 0.0, -edge.x];
             let base = u32::try_from(positions.len()).unwrap_or(0);
             for (p, y) in [
                 (a, self.bottom),
@@ -245,10 +252,7 @@ impl Prism {
 }
 
 /// Every hull of every family, from the towers standing now.
-fn prisms(
-    families: &[Family],
-    towers: &HashMap<procscape_protocol::ProcessId, Member>,
-) -> Vec<(usize, Prism)> {
+fn prisms(families: &[Family], towers: &HashMap<ProcessId, Member>) -> Vec<(usize, Prism)> {
     let mut out = Vec::new();
     for family in families {
         let members: Vec<Member> = family
@@ -266,26 +270,42 @@ fn prisms(
     out
 }
 
-/// Rebuilds the hulls when the families or their towers change.
+/// The hulls standing now, and which towers belong to a family.
+#[derive(Default)]
+struct Drawn {
+    /// Category, outline and the fill and edge entities of each hull.
+    hulls: Vec<(usize, Prism, [Entity; 2])>,
+    members: HashSet<ProcessId>,
+}
+
+/// Brings the hulls up to date when the families change, a member tower changes, or a
+/// tower leaves. Hulls whose prism is unchanged keep their entities; only the others are
+/// replaced. It runs in Update after the feed, so a new hull is placed and made visible in
+/// the frame it appears, never leaving a frame without it.
 #[allow(clippy::too_many_arguments)]
 fn follow_families(
     mut commands: Commands,
     families: Res<Families>,
     materials: Option<Res<HullMaterials>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    changed: Query<(), Changed<Tower>>,
+    changed: Query<&Tower, Changed<Tower>>,
     mut removed: RemovedComponents<Tower>,
     towers: Query<&Tower>,
-    existing: Query<Entity, With<Hull>>,
+    mut drawn: Local<Drawn>,
 ) {
     let left = removed.read().count() > 0;
-    if !families.is_changed() && changed.is_empty() && !left {
+    if families.is_changed() {
+        drawn.members = families
+            .0
+            .iter()
+            .flat_map(|f| f.members.iter().copied())
+            .collect();
+    }
+    let touched = changed.iter().any(|t| drawn.members.contains(&t.id));
+    if !families.is_changed() && !touched && !left {
         return;
     }
     let Some(materials) = materials else { return };
-    for entity in &existing {
-        commands.entity(entity).despawn();
-    }
     let standing: HashMap<_, _> = towers
         .iter()
         .map(|t| {
@@ -300,19 +320,36 @@ fn follow_families(
             )
         })
         .collect();
+    let mut old = std::mem::take(&mut drawn.hulls);
     for (category, prism) in prisms(&families.0, &standing) {
-        for (mesh, material) in [
+        if let Some(i) = old
+            .iter()
+            .position(|(c, p, _)| *c == category && *p == prism)
+        {
+            drawn.hulls.push(old.swap_remove(i));
+            continue;
+        }
+        let entities = [
             (prism.fill(), &materials.fill[category]),
             (prism.edges(), &materials.edge[category]),
-        ] {
-            commands.spawn((
-                Hull,
-                Mesh3d(meshes.add(mesh)),
-                MeshMaterial3d(material.clone()),
-                Transform::IDENTITY,
-                NotShadowCaster,
-                NotShadowReceiver,
-            ));
+        ]
+        .map(|(mesh, material)| {
+            commands
+                .spawn((
+                    Hull,
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(material.clone()),
+                    Transform::IDENTITY,
+                    NotShadowCaster,
+                    NotShadowReceiver,
+                ))
+                .id()
+        });
+        drawn.hulls.push((category, prism, entities));
+    }
+    for (_, _, entities) in old {
+        for entity in entities {
+            commands.entity(entity).despawn();
         }
     }
 }
@@ -384,5 +421,108 @@ mod tests {
         assert_eq!(hi, Vec2::new(13.0, 11.0));
         assert!((p.top - (FLOOR_HEIGHT + 8.0 + PAD)).abs() < 1e-5);
         assert!((p.bottom - 0.03).abs() < 1e-5);
+    }
+
+    #[test]
+    fn should_make_a_square_of_members_standing_on_one_spot() {
+        let p = prism(&[member(5.0, 5.0, 0); 3]);
+        assert_eq!(p.outline.len(), 4, "{:?}", p.outline);
+    }
+
+    #[test]
+    fn should_face_every_wall_outward() {
+        let p = prism(&[
+            member(0.0, 0.0, 0),
+            member(20.0, 0.0, 0),
+            member(10.0, 20.0, 0),
+        ]);
+        let centre = p.outline.iter().copied().sum::<Vec2>() / p.outline.len() as f32;
+        let mesh = p.fill();
+        let (
+            Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)),
+            Some(bevy::mesh::VertexAttributeValues::Float32x3(normals)),
+        ) = (
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION),
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
+        )
+        else {
+            panic!("positions and normals");
+        };
+        for (p, n) in positions.iter().zip(normals).filter(|(_, n)| n[1] == 0.0) {
+            let away = Vec2::new(p[0], p[2]) - centre;
+            assert!(
+                away.dot(Vec2::new(n[0], n[2])) > 0.0,
+                "wall at {p:?} faces {n:?}"
+            );
+        }
+    }
+
+    fn tower(pid: u32, x: f32, height: f32) -> Tower {
+        Tower {
+            id: ProcessId {
+                pid,
+                start_ticks: u64::from(pid),
+            },
+            at: procscape_layout::Spot {
+                at: procscape_layout::Point { x, y: 0.0 },
+                floor: 0,
+            },
+            width: 2.0,
+            height,
+        }
+    }
+
+    fn hull_entities(app: &mut App) -> Vec<Entity> {
+        let mut hulls: Vec<Entity> = app
+            .world_mut()
+            .query_filtered::<Entity, With<Hull>>()
+            .iter(app.world())
+            .collect();
+        hulls.sort_unstable();
+        hulls
+    }
+
+    #[test]
+    fn should_keep_a_hull_unless_its_own_members_change() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .add_plugins(HullPlugin);
+        let members: Vec<Entity> = (0..3)
+            .map(|i| {
+                app.world_mut()
+                    .spawn(tower(i + 1, i as f32 * 15.0, 8.0))
+                    .id()
+            })
+            .collect();
+        let stranger = app.world_mut().spawn(tower(99, 500.0, 8.0)).id();
+        app.insert_resource(Families(vec![Family {
+            category: 0,
+            name: "kworker".into(),
+            members: (1..=3)
+                .map(|pid| ProcessId {
+                    pid,
+                    start_ticks: u64::from(pid),
+                })
+                .collect(),
+        }]));
+        app.update();
+        let first = hull_entities(&mut app);
+        assert_eq!(first.len(), 2, "one fill and one edge");
+
+        // A tower outside the family grows, then leaves: the hull stays as it is.
+        app.world_mut().get_mut::<Tower>(stranger).unwrap().height = 15.0;
+        app.update();
+        app.world_mut().despawn(stranger);
+        app.update();
+        assert_eq!(hull_entities(&mut app), first);
+
+        // A member grows: the hull is replaced to cover it.
+        app.world_mut().get_mut::<Tower>(members[1]).unwrap().height = 15.0;
+        app.update();
+        let grown = hull_entities(&mut app);
+        assert_eq!(grown.len(), 2);
+        assert!(grown.iter().all(|e| !first.contains(e)));
     }
 }
