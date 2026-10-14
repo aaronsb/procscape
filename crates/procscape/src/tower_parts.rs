@@ -84,16 +84,21 @@ pub fn parts(spec: &TowerSpec, out: &mut Vec<Part>) {
         });
         (w, SOLID_HEIGHT)
     } else {
-        for (card, slot) in spec.cards.iter().zip(&spec.stack.slots) {
+        let held = || {
+            spec.cards
+                .iter()
+                .zip(&spec.stack.slots)
+                .filter_map(|(card, slot)| Some((card.as_ref()?, slot)))
+        };
+        // An empty slot draws nothing and keeps the cards above it in place.
+        for (card, slot) in held() {
             let width = FOOTPRINT * slot.width;
             let drawn = slot.height - CARD_GAP.min(slot.height * CARD_GAP_SHARE);
             card_parts(card, slot.bottom, drawn, width, slot.broken, category, out);
         }
-        let top = spec
-            .stack
-            .slots
-            .last()
-            .map_or(FOOTPRINT, |s| s.width * FOOTPRINT);
+        let top = held()
+            .next_back()
+            .map_or(FOOTPRINT, |(_, s)| s.width * FOOTPRINT);
         (top, spec.stack.height)
     };
     let lid = top_width + LID_OVERHANG;
@@ -192,7 +197,7 @@ mod tests {
             },
             name: "demo".into(),
             category: 0,
-            cards,
+            cards: cards.into_iter().map(Some).collect(),
             stack: Stack {
                 slots,
                 height,
