@@ -286,4 +286,5 @@ pub fn feed(tx: &Sender<FeedEvent>) {
         .collect();
     let _ = tx.send(FeedEvent::Reset(towers));
     let _ = tx.send(FeedEvent::Floors(placement.upper_floors()));
+    let _ = tx.send(FeedEvent::Families(procscape_layout::families(&nodes)));
 }

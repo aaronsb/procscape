@@ -19,6 +19,23 @@ const APPS: usize = 11;
 /// Anything unmatched.
 pub const OTHER: usize = 12;
 
+/// Category names for the legend, in index order.
+pub const NAMES: [&str; 13] = [
+    "graphics",
+    "storage",
+    "memory",
+    "network",
+    "devices",
+    "security",
+    "message bus",
+    "media",
+    "kernel core",
+    "services",
+    "shell & dev",
+    "apps",
+    "other",
+];
+
 /// Name prefixes per category, checked in order.
 const RULES: &[(usize, &[&str])] = &[
     (

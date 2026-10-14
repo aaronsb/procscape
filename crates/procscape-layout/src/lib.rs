@@ -291,6 +291,55 @@ impl<'a> Tree<'a> {
     }
 }
 
+/// Childless siblings sharing a family name and category (SPEC §8).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Family {
+    /// Category index.
+    pub category: usize,
+    /// Family name.
+    pub name: String,
+    /// Members ordered by identity.
+    pub members: Vec<ProcessId>,
+}
+
+/// A family's parent, category and name.
+type FamilyKey<'a> = (ProcessId, usize, &'a str);
+
+/// Every family of at least three: childless siblings with the same family name and
+/// category. Ordered by parent, then category, then name, so the list compares equal
+/// whenever membership is unchanged.
+#[must_use]
+pub fn families(nodes: &[Node]) -> Vec<Family> {
+    let tree = Tree::new(nodes);
+    let mut groups: HashMap<FamilyKey, Vec<ProcessId>> = HashMap::new();
+    for (&parent, kids) in &tree.children {
+        for &kid in kids {
+            if tree.kids(kid).is_empty() {
+                let node = tree.nodes[&kid];
+                groups
+                    .entry((parent, node.category, node.family.as_str()))
+                    .or_default()
+                    .push(kid);
+            }
+        }
+    }
+    let mut out: Vec<(FamilyKey, Vec<ProcessId>)> = groups
+        .into_iter()
+        .filter(|(_, members)| members.len() >= FAMILY_MIN)
+        .collect();
+    out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    out.into_iter()
+        .map(|((_, category, name), mut members)| {
+            members.sort_unstable();
+            Family {
+                category,
+                name: name.to_owned(),
+                members,
+            }
+        })
+        .collect()
+}
+
 /// Floors for a leaf group of `n`: ⌊∛(n · cell / floor²)⌋ with the stacked cell
 /// `(9.6 + 18) × (13 + 18)` and floor pitch 18, at least one; below [`CUBE_MIN`], one.
 #[must_use]
@@ -319,5 +368,71 @@ mod tests {
         assert_eq!(floors_for(23), 1);
         assert_eq!(floors_for(24), 3);
         assert_eq!(floors_for(300), 9);
+    }
+
+    fn node(pid: u32, parent: Option<u32>, name: &str) -> Node {
+        let id = |pid: u32| ProcessId {
+            pid,
+            start_ticks: u64::from(pid),
+        };
+        Node {
+            id: id(pid),
+            parent: parent.map(id),
+            name: name.to_owned(),
+            category: usize::from(name.starts_with('k')),
+            family: name.split('/').next().unwrap_or(name).to_owned(),
+            peers: 0,
+        }
+    }
+
+    #[test]
+    fn should_group_three_or_more_childless_siblings_by_family_and_category() {
+        let nodes = vec![
+            node(1, None, "init"),
+            node(2, Some(1), "kworker/0"),
+            node(3, Some(1), "kworker/1"),
+            node(4, Some(1), "kworker/2"),
+            // A kworker with a child is not a leaf, so not a member.
+            node(5, Some(1), "kworker/3"),
+            node(6, Some(5), "child"),
+            node(7, Some(1), "agetty/1"),
+            node(8, Some(1), "agetty/2"),
+        ];
+        let families = families(&nodes);
+        assert_eq!(families.len(), 1, "{families:?}");
+        assert_eq!(families[0].name, "kworker");
+        assert_eq!(
+            families[0]
+                .members
+                .iter()
+                .map(|m| m.pid)
+                .collect::<Vec<_>>(),
+            [2, 3, 4]
+        );
+    }
+
+    #[test]
+    fn should_split_a_family_name_across_categories() {
+        let mut nodes = vec![node(1, None, "init")];
+        // `node` puts names starting with k in category 1, the rest in 0.
+        for (pid, name) in [
+            (2, "kx/0"),
+            (3, "kx/1"),
+            (4, "kx/2"),
+            (5, "x/0"),
+            (6, "x/1"),
+        ] {
+            nodes.push(Node {
+                family: "x".into(),
+                ..node(pid, Some(1), name)
+            });
+        }
+        let families = families(&nodes);
+        assert_eq!(
+            families.len(),
+            1,
+            "only the category with three members: {families:?}"
+        );
+        assert_eq!(families[0].category, 1);
     }
 }

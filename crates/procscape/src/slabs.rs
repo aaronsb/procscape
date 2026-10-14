@@ -10,6 +10,7 @@ use procscape_layout::{CELL, FLOOR_HEIGHT, UpperFloor};
 use crate::{
     faceted::{self, Faceted},
     palette,
+    towers::FeedApplied,
 };
 
 /// Slab thickness.
@@ -29,7 +30,7 @@ pub struct SlabPlugin;
 impl Plugin for SlabPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<UpperFloors>()
-            .add_systems(PostUpdate, follow_floors);
+            .add_systems(Update, follow_floors.after(FeedApplied));
     }
 }
 
@@ -47,7 +48,8 @@ fn transform(floor: &UpperFloor) -> Transform {
 }
 
 /// Rebuilds the slabs when the upper floors change: after a full layout, or when a
-/// newcomer extends a floor. That is rare, so the few slabs are simply replaced.
+/// newcomer extends a floor. That is rare, so the few slabs are simply replaced. It runs in
+/// Update after the feed, so new slabs are visible in the frame the old ones go.
 fn follow_floors(
     mut commands: Commands,
     faceted: Res<Faceted>,

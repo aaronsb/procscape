@@ -23,13 +23,14 @@ use std::{
 };
 
 use bevy::{mesh::MeshTag, prelude::*};
-use procscape_layout::{FLOOR_HEIGHT, Spot, UpperFloor};
+use procscape_layout::{FLOOR_HEIGHT, Family, Spot, UpperFloor};
 use procscape_protocol::ProcessId;
 
 use crate::{
     camera::OrbitCamera,
     cards::{Card, Stack},
     faceted::{Faceted, FacetedMaterial},
+    hulls::Families,
     scene::FloorBounds,
     slabs::UpperFloors,
     tower_parts::{Finish, Part, parts},
@@ -66,6 +67,8 @@ pub enum FeedEvent {
     Remove(Vec<ProcessId>),
     /// The floors of stacked blocks above the ground, after a layout or a newcomer.
     Floors(Vec<UpperFloor>),
+    /// The families, after a layout or when membership changes.
+    Families(Vec<Family>),
 }
 
 /// The channel a feed writes into.
@@ -73,14 +76,43 @@ pub enum FeedEvent {
 pub struct Feed(pub Mutex<Receiver<FeedEvent>>);
 
 /// Marks a tower's root entity.
-#[derive(Component)]
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct Tower {
     /// Process this tower stands for.
-    #[cfg_attr(not(feature = "dev"), allow(dead_code))]
-    // read by the dev socket; picking reads it in milestone 7
     pub id: ProcessId,
     /// Where the layout put it.
     pub at: Spot,
+    /// Widest box, lid included, as of the last change larger than [`SIZE_SLACK`].
+    pub width: f32,
+    /// Top of the lid above the tower's floor, as of the last change larger than
+    /// [`SIZE_SLACK`].
+    pub height: f32,
+}
+
+/// How much a tower's size must change before its [`Tower`] follows. Hulls rebuild when a
+/// tower changes, and maps change every second; small moves do not show on a hull.
+const SIZE_SLACK: f32 = 0.5;
+
+impl Tower {
+    /// The tower a spec draws with these boxes.
+    fn new(spec: &TowerSpec, parts: &[Part]) -> Self {
+        let (width, height) = parts.iter().fold((0.0_f32, 0.0_f32), |(w, h), p| {
+            (w.max(p.size.x), h.max(p.centre.y + p.size.y * 0.5))
+        });
+        Self {
+            id: spec.id,
+            at: spec.at,
+            width,
+            height,
+        }
+    }
+
+    /// Whether `next` differs enough to be worth a change.
+    fn moved(&self, next: &Self) -> bool {
+        self.at != next.at
+            || (self.width - next.width).abs() > SIZE_SLACK
+            || (self.height - next.height).abs() > SIZE_SLACK
+    }
 }
 
 /// Marks one box of a tower.
@@ -108,13 +140,17 @@ struct Towers {
     fitted: bool,
 }
 
+/// Systems that read what the feed changed run after this set.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FeedApplied;
+
 /// Applies feed events to tower entities.
 pub struct TowerPlugin;
 
 impl Plugin for TowerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Towers>()
-            .add_systems(Update, (apply_feed, glide).chain());
+            .add_systems(Update, (apply_feed.in_set(FeedApplied), glide).chain());
     }
 }
 
@@ -168,8 +204,8 @@ fn move_root(commands: &mut Commands, roots: &mut Roots, root: Entity, tower: To
             .insert((tower, Transform::from_translation(to)));
         return;
     };
-    if current.at != tower.at {
-        current.at = tower.at;
+    if current.moved(&tower) {
+        *current = tower;
     }
     if let Some(mut moving) = moving {
         // Re-target from where the tower is now, so it never jumps; a glide already headed
@@ -251,6 +287,7 @@ fn apply_feed(
     mut towers: ResMut<Towers>,
     mut bounds: ResMut<FloorBounds>,
     mut floors: ResMut<UpperFloors>,
+    mut families: ResMut<Families>,
     mut roots: Roots,
     mut boxes: Boxes,
     mut cameras: Query<&mut OrbitCamera>,
@@ -292,24 +329,22 @@ fn apply_feed(
                 floors.set_if_neq(UpperFloors(upper));
                 continue;
             }
+            Ok(FeedEvent::Families(list)) => {
+                families.set_if_neq(Families(list));
+                continue;
+            }
             Err(TryRecvError::Empty | TryRecvError::Disconnected) => return,
         };
         for spec in &specs {
             parts(spec, &mut wanted);
             if let Some(placed) = towers.placed.get_mut(&spec.id) {
-                let tower = Tower {
-                    id: spec.id,
-                    at: spec.at,
-                };
+                let tower = Tower::new(spec, &wanted);
                 move_root(&mut commands, &mut roots, placed.root, tower, glide);
                 restyle(&mut commands, &mut boxes, &faceted, placed, &wanted);
             } else {
                 let root = commands
                     .spawn((
-                        Tower {
-                            id: spec.id,
-                            at: spec.at,
-                        },
+                        Tower::new(spec, &wanted),
                         Transform::from_translation(ground(spec.at)),
                         Visibility::default(),
                     ))
@@ -443,7 +478,8 @@ mod tests {
                 slab: Handle::default(),
             })
             .init_resource::<FloorBounds>()
-            .init_resource::<UpperFloors>();
+            .init_resource::<UpperFloors>()
+            .init_resource::<Families>();
         app.update();
         app
     }
@@ -483,5 +519,28 @@ mod tests {
             .unwrap();
         assert_eq!(t.translation, Vec3::new(50.0, 0.0, 0.0));
         assert_eq!(at.at, spot(50.0));
+    }
+
+    #[test]
+    fn should_follow_a_size_that_creeps_once_the_total_passes_the_slack() {
+        let committed = Tower {
+            id: id(),
+            at: spot(0.0),
+            width: 2.0,
+            height: 8.0,
+        };
+        let creep = |height| Tower {
+            height,
+            ..committed
+        };
+        assert!(!committed.moved(&creep(8.3)), "0.3 is within the slack");
+        assert!(
+            committed.moved(&creep(8.6)),
+            "0.6 from the committed size is past it"
+        );
+        assert!(committed.moved(&Tower {
+            at: spot(1.0),
+            ..committed
+        }));
     }
 }

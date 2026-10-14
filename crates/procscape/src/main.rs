@@ -10,6 +10,8 @@ mod demo;
 #[cfg(feature = "dev")]
 mod dev;
 mod faceted;
+mod hulls;
+mod legend;
 mod link;
 mod palette;
 mod scene;
@@ -117,6 +119,9 @@ fn main() -> AppExit {
             camera::OrbitCameraPlugin,
             towers::TowerPlugin,
             slabs::SlabPlugin,
+            hulls::HullPlugin,
+            bevy_egui::EguiPlugin::default(),
+            legend::LegendPlugin,
         ));
     if !cli.demo {
         app.add_systems(Update, (link::show_status, link::rearrange_on_key));
