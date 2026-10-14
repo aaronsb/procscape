@@ -71,10 +71,16 @@ impl Plugin for OrbitCameraPlugin {
                     apply_orbit.run_if(not_flying),
                     follow_key_light,
                 )
-                    .chain(),
+                    .chain()
+                    .in_set(CameraControl),
             );
     }
 }
+
+/// The camera's input and mode systems; input that must see a key before the camera does
+/// runs before this set.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CameraControl;
 
 /// Fly mode: the camera's look angles; its position is its transform's.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
@@ -155,7 +161,8 @@ pub enum FlyRequest {
     Exit,
 }
 
-fn not_flying(flying: Query<(), With<FlyCamera>>) -> bool {
+/// Whether the camera orbits rather than flies.
+pub fn not_flying(flying: Query<(), With<FlyCamera>>) -> bool {
     flying.is_empty()
 }
 

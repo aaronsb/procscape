@@ -16,6 +16,7 @@ mod legend;
 mod link;
 mod palette;
 mod scene;
+mod select;
 mod slabs;
 mod slots;
 mod tower_parts;
@@ -125,6 +126,7 @@ fn main() -> AppExit {
             bevy_egui::EguiPlugin::default(),
             legend::LegendPlugin,
             labels::LabelPlugin,
+            select::SelectPlugin,
         ));
     if !cli.demo {
         app.add_systems(Update, (link::show_status, link::rearrange_on_key));

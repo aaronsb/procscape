@@ -10,12 +10,14 @@
 //! | Request | Reply |
 //! |---|---|
 //! | `ping` | `{"ok":true}` |
-//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit |
+//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid |
 //! | `wait <frames>` | sent once that many more frames have run |
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
 //! | `fly <x> <y> <z> <yaw> <pitch>`, `fly on` or `fly off` | enters fly mode at that pose or from the current view (as `F` does), or returns to orbit; fly pitch is look elevation, negative looking down (the opposite sense to `orbit`'s) |
 //! | `look <pid> [<distance>]` | points the camera at that process's tower, from 40 away by default |
+//! | `select <pid>` or `select none` | selects that process's tower, or clears the selection; an error when no tower has that pid |
+//! | `click <x> <y>` | picks at that viewport point, in logical pixels, as a click there would, without a real click's egui and fly-mode checks |
 //! | `rearrange` | asks the collector link for a fresh layout |
 //! | `quit` | exits the viewer |
 //!
@@ -46,6 +48,7 @@ use crate::{
     ViewTarget,
     camera::{FLY_PITCH_LIMIT, FlyCamera, FlyRequest, OrbitCamera, apply_orbit},
     link::{Link, LinkCommand, LinkStatus},
+    select::{SelectRequest, Selected},
     towers::Tower,
 };
 
@@ -320,6 +323,29 @@ fn parse_fly(args: &str) -> Result<FlyRequest, String> {
     }
 }
 
+/// A `select` or `click` request as a [`SelectRequest`].
+fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
+    if verb == "select" {
+        return match args {
+            "none" => Ok(SelectRequest::Clear),
+            pid => pid
+                .parse()
+                .map(SelectRequest::Pid)
+                .map_err(|_| "usage: select <pid> | select none".to_owned()),
+        };
+    }
+    let usage = || "usage: click <x> <y>".to_owned();
+    let xy: Vec<f32> = args
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .map_err(|_| usage())?;
+    match xy[..] {
+        [x, y] if x.is_finite() && y.is_finite() => Ok(SelectRequest::At(Vec2::new(x, y))),
+        _ => Err(usage()),
+    }
+}
+
 /// Encodes a captured frame as an 8-bit RGB image at `path`.
 fn write_png(captured: &ScreenshotCaptured, path: &Path) -> Result<(), String> {
     let image = captured
@@ -344,6 +370,8 @@ fn handle_requests(
     entities: Query<()>,
     mut exit: MessageWriter<AppExit>,
     mut fly: MessageWriter<FlyRequest>,
+    mut select: MessageWriter<SelectRequest>,
+    selected: Res<Selected>,
 ) {
     let Ok(rx) = requests.0.lock() else { return };
     while let Ok(Request { line, reply }) = rx.try_recv() {
@@ -360,8 +388,11 @@ fn handle_requests(
                     .single()
                     .map_or_else(|_| "null".to_owned(), camera_json);
                 let link = link_json(&link);
+                let selected = selected
+                    .0
+                    .map_or_else(|| "null".to_owned(), |s| s.id.pid.to_string());
                 Some(format!(
-                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera}}}"#,
+                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected}}}"#,
                     std::process::id(),
                     frame.0,
                     towers.iter().count(),
@@ -412,6 +443,16 @@ fn handle_requests(
             ("fly", args) => Some(match parse_fly(args) {
                 Ok(request) => {
                     fly.write(request);
+                    ok_reply()
+                }
+                Err(e) => error_reply(&e),
+            }),
+            ("select" | "click", args) => Some(match parse_select(verb, args) {
+                Ok(SelectRequest::Pid(pid)) if !towers.iter().any(|(t, _)| t.id.pid == pid) => {
+                    error_reply(&format!("no tower for pid {pid}"))
+                }
+                Ok(request) => {
+                    select.write(request);
                     ok_reply()
                 }
                 Err(e) => error_reply(&e),
@@ -472,8 +513,10 @@ pub fn client(request: &str) -> AppExit {
 
 #[cfg(test)]
 mod tests {
-    use super::{FlyRequest, OrbitCamera, json_string, parse_fly, parse_orbit};
-    use bevy::math::Vec3;
+    use super::{
+        FlyRequest, OrbitCamera, SelectRequest, json_string, parse_fly, parse_orbit, parse_select,
+    };
+    use bevy::math::{Vec2, Vec3};
 
     const ORBIT: OrbitCamera = OrbitCamera {
         target: Vec3::ZERO,
@@ -539,6 +582,31 @@ mod tests {
             "1 2 3 4 5 6",
         ] {
             assert!(parse_fly(bad).is_err(), "{bad:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn should_parse_select_and_click_and_refuse_the_rest() {
+        assert_eq!(parse_select("select", "42"), Ok(SelectRequest::Pid(42)));
+        assert_eq!(parse_select("select", "none"), Ok(SelectRequest::Clear));
+        assert_eq!(
+            parse_select("click", "800 450.5"),
+            Ok(SelectRequest::At(Vec2::new(800.0, 450.5)))
+        );
+        for (verb, bad) in [
+            ("select", ""),
+            ("select", "-1"),
+            ("select", "1 2"),
+            ("click", ""),
+            ("click", "1"),
+            ("click", "1 2 3"),
+            ("click", "NaN 2"),
+            ("click", "a b"),
+        ] {
+            assert!(
+                parse_select(verb, bad).is_err(),
+                "{verb} {bad:?} should be refused"
+            );
         }
     }
 }

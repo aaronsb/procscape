@@ -82,7 +82,8 @@ pub enum FeedEvent {
 #[derive(Resource)]
 pub struct Feed(pub Mutex<Receiver<FeedEvent>>);
 
-/// Marks a tower's root entity.
+/// Marks a tower's root entity. Its size moves in steps of [`SIZE_SLACK`]; [`Extent`] holds
+/// the size as drawn.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct Tower {
     /// Process this tower stands for.
@@ -102,18 +103,34 @@ pub struct Tower {
 /// tower changes, and maps change every second; small moves do not show on a hull.
 const SIZE_SLACK: f32 = 0.5;
 
-impl Tower {
-    /// The tower a spec draws with these boxes.
-    fn new(spec: &TowerSpec, parts: &[Part]) -> Self {
+/// A tower's size as drawn, following every change; selection picks and outlines by it.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+pub struct Extent {
+    /// Widest box, lid included.
+    pub width: f32,
+    /// Top of the lid above the tower's floor.
+    pub height: f32,
+}
+
+impl Extent {
+    /// The size these boxes draw.
+    fn of(parts: &[Part]) -> Self {
         let (width, height) = parts.iter().fold((0.0_f32, 0.0_f32), |(w, h), p| {
             (w.max(p.size.x), h.max(p.centre.y + p.size.y * 0.5))
         });
+        Self { width, height }
+    }
+}
+
+impl Tower {
+    /// The tower a spec draws at this size.
+    fn new(spec: &TowerSpec, extent: Extent) -> Self {
         Self {
             id: spec.id,
             at: spec.at,
             category: spec.category,
-            width,
-            height,
+            width: extent.width,
+            height: extent.height,
         }
     }
 
@@ -187,6 +204,7 @@ type Roots<'w, 's> = Query<
     (
         &'static mut Transform,
         &'static mut Tower,
+        &'static mut Extent,
         Option<&'static mut Glide>,
     ),
     Without<TowerPart>,
@@ -204,20 +222,27 @@ type Boxes<'w, 's> = Query<
     With<TowerPart>,
 >;
 
-/// Moves a root to its spot; with `glide`, gradually from where it stands.
-fn move_root(commands: &mut Commands, roots: &mut Roots, root: Entity, tower: Tower, glide: bool) {
+/// Moves a root to its spot and size; with `glide`, gradually from where it stands.
+fn move_root(
+    commands: &mut Commands,
+    roots: &mut Roots,
+    root: Entity,
+    (tower, extent): (Tower, Extent),
+    glide: bool,
+) {
     let to = ground(tower.at);
-    let Ok((mut t, mut current, moving)) = roots.get_mut(root) else {
+    let Ok((mut t, mut current, mut size, moving)) = roots.get_mut(root) else {
         // Spawned earlier in this batch and not in the world yet; it has never been drawn,
         // so it takes its spot outright. Commands apply in order, after the spawn.
         commands
             .entity(root)
-            .insert((tower, Transform::from_translation(to)));
+            .insert((tower, extent, Transform::from_translation(to)));
         return;
     };
     if current.moved(&tower) {
         *current = tower;
     }
+    size.set_if_neq(extent);
     if let Some(mut moving) = moving {
         // Re-target from where the tower is now, so it never jumps; a glide already headed
         // there runs on undisturbed.
@@ -349,9 +374,16 @@ fn apply_feed(
         };
         for spec in &specs {
             parts(spec, &mut wanted);
+            let extent = Extent::of(&wanted);
             if let Some(placed) = towers.placed.get_mut(&spec.id) {
-                let tower = Tower::new(spec, &wanted);
-                move_root(&mut commands, &mut roots, placed.root, tower, glide);
+                let tower = Tower::new(spec, extent);
+                move_root(
+                    &mut commands,
+                    &mut roots,
+                    placed.root,
+                    (tower, extent),
+                    glide,
+                );
                 if let Ok(mut name) = names.get_mut(placed.root) {
                     if name.as_str() != spec.name {
                         name.set(spec.name.clone());
@@ -365,7 +397,8 @@ fn apply_feed(
             } else {
                 let root = commands
                     .spawn((
-                        Tower::new(spec, &wanted),
+                        Tower::new(spec, extent),
+                        extent,
                         Name::new(spec.name.clone()),
                         Transform::from_translation(ground(spec.at)),
                         Visibility::default(),
@@ -488,10 +521,12 @@ mod tests {
 
     /// Runs one frame of the tower system over `events`, queued together.
     fn frame(events: Vec<FeedEvent>) -> App {
+        frames(vec![events])
+    }
+
+    /// Runs one frame of the tower system per batch of events.
+    fn frames(batches: Vec<Vec<FeedEvent>>) -> App {
         let (tx, rx) = mpsc::channel();
-        for e in events {
-            tx.send(e).unwrap();
-        }
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, TowerPlugin))
             .insert_resource(Feed(Mutex::new(rx)))
@@ -505,7 +540,12 @@ mod tests {
             .init_resource::<FloorBounds>()
             .init_resource::<UpperFloors>()
             .init_resource::<Families>();
-        app.update();
+        for events in batches {
+            for e in events {
+                tx.send(e).unwrap();
+            }
+            app.update();
+        }
         app
     }
 
@@ -587,5 +627,38 @@ mod tests {
             .single(app.world())
             .unwrap();
         assert_eq!(name.as_str(), "after-exec");
+    }
+
+    #[test]
+    fn should_follow_a_change_within_the_slack_in_the_extent_only() {
+        let first = tower(4, spot(0.0));
+        let mut grown = first.clone();
+        grown.stack.slots[3].height += 0.2;
+        grown.stack.height += 0.2;
+        let extent = |spec: &TowerSpec| {
+            let mut wanted = Vec::new();
+            parts(spec, &mut wanted);
+            Extent::of(&wanted)
+        };
+        let (before, after) = (extent(&first), extent(&grown));
+        let change = after.height - before.height;
+        assert!(
+            change > 0.0 && change < SIZE_SLACK,
+            "{before:?} → {after:?}"
+        );
+        let mut app = frames(vec![
+            vec![FeedEvent::Upsert(vec![first])],
+            vec![FeedEvent::Upsert(vec![grown])],
+        ]);
+        let (committed, drawn) = app
+            .world_mut()
+            .query::<(&Tower, &Extent)>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(*drawn, after);
+        assert!(
+            (committed.height - before.height).abs() < 1e-6,
+            "the tower holds its size"
+        );
     }
 }
