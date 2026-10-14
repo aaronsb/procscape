@@ -24,17 +24,17 @@ Continue work on **procscape** (`/home/aaron/Projects/viz/graph/procscape`), a n
 4. **[OPEN, blocked by 3] Layout (milestone 3).** Tree layout, leaf/branch wrapping, category sub-cubes, family blocks, stacking toward a cube, stable placement, Rearrange (SPEC §5). Pure functions with unit tests.
 5. **[OPEN] Towers, categories and hulls (milestones 4–5).** Card stacks with stable slots, faceted two-tone material with hard speculars and shadows, category classification and legend, clustered convex hulls, labels (SPEC §6–8, §13–14).
 6. **[OPEN] Connections and light pipes (milestones 6, 8).** Relations in the collector; routing beneath floors with lanes, rounded corners and bundling; floor tinting; eBPF activity driving light-pipe pulses (SPEC §9–10).
-7. **[OPEN] Interaction and journal (milestones 7, 9).** Selection, details panel, search, pause; journal ring, save/load, timeline playback (SPEC §11, §15).
+7. **[OPEN] Interaction and journal (milestones 7, 9).** Selection, details panel, search, pause; capture journal, replay deferred (SPEC §11, §15).
 
 **DO NEXT.** Task 2. Alternatives: (a) spike Bevy rendering of ~100k instanced cards with the two-tone faceted material first, to retire the biggest rendering risk early; (b) design the protocol types and delta semantics on paper before writing the collector.
 
-**DECISIONS left to the operator.**
-1. Whether tower height scales with RSS (SPEC §7 marks it optional).
-2. Default journal length and whether journals are saved automatically.
+**DECISIONS taken this session.**
+1. Tower size follows a volume rule (SPEC §7): memory becomes card volume, and width (×0.6–×3.0 of nominal) and height both vary as a best fit, with tower height capped at 16. A card too tall even at full width is drawn broken, two clean ends joined by a translucent section, like a chart's broken axis. No tower may dwarf a nominal one by height alone.
+2. The journal is an explicit capture to a file, off by default (SPEC §11). Replay is deferred.
 
 **HOSTING.** Private GitHub repo `aaronsb/procscape`; licensed `MIT OR Apache-2.0`.
 
-**CONVENTIONS.** Branch per feature, PR, review, merge. Markdown prose one line per paragraph. Commit messages: conventional commits focused on why, no attribution trailers. Measure before optimizing: named timing spans plus a profiler, against the real-scale data above.
+**CONVENTIONS.** Branch per feature, PR, review, then a regular merge commit (no squash or rebase merges for now). Markdown prose one line per paragraph. Commit messages: conventional commits focused on why, no attribution trailers. Measure before optimizing: named timing spans plus a profiler, against the real-scale data above.
 
 **KEY FILES.** `docs/SPEC.md` (the spec, 17 sections). Reference only: `../procinsh` branch `feat/space-structured-layout` (`web/src/space/*.ts`), and the kg faceted material named above.
 

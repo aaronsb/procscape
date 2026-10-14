@@ -61,7 +61,7 @@ Lesson from the reference: rebuilding everything per snapshot cost 150–250 ms 
 
 Coordinates: z is up. Units are arbitrary; the numbers below are the tuned values.
 
-**Tower footprint:** 2.2 × 2.2, height 8 (plus lid).
+**Tower footprint:** nominal 2.2 × 2.2, height 8 (plus lid); section 7's volume rule varies both per card.
 
 **Spacing:** neighbor pitch 9.6 (x) by 13 (y); gap between sibling blocks 6; gap between root trees 18; gap inside stacked blocks 18; gap between category sub-cubes 18. Doubled spacing was confirmed as more legible.
 
@@ -104,13 +104,22 @@ A legend lists the categories with their swatches.
 
 The look is an old mainframe's racks of memory cards, stacked and stylized, never skeuomorphic.
 
-- Each memory region is one solid card; cards stack in address order from the floor. Card height is proportional to region size within the tower; a thin gap (0.12) separates cards.
+- Each memory region is one solid card; cards stack in address order from the floor, separated by a thin gap (0.12). Card size follows the volume rule below.
 - Card color: the memory-type color (stack `#ab8add`, heap `#6cda92`, executable `#5ddad4`, writable `#347d91`, read-only `#244b5e`) blended 50/50 toward the tower's category color.
 - **Stable slots:** a region that survives a delta (same start address) keeps its slot even if its size changed; an unmapped region leaves a gap; a new region fills the free gap nearest its address neighbor (minimum height 0.06); only when nothing fits is that tower laid out afresh. Activity at an address therefore lights the same spot every time.
 - Towers with very many regions show a strided subset unless selected (cap ~64 cards).
 - Kernel threads have no map: one solid card in their category color.
 - A category-colored lid, slightly overhanging (+0.3), height 0.35.
-- **New:** optionally scale tower height (or footprint) by RSS on a log scale, so a multi-GB process stands taller without dwarfing everything.
+
+**Volume rule.** Memory reads as card volume, so a large process grows fatter as well as taller and never stands a hundred times higher than a nominal one. Width and height both carry volume; the shape is a best fit within the bounds below, with neither dimension privileged. Starting values, all tunable:
+
+- **Card volume:** `v = (size / ref)^γ`, with γ ≈ ⅓ compressing the ~10⁵× spread of region sizes into a range the scene can draw. `ref` is calibrated at each Rearrange so the median tower stands at the nominal height 8, then held fixed until the next Rearrange so sizes stay comparable over time.
+- **Even growth by default:** a card grows evenly in all three directions, width multiplier `m = v^⅓` over the nominal 2.2 footprint and height `h = h₀ · v / m²` (minimum 0.06).
+- **Width bounds:** `m` stays within 0.6–3.0. 0.6 (1.3 wide) keeps the thinnest card visible; 3.0 (6.6 wide) leaves clear space inside the 9.6 x-pitch. Where a width bound binds, height takes up the difference.
+- **Broken cards:** a card still taller than 4 at its widest is drawn the way charts draw a broken axis: two clean solid ends joined by a short translucent section, together 4 tall. The translucent join, tinted in the card's color, marks the elided middle without a literal tear; the card's true size shows on hover and in the details panel. The other cards in the tower keep their true proportions.
+- **Tower cap:** a tower's total height is capped at 16 so the tower and lid fit inside the 18 floor pitch of stacked blocks. A tower over the cap first widens its cards within the width bound, then breaks its largest cards; only if it is still over does it scale card heights down uniformly, and its lid then marks it as clipped.
+- **Strided towers:** when a tower shows a strided subset, each shown card carries the summed volume of the regions it stands for.
+- **Size source:** region size comes from `maps` (virtual size), which is free to read. Huge reservations (multi-TB address-space reservations by some runtimes) are what γ and the clamps must absorb. Per-region resident size needs `smaps`, which is far costlier at ~395k regions; adopt it only if measurement shows the collector can afford it.
 
 ## 8. Family hulls
 
@@ -142,15 +151,15 @@ Buses are the place to see data move. With activity probes on, each connection l
 - A bloom pass gives glowing pipes a soft halo without washing out the solids.
 - Network markers and file tiles use the same treatment for socket and file I/O.
 
-## 11. Journal and playback
+## 11. Capture journal
 
-The stream is recorded so moments can be revisited and replayed.
+The stream can be captured to a file so a moment can be kept and examined later. Capture is off by default.
 
-- **Journal:** the viewer appends every received frame (full snapshots, deltas and activity) with its timestamp to an in-memory ring covering the last N minutes (default 10). Frames are the wire format, so a journal replays through the same code path as a live socket.
-- **Save and load:** the ring can be saved to a file and loaded later. Periodic full snapshots act as keyframes so seeking never replays from the start.
-- **Playback:** a timeline under the scene with play/pause, scrub, step frame, and speed (¼× to 8×). Playback drives the same scene graph updates as live data; activity replays as light-pipe pulses at the chosen speed.
-- **Live versus replay:** the UI shows clearly when it is replaying, and returns to live with one action. Pause (section 15) freezes the scene; recording continues while paused.
-- **Privacy:** journals contain command lines, environment-derived data and memory maps. They are written by the unprivileged viewer only, with mode `0600`, under the user's data directory, and never by the collector.
+- **Capture:** the user starts and stops a capture explicitly. While it runs, the viewer appends every received frame (full snapshots, deltas and activity) with its timestamp to the capture file. Frames are the wire format, so a later replayer can feed a capture through the same code path as a live socket.
+- **Self-contained:** a capture begins with a full snapshot, so the file stands on its own. The collector supports a request for a fresh full snapshot for this purpose.
+- **Visible state:** the UI shows clearly when a capture is running and how large it has grown.
+- **Privacy:** captures contain command lines, environment-derived data and memory maps. They are written by the unprivileged viewer only, with mode `0600`, under the user's data directory, and never by the collector.
+- **Replay is deferred.** Timeline playback, scrubbing, speed control and keyframe seeking are out of scope until captures exist and are in use; the format above keeps that path open.
 
 ## 12. Family lines
 
@@ -200,4 +209,4 @@ Lessons carried over: never rebuild the scene wholesale; reuse per-process deriv
 6. **Connections:** relations in the collector; routing, lanes, rounded corners, bundling; floor tinting.
 7. **Interaction:** selection, details panel, search, pause.
 8. **Activity:** eBPF probes in the collector; light pipes, pulses and glows.
-9. **Journal and playback:** ring journal, save/load, timeline with keyframe seeking.
+9. **Capture journal:** start/stop capture to a file, beginning with a full snapshot. Replay comes later.
