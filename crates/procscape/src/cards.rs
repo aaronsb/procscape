@@ -82,13 +82,15 @@ impl Card {
     }
 }
 
-/// Cards for a map sorted by address: consecutive regions of one file (same device and
-/// inode) form one card; every other region is its own. Over [`MAX_CARDS`], consecutive
-/// cards merge into cards that keep one stripe per role inside them.
+/// Cards for a map sorted by address: consecutive regions of one file (same device, inode
+/// and path) form one card; every other region is its own. The path matters as well: every
+/// `anon_inode:` mapping shares one inode, and so do the buffers of one GPU device node.
+/// Over [`MAX_CARDS`], consecutive cards merge into cards that keep one stripe per role
+/// inside them. Empty regions hold nothing and draw nothing, so they are skipped.
 pub fn cards<'a>(regions: &[Region], path: impl Fn(PathId) -> &'a str) -> Vec<Card> {
     let mut cards: Vec<Card> = Vec::new();
     let mut object = None;
-    for r in regions {
+    for r in regions.iter().filter(|r| !r.is_empty()) {
         let role = classify(r.perms, path(r.path), r.len()).role;
         let bytes = if role == Role::Guard {
             GUARD_BYTES
@@ -96,7 +98,7 @@ pub fn cards<'a>(regions: &[Region], path: impl Fn(PathId) -> &'a str) -> Vec<Ca
             r.len()
         };
         let stripe = Stripe { role, bytes };
-        let key = (r.inode != 0).then_some((r.dev, r.inode));
+        let key = (r.inode != 0).then_some((r.dev, r.inode, r.path));
         match cards.last_mut() {
             Some(card) if key.is_some() && key == object => card.push(stripe),
             _ => cards.push(Card::new(r.start, stripe)),
@@ -241,22 +243,49 @@ fn search(fails: f64, holds: f64, ok: impl Fn(f64) -> bool) -> f64 {
     good
 }
 
-/// The reference size that stands the median tower at the nominal height (SPEC §7).
-/// Towers without cards do not count. Returns 0 when no tower has cards.
+/// A tower's height before [`TOWER_CAP`] applies. The cap only shortens towers taller than
+/// it, which is above the nominal height, so this compares to the nominal height exactly as
+/// the capped height does, for a fraction of the work.
+fn uncapped_height(cards: &[Card], reference: f64) -> f64 {
+    cards
+        .iter()
+        .map(|c| {
+            let v = volume(c.bytes(), reference);
+            height_at(v, v.cbrt().clamp(MIN_WIDTH, MAX_WIDTH)).min(BREAK_HEIGHT)
+        })
+        .sum()
+}
+
+/// The reference size that stands the median tower at the nominal height (SPEC §7), or
+/// `None` when no tower has cards. Towers without cards do not count. When the median tower
+/// cannot stand that tall at any reference (too few cards), the median card size is the
+/// reference: a typical card then has volume 1.
 #[must_use]
-pub fn calibrate(towers: &[&[Card]]) -> f64 {
+pub fn calibrate(towers: &[&[Card]]) -> Option<f64> {
     let towers: Vec<&[Card]> = towers.iter().copied().filter(|c| !c.is_empty()).collect();
     if towers.is_empty() {
-        return 0.0;
+        return None;
     }
     let median = |log_ref: f64| -> f64 {
         let reference = log_ref.exp2();
-        let mut heights: Vec<f32> = towers.iter().map(|c| stack(c, reference).height).collect();
-        heights.sort_unstable_by(f32::total_cmp);
-        f64::from(heights[heights.len() / 2])
+        let mut heights: Vec<f64> = towers
+            .iter()
+            .map(|c| uncapped_height(c, reference))
+            .collect();
+        heights.sort_unstable_by(f64::total_cmp);
+        heights[heights.len() / 2]
     };
     // A larger reference shrinks every card; search its logarithm across all byte sizes.
     let (mut lo, mut hi) = (0.0_f64, 64.0_f64);
+    if median(lo) <= NOMINAL_HEIGHT {
+        let mut sizes: Vec<u64> = towers
+            .iter()
+            .flat_map(|c| c.iter().map(Card::bytes))
+            .collect();
+        sizes.sort_unstable();
+        #[allow(clippy::cast_precision_loss)]
+        return Some(sizes[sizes.len() / 2] as f64);
+    }
     for _ in 0..SEARCH_STEPS {
         let mid = (lo + hi) * 0.5;
         if median(mid) > NOMINAL_HEIGHT {
@@ -265,7 +294,7 @@ pub fn calibrate(towers: &[&[Card]]) -> f64 {
             hi = mid;
         }
     }
-    ((lo + hi) * 0.5).exp2()
+    Some(((lo + hi) * 0.5).exp2())
 }
 
 #[cfg(test)]
@@ -396,8 +425,45 @@ mod tests {
         let small = vec![card(64 * 1024); 10];
         let middle = vec![card(MIB); 30];
         let large = vec![card(64 * MIB); 60];
-        let reference = calibrate(&[&small, &middle, &large, &[]]);
+        let reference = calibrate(&[&small, &middle, &large, &[]]).unwrap();
         let h = stack(&middle, reference).height;
         assert!((h - 8.0).abs() < 0.01, "median tower stands {h}");
+    }
+
+    #[test]
+    fn should_have_no_reference_without_cards() {
+        assert_eq!(calibrate(&[&[], &[]]), None);
+    }
+
+    #[test]
+    fn should_fall_back_to_the_median_card_when_towers_are_too_short_to_calibrate() {
+        // One card each can stand at most 4: the median tower can never reach 8.
+        let towers = [vec![card(MIB)], vec![card(4 * MIB)], vec![card(64 * MIB)]];
+        let refs: Vec<&[Card]> = towers.iter().map(Vec::as_slice).collect();
+        assert_eq!(calibrate(&refs), Some((4 * MIB) as f64));
+    }
+
+    #[test]
+    fn should_split_unrelated_objects_that_share_an_inode() {
+        // Two io_uring rings: every anon_inode mapping shares the anon_inodefs inode.
+        let ring = |start| Region {
+            path: PathId(1),
+            ..region(start, 4096, R | W | Perms::SHARED, 7, 1)
+        };
+        let paths = ["anon_inode:[io_uring]", "anon_inode:[perf_event]"];
+        let lookup = |id: PathId| paths[id.0 as usize - 1];
+        let perf = Region {
+            path: PathId(2),
+            ..ring(0x3000)
+        };
+        assert_eq!(cards(&[ring(0x1000), ring(0x2000), perf], lookup).len(), 2);
+    }
+
+    #[test]
+    fn should_skip_empty_regions() {
+        let map = [region(0x1000, 0, R, 0, 0), region(0x1000, 4096, R, 0, 0)];
+        let cards = cards(&map, path);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].bytes(), 4096);
     }
 }

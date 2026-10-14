@@ -269,7 +269,8 @@ pub fn feed(tx: &Sender<FeedEvent>) {
         })
         .collect();
     let towers: Vec<&[Card]> = cards.iter().map(Vec::as_slice).collect();
-    let reference = cards::calibrate(&towers);
+    // The demo always maps some processes, so it always has a reference.
+    let reference = cards::calibrate(&towers).unwrap_or(1.0);
     let towers = nodes
         .iter()
         .zip(cards)

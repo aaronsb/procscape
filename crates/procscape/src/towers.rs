@@ -158,19 +158,27 @@ type Boxes<'w, 's> = Query<
 >;
 
 /// Moves a root to its spot; with `glide`, gradually from where it stands.
-fn move_root(commands: &mut Commands, roots: &mut Roots, root: Entity, at: Spot, glide: bool) {
-    let Ok((mut t, mut tower, moving)) = roots.get_mut(root) else {
+fn move_root(commands: &mut Commands, roots: &mut Roots, root: Entity, tower: Tower, glide: bool) {
+    let to = ground(tower.at);
+    let Ok((mut t, mut current, moving)) = roots.get_mut(root) else {
+        // Spawned earlier in this batch and not in the world yet; it has never been drawn,
+        // so it takes its spot outright. Commands apply in order, after the spawn.
+        commands
+            .entity(root)
+            .insert((tower, Transform::from_translation(to)));
         return;
     };
-    if tower.at != at {
-        tower.at = at;
+    if current.at != tower.at {
+        current.at = tower.at;
     }
-    let to = ground(at);
     if let Some(mut moving) = moving {
-        // Re-target from where the tower is now, so it never jumps.
-        moving.from = t.translation;
-        moving.to = to;
-        moving.elapsed = 0.0;
+        // Re-target from where the tower is now, so it never jumps; a glide already headed
+        // there runs on undisturbed.
+        if moving.to != to {
+            moving.from = t.translation;
+            moving.to = to;
+            moving.elapsed = 0.0;
+        }
     } else if glide && t.translation.distance_squared(to) > 1e-6 {
         commands.entity(root).insert(Glide {
             from: t.translation,
@@ -193,6 +201,12 @@ fn restyle(
 ) {
     for (part, &entity) in wanted.iter().zip(&placed.parts) {
         let Ok((mut t, mut tag, mut m)) = boxes.get_mut(entity) else {
+            // Spawned earlier in this batch and not in the world yet: overwrite it in order.
+            commands.entity(entity).insert((
+                part.transform(),
+                MeshTag::new(part.tag),
+                MeshMaterial3d(material(faceted, part.finish).clone()),
+            ));
             continue;
         };
         let transform = part.transform();
@@ -283,7 +297,11 @@ fn apply_feed(
         for spec in &specs {
             parts(spec, &mut wanted);
             if let Some(placed) = towers.placed.get_mut(&spec.id) {
-                move_root(&mut commands, &mut roots, placed.root, spec.at, glide);
+                let tower = Tower {
+                    id: spec.id,
+                    at: spec.at,
+                };
+                move_root(&mut commands, &mut roots, placed.root, tower, glide);
                 restyle(&mut commands, &mut boxes, &faceted, placed, &wanted);
             } else {
                 let root = commands
@@ -310,8 +328,8 @@ fn apply_feed(
                 bounds.set_if_neq(grown);
             }
         }
-        // A Reset is applied alone in its frame, so the glides it starts exist before any
-        // later update re-targets them.
+        // A Reset ends the frame's batch, so the glides it starts exist before any later
+        // update re-targets them.
         if glide {
             return;
         }
@@ -352,5 +370,118 @@ fn glide(
         if t >= 1.0 {
             commands.entity(entity).remove::<Glide>();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cards::{Slot, Stripe};
+    use procscape_layout::Point;
+    use procscape_protocol::classify::Role;
+    use std::sync::mpsc;
+
+    fn id() -> ProcessId {
+        ProcessId {
+            pid: 42,
+            start_ticks: 42,
+        }
+    }
+
+    fn spot(x: f32) -> Spot {
+        Spot {
+            at: Point { x, y: 0.0 },
+            floor: 0,
+        }
+    }
+
+    fn tower(cards: usize, at: Spot) -> TowerSpec {
+        let cards: Vec<Card> = (0..cards)
+            .map(|i| Card {
+                start: i as u64 * 4096,
+                stripes: vec![Stripe {
+                    role: Role::Heap,
+                    bytes: 4096,
+                }],
+            })
+            .collect();
+        let slots: Vec<Slot> = (0..cards.len())
+            .map(|i| Slot {
+                bottom: i as f32 * 0.5,
+                height: 0.5,
+                width: 1.0,
+                broken: false,
+            })
+            .collect();
+        TowerSpec {
+            id: id(),
+            category: 0,
+            stack: Stack {
+                height: slots.len() as f32 * 0.5,
+                slots,
+                clipped: false,
+            },
+            cards,
+            at,
+        }
+    }
+
+    /// Runs one frame of the tower system over `events`, queued together.
+    fn frame(events: Vec<FeedEvent>) -> App {
+        let (tx, rx) = mpsc::channel();
+        for e in events {
+            tx.send(e).unwrap();
+        }
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TowerPlugin))
+            .insert_resource(Feed(Mutex::new(rx)))
+            .insert_resource(Faceted {
+                cube: Handle::default(),
+                solid: Handle::default(),
+                lid: Handle::default(),
+                join: Handle::default(),
+                slab: Handle::default(),
+            })
+            .init_resource::<FloorBounds>()
+            .init_resource::<UpperFloors>();
+        app.update();
+        app
+    }
+
+    #[test]
+    fn should_apply_an_update_to_a_tower_spawned_earlier_in_the_same_frame() {
+        let first = tower(0, spot(0.0));
+        let second = tower(5, spot(0.0));
+        let mut app = frame(vec![
+            FeedEvent::Upsert(vec![first]),
+            FeedEvent::Upsert(vec![second.clone()]),
+        ]);
+        let mut wanted = Vec::new();
+        parts(&second, &mut wanted);
+        let mut drawn: Vec<(Transform, u32)> = app
+            .world_mut()
+            .query_filtered::<(&Transform, &MeshTag), With<TowerPart>>()
+            .iter(app.world())
+            .map(|(t, tag)| (*t, **tag))
+            .collect();
+        drawn.sort_by(|a, b| a.0.translation.y.total_cmp(&b.0.translation.y));
+        let expected: Vec<(Transform, u32)> =
+            wanted.iter().map(|p| (p.transform(), p.tag)).collect();
+        assert_eq!(drawn, expected);
+    }
+
+    #[test]
+    fn should_move_a_tower_spawned_earlier_in_the_frame_to_its_spot_from_a_reset() {
+        let mut app = frame(vec![
+            FeedEvent::Upsert(vec![tower(1, spot(0.0))]),
+            FeedEvent::Reset(vec![tower(1, spot(50.0))]),
+        ]);
+        let (t, at) = app
+            .world_mut()
+            .query::<(&Transform, &Tower)>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(t.translation, Vec3::new(50.0, 0.0, 0.0));
+        assert_eq!(at.at, spot(50.0));
     }
 }

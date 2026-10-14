@@ -128,7 +128,7 @@ fn card_parts(
     } else {
         &[(0.0, 1.0)]
     };
-    let total = card.bytes().max(1) as f32;
+    let total = card.bytes().max(1);
     let mut boxed = |lo: f32, hi: f32, rgb: [u8; 3], flags: u32, finish: Finish| {
         out.push(Part {
             centre: Vec3::Y * (bottom + drawn * (lo + hi) * 0.5),
@@ -138,9 +138,12 @@ fn card_parts(
         });
     };
     for &(lo, hi) in windows {
-        let mut start = 0.0;
+        // Boundaries come from whole byte counts, so the last stripe ends at exactly 1 and
+        // keeps the card's top edge.
+        let (mut below, mut start) = (0u64, 0.0_f32);
         for stripe in &card.stripes {
-            let end = start + stripe.bytes as f32 / total;
+            below += stripe.bytes;
+            let end = below as f32 / total as f32;
             let (a, b) = (start.max(lo), end.min(hi));
             if b > a {
                 let mut flags = 0;
@@ -273,5 +276,33 @@ mod tests {
             out[0].tag,
             faceted::tag_value(rgb(palette::CATEGORIES[0]), 0)
         );
+    }
+
+    #[test]
+    fn should_keep_the_outline_of_a_card_whose_shares_do_not_sum_exactly_in_f32() {
+        // Read-only, code, guard: in f32, 4096/110592 + 102400/110592 + 4096/110592 < 1.
+        let card = Card {
+            start: 0,
+            stripes: [
+                (Role::ReadOnly, 4096),
+                (Role::Code, 102_400),
+                (Role::Guard, 4096),
+            ]
+            .map(|(role, bytes)| Stripe { role, bytes })
+            .to_vec(),
+        };
+        for broken in [false, true] {
+            let mut out = Vec::new();
+            parts(
+                &spec(vec![card.clone()], vec![slot(0.0, 4.0, broken)]),
+                &mut out,
+            );
+            let top = out
+                .iter()
+                .filter(|p| p.finish == Finish::Solid)
+                .max_by(|a, b| a.centre.y.total_cmp(&b.centre.y))
+                .unwrap();
+            assert_eq!(top.tag & HIDE_TOP, 0, "broken: {broken}");
+        }
     }
 }
