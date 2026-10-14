@@ -46,39 +46,39 @@ Process identity is `(pid, start_time_ticks)`; PID reuse is a new identity. The 
 
 ### 3.1 Memory regions
 
-One classifier, in the shared protocol crate, assigns each region a **role** that drives color, and an **object** that names what is mapped. The collector and the viewer never classify differently.
+One classifier, in the shared protocol crate, assigns each region a **role** that drives color, and an **object** that names what is mapped. Both ends run it on the same fields, so the role never travels on the wire and the collector and viewer never disagree. Before any rule runs, the collector decodes the kernel's octal escapes in paths (`\012` for a newline) and a ` (deleted)` suffix is stripped and recorded as a flag.
 
 | Role | Rule (first match wins) | Color |
 |---|---|---|
 | guard | no read, write or execute permission | `#0f1d26` |
 | kernel | `[vdso]`, `[vvar]`, `[vvar_vclock]`, `[vsyscall]` | `#7a8696` |
-| stack | `[stack]` or `[stack:<tid>]` | `#ab8add` |
+| stack | `[stack]` (the main thread's; the kernel has not named thread stacks since 2016, so they read as writable) | `#ab8add` |
 | heap | `[heap]` | `#6cda92` |
-| shared | shared mapping, `/dev/shm/…`, `/memfd:…`, `/SYSV…` | `#e8a65a` |
+| shared | shared mapping, `/dev/shm/…`, `/SYSV…` (a private `memfd`, such as JIT code, follows its permissions) | `#e8a65a` |
 | code | executable | `#5ddad4` |
 | writable | writable | `#347d91` |
 | read-only | anything else | `#244b5e` |
 
 | Object | Rule |
 |---|---|
-| library | path whose file name matches `\.so` followed by `.` or the end of the name |
-| file | any other absolute path; ` (deleted)` is stripped and recorded as a flag |
+| library | file name ending in `.so` or `.so.` plus a version number (`libc.so.6`, not `ld.so.cache`), or ending in `.node` (native Node addons) |
+| file | any other absolute path |
 | named anonymous | `[anon:<name>]` or `[anon_shmem:<name>]`, keeping the name |
-| pseudo | any other bracketed name |
+| pseudo | any other bracketed name, or a kernel object such as `anon_inode:[io_uring]` |
 | anonymous | no path |
 
-A **reservation** flag marks guard regions of 1 GiB or more (runtime address-space cages), so the volume rule can keep them from dominating a tower.
+Guard regions hold no memory, so the volume rule draws each at the minimum card volume whatever its size; those of 1 GiB or more carry a **reservation** label (runtime address-space cages). The 64 MiB tails glibc leaves after malloc arenas are guard regions too.
 
 ### 3.2 Collection tiers
 
-Measured on the reference desktop without privileges (850 of 946 processes readable, 150k regions): reading every `maps` file takes ~67 ms on one thread, almost all of it in the kernel; only **6 of 852** maps changed in one second; raw maps text is 15 MB. `scripts/probe-proc.py` repeats the measurement.
+Measured in one run on the reference desktop without privileges: 854 of 950 processes readable (597 of them kernel threads with no map), 150k regions; reading every `maps` file took ~67 ms on one thread, almost all of it in the kernel; only **6 of 852** surviving processes' maps changed in one second; raw maps text was 15 MB. The 395k-region figure in section 16 came from a privileged run with ~1,070 processes; unprivileged, the other users' maps are unreadable. `scripts/probe-proc.py` repeats the measurement.
 
 - **Landscape tier, every process, every second:** read `stat`, `status` and `cmdline`, and read `maps` as raw bytes. Hash the raw bytes and parse only when the hash differs from the last read. Work is spread across a small thread pool so a pass at full scale (~395k regions, ~180 ms of CPU) never delays the next tick.
 - **Focus tier, one process, about once a second:** when the viewer selects a process, the collector reads its `smaps` and adds resident, proportional, swap and anonymous bytes per region. On the measured 6,930-region process `smaps` took 22 ms and 5.5 MB; reading it for every process every second would not be affordable.
 
 ### 3.3 Protocol
 
-Frames travel over the Unix socket as a little-endian `u32` length followed by a `postcard` payload. Integers are varints, so small numbers cost one byte.
+Frames travel over the Unix socket as a little-endian `u32` length followed by a `postcard` payload; either end refuses a frame over 256 MiB. postcard writes `u16` and wider integers as varints, so small numbers cost one byte.
 
 - **Hello (collector → viewer):** protocol version and collector pid. A version mismatch closes the connection with a message.
 - **Snapshot:** sequence number, capture time, every process with its full map, and the path table.
@@ -86,7 +86,7 @@ Frames travel over the Unix socket as a little-endian `u32` length followed by a
 - **Requests (viewer → collector):** *resync* (send a fresh snapshot: on a sequence gap, on demand, and when a capture starts), and *focus* `<identity>` or *focus none*.
 - **Focus detail:** the focused process's per-region `smaps` figures, sent each time they are read.
 - **Paths:** each distinct path is sent once per connection and then referred to by a numeric id; a snapshot restarts the table.
-- **Regions:** each region's start is encoded as its distance from the previous region's end, and its size as a length, so a typical region costs about 12 bytes. Estimated full snapshot at the reference scale: ~5 MB; a typical one-second delta: tens of kilobytes.
+- **Regions:** each region's start is encoded as its distance from the previous region's end, its size as a length, and its device in the kernel's compact form, so a typical region costs 12–14 bytes. Estimated full snapshot at the reference scale: ~5 MB; a typical one-second delta: tens of kilobytes.
 - There is no periodic full snapshot; the reference variant's 60-second refresh caused multi-megabyte spikes.
 
 ## 4. Scene graph and update model
@@ -148,7 +148,7 @@ A legend lists the categories with their swatches.
 The look is an old mainframe's racks of memory cards, stacked and stylized, never skeuomorphic.
 
 - **Cards:** cards stack in address order from the floor, separated by a thin gap (0.12); address gaps between regions are not drawn. Card size follows the volume rule below.
-- **One card per mapped object:** consecutive regions with the same path (a library's read-only, code, read-only and writable mappings, typically four or five) form one card, striped by role with each stripe's thickness proportional to its region's share of the volume. Every other region is its own card. This replaces striding as the main reduction of the ~370 regions an average process maps.
+- **One card per mapped object:** consecutive regions mapping the same file, by device and inode (a library's read-only, code, read-only and writable mappings, typically four or five), form one card; a path alone is not enough, since distinct `memfd`s share names. The card is striped by role with each stripe's thickness proportional to its region's share of the volume. Every other region is its own card. This replaces striding as the main reduction of the ~370 regions an average process maps.
 - **Card cap:** if a tower still has more than 64 cards, consecutive cards merge into striped cards until it fits. A merged card shows the stripes of every role inside it, never just the first.
 - **Selected tower:** expands to one card per region, and with the focus tier (section 3.2) shows resident memory as a solid core inside each card, its volume the resident share and the rest of the card translucent.
 - **Card color:** the role color from section 3.1, blended 50/50 toward the tower's category color.
@@ -164,7 +164,7 @@ The look is an old mainframe's racks of memory cards, stacked and stylized, neve
 - **Broken cards:** a card still taller than 4 at its widest is drawn the way charts draw a broken axis: two clean solid ends joined by a short translucent section, together 4 tall. The translucent join, tinted in the card's color, marks the elided middle without a literal tear; the card's true size shows on hover and in the details panel. The other cards in the tower keep their true proportions.
 - **Tower cap:** a tower's total height is capped at 16 so the tower and lid fit inside the 18 floor pitch of stacked blocks. A tower over the cap first widens its cards within the width bound, then breaks its largest cards; only if it is still over does it scale card heights down uniformly, and its lid then marks it as clipped.
 - **Merged cards:** a card standing for several regions carries their summed volume.
-- **Size source:** card volume comes from virtual size, read from `maps` for every process. Regions flagged as reservations (section 3.1) count at the nominal card volume, so a multi-terabyte cage reads as present without dwarfing the tower. Resident size is shown only for the selected tower, from the focus tier.
+- **Size source:** card volume comes from virtual size, read from `maps` for every process. Guard regions (section 3.1) count at the minimum card volume, so a multi-terabyte cage reads as present without dwarfing the tower. Resident size is shown only for the selected tower, from the focus tier.
 
 ## 8. Family hulls
 
