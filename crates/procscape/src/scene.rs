@@ -11,7 +11,7 @@ use bevy::{
 
 use crate::palette;
 
-/// Half-extent of the floor; covers a single-floor grid of ~1,500 towers.
+/// Half-extent of the floor before the first layout arrives.
 const FLOOR_HALF: Vec2 = Vec2::new(260.0, 240.0);
 /// Grid line spacing on the floor.
 const GRID_CELL: f32 = 4.8;
@@ -27,7 +27,9 @@ impl Plugin for ScenePlugin {
                 brightness: 250.0,
                 ..default()
             })
-            .add_systems(Startup, (spawn_floor, spawn_key_light));
+            .init_resource::<FloorBounds>()
+            .add_systems(Startup, (spawn_floor, spawn_key_light))
+            .add_systems(Update, fit_floor);
     }
 }
 
@@ -35,15 +37,43 @@ impl Plugin for ScenePlugin {
 #[derive(Component)]
 pub struct KeyLight;
 
+/// The floor plan's extent in Bevy `(x, z)`; the floor and grid follow it.
+#[derive(Resource, Clone, Copy, PartialEq)]
+pub struct FloorBounds {
+    /// Smallest tower centre.
+    pub lo: Vec2,
+    /// Largest tower centre.
+    pub hi: Vec2,
+}
+
+impl Default for FloorBounds {
+    fn default() -> Self {
+        Self {
+            lo: -FLOOR_HALF,
+            hi: FLOOR_HALF,
+        }
+    }
+}
+
+/// Margin of floor beyond the outermost towers.
+const FLOOR_MARGIN: f32 = 24.0;
+
+/// Marks the floor slab.
+#[derive(Component)]
+struct FloorSlab;
+
+/// Marks the floor grid.
+#[derive(Component)]
+struct FloorGrid;
+
 fn spawn_floor(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let half = FLOOR_HALF;
-
     commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(half.x * 2.0, half.y * 2.0))),
+        FloorSlab,
+        Mesh3d(meshes.add(Plane3d::default().mesh().size(1.0, 1.0))),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: palette::FLOOR,
             perceptual_roughness: 1.0,
@@ -52,16 +82,40 @@ fn spawn_floor(
             ..default()
         })),
     ));
-
     commands.spawn((
-        Mesh3d(meshes.add(grid_mesh(half, GRID_CELL))),
+        FloorGrid,
+        Mesh3d(meshes.add(grid_mesh(FLOOR_HALF, GRID_CELL))),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: palette::GRID,
             unlit: true,
             ..default()
         })),
-        Transform::from_xyz(0.0, 0.01, 0.0),
     ));
+}
+
+/// Resizes the floor and its grid to the layout whenever the layout's bounds change.
+fn fit_floor(
+    bounds: Res<FloorBounds>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut slabs: Query<&mut Transform, (With<FloorSlab>, Without<FloorGrid>)>,
+    mut grids: Query<(&mut Transform, &mut Mesh3d), With<FloorGrid>>,
+) {
+    if !bounds.is_changed() {
+        return;
+    }
+    let centre = (bounds.lo + bounds.hi) * 0.5;
+    let half = (bounds.hi - bounds.lo) * 0.5 + Vec2::splat(FLOOR_MARGIN);
+    for mut slab in &mut slabs {
+        *slab = Transform::from_xyz(centre.x, 0.0, centre.y).with_scale(Vec3::new(
+            half.x * 2.0,
+            1.0,
+            half.y * 2.0,
+        ));
+    }
+    for (mut transform, mut mesh) in &mut grids {
+        *transform = Transform::from_xyz(centre.x, 0.01, centre.y);
+        mesh.0 = meshes.add(grid_mesh(half, GRID_CELL));
+    }
 }
 
 /// A line-list mesh of grid lines covering `[-half, half]` on the floor plane.

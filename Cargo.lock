@@ -4886,6 +4886,7 @@ dependencies = [
  "bevy",
  "bevy_egui",
  "clap",
+ "procscape-layout",
  "procscape-protocol",
 ]
 

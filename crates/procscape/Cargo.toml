@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 procscape-protocol.workspace = true
+procscape-layout.workspace = true
 bevy.workspace = true
 bevy_egui.workspace = true
 clap.workspace = true

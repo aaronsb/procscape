@@ -1,12 +1,16 @@
 //! One tower per process, updated in place from a feed (SPEC §4).
 //!
-//! A feed (the collector link, or the demo field) sends [`FeedEvent`]s over a channel. Each
-//! frame applies a bounded batch: new processes take the lowest free grid slot, changed
-//! ones update their transform and color, exited ones free their slot. Nothing is rebuilt
-//! wholesale. Bevy is y-up; floor plans use (x, z) as SPEC (x, y).
+//! A feed (the collector link, or the demo field) sends [`FeedEvent`]s over a channel, each
+//! tower carrying its spot from the layout. Each frame applies a bounded batch: new
+//! processes spawn at their spot, changed ones update in place, exited ones despawn. A
+//! [`FeedEvent::Reset`] from a full layout (Rearrange) moves surviving towers by gliding them
+//! to their new spots. Nothing is rebuilt wholesale.
+//!
+//! Bevy is y-up: a spot's `x` stays `x`, its depth `y` becomes Bevy `z`, and its floor
+//! becomes height.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{HashMap, HashSet},
     sync::{
         Mutex,
         mpsc::{Receiver, TryRecvError},
@@ -14,12 +18,11 @@ use std::{
 };
 
 use bevy::prelude::*;
+use procscape_layout::{FLOOR_HEIGHT, Spot};
 use procscape_protocol::ProcessId;
 
-use crate::{camera::OrbitCamera, palette};
+use crate::{camera::OrbitCamera, palette, scene::FloorBounds};
 
-/// Neighbor pitch along x and along the floor's depth axis (SPEC §5).
-pub const PITCH: Vec2 = Vec2::new(9.6, 13.0);
 /// Nominal tower footprint (SPEC §5).
 pub const FOOTPRINT: f32 = 2.2;
 /// Nominal tower height (SPEC §5).
@@ -29,6 +32,8 @@ const LID_OVERHANG: f32 = 0.3;
 const LID_HEIGHT: f32 = 0.35;
 /// Feed events applied per frame, so a burst never stalls a frame.
 const EVENTS_PER_FRAME: usize = 8;
+/// How long a tower takes to glide to a new spot after Rearrange.
+const GLIDE_SECONDS: f32 = 0.6;
 
 /// What a feed says about one process's tower.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,18 +46,15 @@ pub struct TowerSpec {
     pub width: f32,
     /// Body height, excluding the lid.
     pub height: f32,
+    /// Where the layout put it.
+    pub at: Spot,
 }
 
 /// A change to the set of towers.
 #[derive(Debug)]
 pub enum FeedEvent {
-    /// Replace every tower; slots are reassigned in this order across `columns` columns.
-    Reset {
-        /// Grid columns.
-        columns: u32,
-        /// Every tower.
-        towers: Vec<TowerSpec>,
-    },
+    /// A full layout: these are all the towers; others go, survivors glide to their spots.
+    Reset(Vec<TowerSpec>),
     /// Add or update towers.
     Upsert(Vec<TowerSpec>),
     /// Remove towers.
@@ -75,58 +77,24 @@ pub struct Tower {
 #[derive(Component)]
 struct LidOf;
 
+/// A part moving to a new translation.
+#[derive(Component)]
+struct Glide {
+    from: Vec3,
+    to: Vec3,
+    elapsed: f32,
+}
+
 struct Placed {
     body: Entity,
     lid: Entity,
-    slot: u32,
 }
 
-impl Placed {
-    fn despawn(&self, commands: &mut Commands) {
-        commands.entity(self.body).despawn();
-        commands.entity(self.lid).despawn();
-    }
-}
-
-/// Grid slots and the towers standing in them.
+/// The towers standing now, and whether the camera has been fitted to them.
 #[derive(Resource, Default)]
-struct Grid {
-    columns: u32,
-    /// Position of slot 0, fixed when the grid is laid out so no slot ever moves as the
-    /// grid grows; new rows extend past the far edge.
-    origin: Vec2,
-    towers: HashMap<ProcessId, Placed>,
-    free: BTreeSet<u32>,
-    next: u32,
+struct Towers {
+    placed: HashMap<ProcessId, Placed>,
     fitted: bool,
-}
-
-impl Grid {
-    /// A grid of `columns` columns centred on the floor for `count` towers.
-    fn laid_out(columns: u32, count: u32, fitted: bool) -> Self {
-        let columns = columns.max(1);
-        let rows = count.div_ceil(columns).max(1);
-        Self {
-            columns,
-            origin: -PITCH * Vec2::new(columns as f32, rows as f32) * 0.5 + PITCH * 0.5,
-            next: count,
-            fitted,
-            ..default()
-        }
-    }
-
-    fn take_slot(&mut self) -> u32 {
-        self.free.pop_first().unwrap_or_else(|| {
-            self.next += 1;
-            self.next - 1
-        })
-    }
-
-    fn position(&self, slot: u32) -> Vec2 {
-        let columns = self.columns.max(1);
-        let cell = Vec2::new((slot % columns) as f32, (slot / columns) as f32);
-        self.origin + cell * PITCH
-    }
 }
 
 /// Shared meshes and materials: one cube, a body and a lid material per category.
@@ -142,9 +110,9 @@ pub struct TowerPlugin;
 
 impl Plugin for TowerPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Grid>()
+        app.init_resource::<Towers>()
             .add_systems(Startup, load_assets)
-            .add_systems(Update, apply_feed);
+            .add_systems(Update, (apply_feed, glide).chain());
     }
 }
 
@@ -175,43 +143,61 @@ fn load_assets(
     });
 }
 
-fn body_transform(at: Vec2, spec: &TowerSpec) -> Transform {
-    Transform::from_xyz(at.x, spec.height * 0.5, at.y).with_scale(Vec3::new(
-        spec.width,
-        spec.height,
-        spec.width,
-    ))
+/// The ground point of a spot in Bevy space.
+fn ground(at: Spot) -> Vec3 {
+    #[allow(clippy::cast_precision_loss)]
+    Vec3::new(at.at.x, at.floor as f32 * FLOOR_HEIGHT, at.at.y)
 }
 
-fn lid_transform(at: Vec2, spec: &TowerSpec) -> Transform {
+fn body_transform(spec: &TowerSpec) -> Transform {
+    Transform::from_translation(ground(spec.at) + Vec3::Y * spec.height * 0.5)
+        .with_scale(Vec3::new(spec.width, spec.height, spec.width))
+}
+
+fn lid_transform(spec: &TowerSpec) -> Transform {
     let lid = spec.width + LID_OVERHANG;
-    Transform::from_xyz(at.x, spec.height + LID_HEIGHT * 0.5, at.y)
+    Transform::from_translation(ground(spec.at) + Vec3::Y * (spec.height + LID_HEIGHT * 0.5))
         .with_scale(Vec3::new(lid, LID_HEIGHT, lid))
 }
 
-/// The transform and material of tower parts matching `F`.
+/// The transform, material and glide of tower parts matching `F`.
 type Parts<'w, 's, F> = Query<
     'w,
     's,
     (
         &'static mut Transform,
         &'static mut MeshMaterial3d<StandardMaterial>,
+        Option<&'static mut Glide>,
     ),
     F,
 >;
 
-/// Moves and recolors one part in place.
+/// Restyles one part in place; when `glide` is set, moves it there gradually.
 fn restyle<F: bevy::ecs::query::QueryFilter>(
+    commands: &mut Commands,
     parts: &mut Parts<F>,
     entity: Entity,
-    transform: Transform,
+    target: Transform,
     material: &Handle<StandardMaterial>,
+    glide: bool,
 ) {
-    if let Ok((mut t, mut m)) = parts.get_mut(entity) {
-        *t = transform;
-        if m.0 != *material {
-            m.0 = material.clone();
-        }
+    let Ok((mut t, mut m, moving)) = parts.get_mut(entity) else {
+        return;
+    };
+    if m.0 != *material {
+        m.0 = material.clone();
+    }
+    t.scale = target.scale;
+    if let Some(mut moving) = moving {
+        moving.to = target.translation;
+    } else if glide && t.translation.distance_squared(target.translation) > 1e-6 {
+        commands.entity(entity).insert(Glide {
+            from: t.translation,
+            to: target.translation,
+            elapsed: 0.0,
+        });
+    } else {
+        t.translation = target.translation;
     }
 }
 
@@ -220,7 +206,8 @@ fn apply_feed(
     mut commands: Commands,
     feed: Option<Res<Feed>>,
     assets: Option<Res<TowerAssets>>,
-    mut grid: ResMut<Grid>,
+    mut towers: ResMut<Towers>,
+    mut bounds: ResMut<FloorBounds>,
     mut body_parts: Parts<With<Tower>>,
     mut lid_parts: Parts<(With<LidOf>, Without<Tower>)>,
     mut cameras: Query<&mut OrbitCamera>,
@@ -230,70 +217,102 @@ fn apply_feed(
     };
     let Ok(rx) = feed.0.lock() else { return };
     for _ in 0..EVENTS_PER_FRAME {
-        let event = match rx.try_recv() {
-            Ok(event) => event,
+        let (specs, glide) = match rx.try_recv() {
+            Ok(FeedEvent::Reset(specs)) => {
+                let keep: HashSet<ProcessId> = specs.iter().map(|s| s.id).collect();
+                towers.placed.retain(|id, placed| {
+                    let alive = keep.contains(id);
+                    if !alive {
+                        commands.entity(placed.body).despawn();
+                        commands.entity(placed.lid).despawn();
+                    }
+                    alive
+                });
+                if !specs.is_empty() {
+                    let laid_out = extent(&specs);
+                    bounds.set_if_neq(laid_out);
+                    if !towers.fitted {
+                        towers.fitted = true;
+                        fit(&mut cameras, laid_out);
+                    }
+                }
+                (specs, true)
+            }
+            Ok(FeedEvent::Upsert(specs)) => (specs, false),
+            Ok(FeedEvent::Remove(ids)) => {
+                for id in ids {
+                    if let Some(placed) = towers.placed.remove(&id) {
+                        commands.entity(placed.body).despawn();
+                        commands.entity(placed.lid).despawn();
+                    }
+                }
+                continue;
+            }
             Err(TryRecvError::Empty | TryRecvError::Disconnected) => return,
         };
-        match event {
-            FeedEvent::Reset { columns, towers } => {
-                for placed in grid.towers.values() {
-                    placed.despawn(&mut commands);
-                }
-                let count = u32::try_from(towers.len()).unwrap_or(u32::MAX);
-                *grid = Grid::laid_out(columns, count, grid.fitted);
-                for (slot, spec) in (0..).zip(&towers) {
-                    spawn(&mut commands, &assets, &mut grid, spec, slot);
-                }
-                if !grid.fitted && !towers.is_empty() {
-                    grid.fitted = true;
-                    if let Ok(mut orbit) = cameras.single_mut() {
-                        let corner = grid.position(0).abs() + PITCH;
-                        orbit.target = Vec3::ZERO;
-                        orbit.distance = corner.length() * 1.6;
-                        orbit.clamp_limits();
-                    }
-                }
-            }
-            FeedEvent::Upsert(specs) => {
-                for spec in &specs {
-                    if let Some(placed) = grid.towers.get(&spec.id) {
-                        let at = grid.position(placed.slot);
-                        let body = &assets.bodies[spec.category];
-                        let lid = &assets.lids[spec.category];
-                        restyle(&mut body_parts, placed.body, body_transform(at, spec), body);
-                        restyle(&mut lid_parts, placed.lid, lid_transform(at, spec), lid);
-                    } else {
-                        let slot = grid.take_slot();
-                        spawn(&mut commands, &assets, &mut grid, spec, slot);
-                    }
-                }
-            }
-            FeedEvent::Remove(ids) => {
-                for id in ids {
-                    if let Some(placed) = grid.towers.remove(&id) {
-                        placed.despawn(&mut commands);
-                        grid.free.insert(placed.slot);
-                    }
-                }
+        for spec in &specs {
+            let body = &assets.bodies[spec.category];
+            let lid = &assets.lids[spec.category];
+            if let Some(placed) = towers.placed.get(&spec.id) {
+                let (b, l) = (placed.body, placed.lid);
+                restyle(
+                    &mut commands,
+                    &mut body_parts,
+                    b,
+                    body_transform(spec),
+                    body,
+                    glide,
+                );
+                restyle(
+                    &mut commands,
+                    &mut lid_parts,
+                    l,
+                    lid_transform(spec),
+                    lid,
+                    glide,
+                );
+            } else {
+                let placed = spawn(&mut commands, &assets, spec);
+                towers.placed.insert(spec.id, placed);
+                // A newcomer past the edge grows the floor; one inside changes nothing.
+                let at = ground(spec.at).xz();
+                let grown = FloorBounds {
+                    lo: bounds.lo.min(at),
+                    hi: bounds.hi.max(at),
+                };
+                bounds.set_if_neq(grown);
             }
         }
     }
 }
 
-fn spawn(
-    commands: &mut Commands,
-    assets: &TowerAssets,
-    grid: &mut Grid,
-    spec: &TowerSpec,
-    slot: u32,
-) {
-    let at = grid.position(slot);
+/// The floor-plan extent of a full layout.
+fn extent(specs: &[TowerSpec]) -> FloorBounds {
+    let (lo, hi) = specs.iter().map(|s| ground(s.at).xz()).fold(
+        (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)),
+        |(lo, hi), p| (lo.min(p), hi.max(p)),
+    );
+    FloorBounds { lo, hi }
+}
+
+/// Points the camera at the middle of the floor plan from far enough to see all of it.
+fn fit(cameras: &mut Query<&mut OrbitCamera>, bounds: FloorBounds) {
+    let Ok(mut orbit) = cameras.single_mut() else {
+        return;
+    };
+    let centre = (bounds.lo + bounds.hi) * 0.5;
+    orbit.target = Vec3::new(centre.x, 0.0, centre.y);
+    orbit.distance = (bounds.hi - bounds.lo).length() * 0.75;
+    orbit.clamp_limits();
+}
+
+fn spawn(commands: &mut Commands, assets: &TowerAssets, spec: &TowerSpec) -> Placed {
     let lid = commands
         .spawn((
             LidOf,
             Mesh3d(assets.cube.clone()),
             MeshMaterial3d(assets.lids[spec.category].clone()),
-            lid_transform(at, spec),
+            lid_transform(spec),
         ))
         .id();
     let body = commands
@@ -301,40 +320,25 @@ fn spawn(
             Tower { id: spec.id },
             Mesh3d(assets.cube.clone()),
             MeshMaterial3d(assets.bodies[spec.category].clone()),
-            body_transform(at, spec),
+            body_transform(spec),
         ))
         .id();
-    grid.towers.insert(spec.id, Placed { body, lid, slot });
+    Placed { body, lid }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn should_reuse_the_lowest_freed_slot() {
-        let mut grid = Grid::laid_out(4, 6, false);
-        grid.free.extend([4, 1]);
-        assert_eq!(grid.take_slot(), 1);
-        assert_eq!(grid.take_slot(), 4);
-        assert_eq!(grid.take_slot(), 6);
-    }
-
-    #[test]
-    fn should_keep_every_slot_in_place_as_the_grid_grows() {
-        let mut grid = Grid::laid_out(2, 4, false);
-        let before: Vec<Vec2> = (0..4).map(|slot| grid.position(slot)).collect();
-        for _ in 0..3 {
-            grid.take_slot();
+/// Eases gliding parts to their spots.
+fn glide(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut parts: Query<(Entity, &mut Transform, &mut Glide)>,
+) {
+    for (entity, mut transform, mut moving) in &mut parts {
+        moving.elapsed += time.delta_secs();
+        let t = (moving.elapsed / GLIDE_SECONDS).min(1.0);
+        let eased = t * t * (3.0 - 2.0 * t);
+        transform.translation = moving.from.lerp(moving.to, eased);
+        if t >= 1.0 {
+            commands.entity(entity).remove::<Glide>();
         }
-        let after: Vec<Vec2> = (0..4).map(|slot| grid.position(slot)).collect();
-        assert_eq!(after, before);
-    }
-
-    #[test]
-    fn should_center_the_grid_on_the_origin() {
-        let grid = Grid::laid_out(2, 4, false);
-        let corners = [grid.position(0), grid.position(3)];
-        assert_eq!(corners[0], -corners[1]);
     }
 }

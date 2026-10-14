@@ -113,7 +113,7 @@ fn main() -> AppExit {
             towers::TowerPlugin,
         ));
     if !cli.demo {
-        app.add_systems(Update, link::show_status);
+        app.add_systems(Update, (link::show_status, link::rearrange_on_key));
     }
 
     #[cfg(feature = "dev")]

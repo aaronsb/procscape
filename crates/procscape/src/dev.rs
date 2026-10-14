@@ -14,6 +14,7 @@
 //! | `wait <frames>` | sent once that many more frames have run |
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
+//! | `rearrange` | asks the collector link for a fresh layout |
 //! | `quit` | exits the viewer |
 //!
 //! A screenshot may be written anywhere this user can write; the socket admits only this user.
@@ -42,7 +43,7 @@ use procscape_protocol::local_socket::{self, Bound};
 use crate::{
     ViewTarget,
     camera::{OrbitCamera, apply_orbit},
-    link::{Link, LinkStatus},
+    link::{Link, LinkCommand, LinkStatus},
     towers::Tower,
 };
 
@@ -268,13 +269,14 @@ fn handle_requests(
                         )
                     },
                 );
-                let link = match link.0.lock().map(|s| s.clone()) {
+                let link = match link.status.lock().map(|s| s.clone()) {
                     Ok(LinkStatus::Live {
                         collector_pid,
                         seq,
                         processes,
+                        outside,
                     }) => format!(
-                        r#"{{"state":"live","collector_pid":{collector_pid},"seq":{seq},"processes":{processes}}}"#
+                        r#"{{"state":"live","collector_pid":{collector_pid},"seq":{seq},"processes":{processes},"outside":{outside}}}"#
                     ),
                     Ok(LinkStatus::Down(reason)) => {
                         format!(r#"{{"state":"down","reason":{}}}"#, json_string(&reason))
@@ -324,6 +326,11 @@ fn handle_requests(
                     Err(e) => error_reply(&e),
                 },
                 Err(_) => error_reply("no orbit camera"),
+            }),
+            ("rearrange", "") => Some(if link.commands.send(LinkCommand::Rearrange).is_ok() {
+                ok_reply()
+            } else {
+                error_reply("no collector link to rearrange")
             }),
             ("quit", "") => {
                 exit.write(AppExit::Success);
