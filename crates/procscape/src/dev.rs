@@ -23,19 +23,27 @@
 //! | `quit` | exits the viewer |
 //!
 //! A screenshot may be written anywhere this user can write; the socket admits only this user.
+//!
+//! A viewer serving a privileged collector never has the socket open (ADR-402 decision 3):
+//! one started with `--collector-fd` never opens it, and one about to send a fallback code
+//! closes it first through the link's [`crate::peer::DevGate`]. Closing stops the accept
+//! thread, shuts down every connection already accepted, stops servicing queued requests
+//! (a screenshot already asked for is not written), and removes the socket file; if any
+//! step fails, the viewer does not link.
 
 use std::{
+    collections::HashMap,
     fmt::Write as _,
     io::{self, BufRead, BufReader, Read as _, Write as _},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use bevy::{
@@ -51,6 +59,7 @@ use crate::{
     camera::{FLY_PITCH_LIMIT, FlyCamera, FlyRequest, OrbitCamera, apply_orbit},
     inspector::BusFilter,
     link::{Link, LinkCommand, LinkStatus},
+    peer::{Closer, DevGate},
     routes::Kind,
     select::{SelectRequest, Selected, SelectedBus, bus_between},
     terminals::{Class, DrawnTerminals, TerminalStats},
@@ -65,6 +74,8 @@ const MAX_CONNECTIONS: usize = 8;
 const IDLE_TIMEOUT: Duration = Duration::from_mins(5);
 /// A request the viewer has not answered in this long gets an error reply.
 const REPLY_TIMEOUT: Duration = Duration::from_mins(1);
+/// How long closing waits for the accept thread to stop.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Starts the control socket and services its requests once per frame.
 pub struct DevControlPlugin;
@@ -72,23 +83,42 @@ pub struct DevControlPlugin;
 impl Plugin for DevControlPlugin {
     fn build(&self, app: &mut App) {
         let (tx, rx) = mpsc::channel();
-        let socket = socket_path().and_then(|path| serve(&path, tx));
-        match socket {
-            Ok(socket) => {
-                info!("dev control socket at {}", socket.0.path().display());
-                app.insert_resource(socket);
+        let stop = Arc::new(AtomicBool::new(false));
+        // The link's gate decides whether the socket may open, and holds it while it is; a
+        // viewer without a link (none is built without one) gets a gate of its own.
+        let gate = app.world().get_resource::<Link>().map_or_else(
+            || Arc::new(DevGate::open()),
+            |link| Arc::clone(&link.dev_gate),
+        );
+        let opened = gate.open_with(|| {
+            let path = socket_path()?;
+            let closer = serve(&path, tx, Arc::clone(&stop))?;
+            info!("dev control socket at {}", path.display());
+            Ok(closer)
+        });
+        // Held by the app, so the socket lives as long as it does; dropping the gate drops
+        // the bound socket, which removes its file.
+        app.insert_resource(HeldGate(gate));
+        match opened {
+            Ok(true) => {}
+            Ok(false) => {
+                stop.store(true, Ordering::SeqCst);
+                info!("no dev control socket: this viewer serves a privileged collector");
             }
             Err(e) => {
                 eprintln!("procscape: dev control socket unavailable: {e}");
                 std::process::exit(2);
             }
         }
-        app.insert_resource(Requests(Mutex::new(rx)))
-            .init_resource::<PendingWaits>()
-            .add_systems(
-                Update,
-                (handle_requests, release_waits).chain().before(apply_orbit),
-            );
+        app.insert_resource(Requests {
+            queue: Mutex::new(rx),
+            stop,
+        })
+        .init_resource::<PendingWaits>()
+        .add_systems(
+            Update,
+            (handle_requests, release_waits).chain().before(apply_orbit),
+        );
     }
 }
 
@@ -98,12 +128,33 @@ struct Request {
     reply: Sender<String>,
 }
 
+/// Requests from the socket's connections, and whether the socket was closed.
 #[derive(Resource)]
-struct Requests(Mutex<Receiver<Request>>);
+struct Requests {
+    queue: Mutex<Receiver<Request>>,
+    /// Set when the socket is closed; nothing queued is answered after it.
+    stop: Arc<AtomicBool>,
+}
 
-/// The bound socket; dropping it with the app removes the socket file.
+impl Requests {
+    /// The requests to service now: none once the socket is closed, when anything still
+    /// queued is dropped unanswered.
+    fn take(&self) -> Vec<Request> {
+        let Ok(queue) = self.queue.lock() else {
+            return Vec::new();
+        };
+        let queued: Vec<Request> = queue.try_iter().collect();
+        if self.stop.load(Ordering::SeqCst) {
+            Vec::new()
+        } else {
+            queued
+        }
+    }
+}
+
+/// The gate the socket opened through, held for the app's life.
 #[derive(Resource)]
-struct SocketFile(Bound);
+struct HeldGate(#[allow(dead_code)] Arc<DevGate>);
 
 /// Outstanding `wait` requests: start frame, frames to wait, reply.
 #[derive(Resource, Default)]
@@ -113,39 +164,118 @@ fn socket_path() -> io::Result<PathBuf> {
     local_socket::default_path("PROCSCAPE_DEV_SOCKET", "viewer-dev.sock")
 }
 
+/// Connections accepted and not yet ended, kept so closing can shut each down.
+type Accepted = Arc<Mutex<HashMap<u64, UnixStream>>>;
+
 /// Binds the socket and starts the accept loop. Fails if another viewer holds the socket.
-fn serve(path: &Path, tx: Sender<Request>) -> io::Result<SocketFile> {
+/// Returns what closes it all: see [`close`].
+fn serve(path: &Path, tx: Sender<Request>, stop: Arc<AtomicBool>) -> io::Result<Closer> {
     let bound = local_socket::bind(path)?;
     let listener = bound.listener.try_clone()?;
     let live = Arc::new(AtomicUsize::new(0));
-    thread::Builder::new()
+    let accepted: Accepted = Arc::default();
+    let (accept_stop, accept_accepted) = (Arc::clone(&stop), Arc::clone(&accepted));
+    let accept = thread::Builder::new()
         .name("dev-control".into())
         .spawn(move || {
+            let mut next = 0u64;
             for stream in listener.incoming().flatten() {
+                if accept_stop.load(Ordering::SeqCst) {
+                    return;
+                }
                 if !local_socket::peer_is_current_user(&stream)
                     || live.load(Ordering::Acquire) >= MAX_CONNECTIONS
                 {
                     continue;
                 }
+                let Ok(kept) = stream.try_clone() else {
+                    continue;
+                };
+                let id = next;
+                next += 1;
+                if let Ok(mut all) = accept_accepted.lock() {
+                    all.insert(id, kept);
+                }
                 live.fetch_add(1, Ordering::AcqRel);
                 let tx = tx.clone();
                 let conn_live = Arc::clone(&live);
+                let (conn_stop, conn_accepted) =
+                    (Arc::clone(&accept_stop), Arc::clone(&accept_accepted));
                 let spawned = thread::Builder::new()
                     .name("dev-conn".into())
                     .spawn(move || {
-                        connection(stream, &tx);
+                        connection(stream, &tx, &conn_stop);
+                        if let Ok(mut all) = conn_accepted.lock() {
+                            all.remove(&id);
+                        }
                         conn_live.fetch_sub(1, Ordering::AcqRel);
                     });
                 if spawned.is_err() {
                     live.fetch_sub(1, Ordering::AcqRel);
+                    if let Ok(mut all) = accept_accepted.lock() {
+                        all.remove(&id);
+                    }
                 }
             }
         })?;
-    Ok(SocketFile(bound))
+    let path = path.to_path_buf();
+    Ok(Box::new(move || {
+        close(bound, &path, &stop, accept, &accepted)
+    }))
 }
 
-/// Serves one client: one request per line, one reply per line, in order.
-fn connection(stream: UnixStream, tx: &Sender<Request>) {
+/// Closes the dev socket entirely: marks it stopped, so no queued request is serviced and
+/// no screenshot written; stops the accept thread, which drops its listener; shuts down
+/// every connection already accepted; removes the socket file. Any step that fails is an
+/// error, and the caller must not link to a privileged collector.
+fn close(
+    bound: Bound,
+    path: &Path,
+    stop: &AtomicBool,
+    accept: thread::JoinHandle<()>,
+    accepted: &Accepted,
+) -> io::Result<()> {
+    stop.store(true, Ordering::SeqCst);
+    // Wakes the accept thread, which sees the stop and returns.
+    let _ = UnixStream::connect(path);
+    let deadline = Instant::now() + CLOSE_TIMEOUT;
+    while !accept.is_finished() {
+        if Instant::now() > deadline {
+            return Err(io::Error::other(
+                "the dev socket's accept thread did not stop",
+            ));
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    accept
+        .join()
+        .map_err(|_| io::Error::other("the dev socket's accept thread panicked"))?;
+    let streams: Vec<UnixStream> = accepted
+        .lock()
+        .map_err(|_| io::Error::other("dev connections poisoned"))?
+        .drain()
+        .map(|(_, stream)| stream)
+        .collect();
+    for stream in streams {
+        match stream.shutdown(std::net::Shutdown::Both) {
+            Err(e) if e.kind() != io::ErrorKind::NotConnected => return Err(e),
+            _ => {}
+        }
+    }
+    drop(bound);
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(_) => Err(io::Error::other(format!(
+            "{} is still present",
+            path.display()
+        ))),
+    }
+}
+
+/// Serves one client: one request per line, one reply per line, in order, until the
+/// socket is closed.
+fn connection(stream: UnixStream, tx: &Sender<Request>, stop: &AtomicBool) {
     if stream.set_read_timeout(Some(IDLE_TIMEOUT)).is_err() {
         return;
     }
@@ -166,6 +296,9 @@ fn connection(stream: UnixStream, tx: &Sender<Request>) {
                 return;
             }
             Ok(_) => {}
+        }
+        if stop.load(Ordering::SeqCst) {
+            return;
         }
         let (reply_tx, reply_rx) = mpsc::channel();
         let request = Request {
@@ -333,6 +466,7 @@ fn link_json(link: &Link) -> String {
             seq,
             processes,
             outside,
+            ..
         }) => format!(
             r#"{{"state":"live","collector_pid":{collector_pid},"seq":{seq},"processes":{processes},"outside":{outside}}}"#
         ),
@@ -481,6 +615,33 @@ fn write_png(captured: &ScreenshotCaptured, path: &Path) -> Result<(), String> {
     image.to_rgb8().save(path).map_err(|e| e.to_string())
 }
 
+/// Captures the view to `path` and replies once it is written, unless the socket has closed
+/// by then: the frame may already show a privileged collector's view.
+fn capture(
+    commands: &mut Commands,
+    target: &ViewTarget,
+    path: PathBuf,
+    reply: Sender<String>,
+    stop: Arc<AtomicBool>,
+) {
+    commands.spawn(Screenshot(target.0.clone())).observe(
+        move |captured: On<ScreenshotCaptured>| {
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
+            let _ = reply.send(match write_png(&captured, &path) {
+                Ok(()) => format!(
+                    r#"{{"ok":true,"path":{},"width":{},"height":{}}}"#,
+                    json_string(&path.to_string_lossy()),
+                    captured.width(),
+                    captured.height(),
+                ),
+                Err(e) => error_reply(&format!("screenshot not written: {e}")),
+            });
+        },
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_requests(
     mut commands: Commands,
@@ -505,8 +666,10 @@ fn handle_requests(
         Res<BusLines>,
     ),
 ) {
-    let Ok(rx) = requests.0.lock() else { return };
-    while let Ok(Request { line, reply }) = rx.try_recv() {
+    if requests.stop.load(Ordering::SeqCst) {
+        waits.0.clear();
+    }
+    for Request { line, reply } in requests.take() {
         let (verb, args) = line.split_once(' ').unwrap_or((&line, ""));
         let args = args.trim();
         let response = match (verb, args) {
@@ -538,20 +701,12 @@ fn handle_requests(
                 Err(e) => Some(error_reply(&format!("wait: {e}"))),
             },
             ("screenshot", path) if Path::new(path).is_absolute() => {
-                let path = PathBuf::from(path);
-                let reply = reply.clone();
-                commands.spawn(Screenshot(target.0.clone())).observe(
-                    move |captured: On<ScreenshotCaptured>| {
-                        let _ = reply.send(match write_png(&captured, &path) {
-                            Ok(()) => format!(
-                                r#"{{"ok":true,"path":{},"width":{},"height":{}}}"#,
-                                json_string(&path.to_string_lossy()),
-                                captured.width(),
-                                captured.height(),
-                            ),
-                            Err(e) => error_reply(&format!("screenshot not written: {e}")),
-                        });
-                    },
+                capture(
+                    &mut commands,
+                    &target,
+                    PathBuf::from(path),
+                    reply.clone(),
+                    Arc::clone(&requests.stop),
                 );
                 None
             }
