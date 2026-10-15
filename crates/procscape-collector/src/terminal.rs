@@ -1,5 +1,11 @@
-//! Whether the collector's terminal is one only the operator can type into and read
-//! (ADR-402 decision 3 (b), revised after the implementation security review).
+//! Whether the collector's terminal is a known desktop terminal emulator or the console,
+//! rather than a multiplexer, a remote shell or a program the user installed (ADR-402
+//! decision 3 (b), revised after the implementation security reviews). This is best effort,
+//! as the operator chose: desktop terminals still expose what they show to other programs
+//! of the user (VTE terminals over the AT-SPI accessibility bus, Alacritty over its IPC
+//! socket, Konsole over D-Bus), so no terminal check stops a program of the user reading
+//! the code. `--viewer` prints no code and is the safe launch; a stronger authorization flow
+//! is #98.
 //!
 //! The fallback prints its code on the collector's terminal, so anything that can type
 //! `code` there and read the reply can take the code. Recognizing such tools by name in the
@@ -8,10 +14,10 @@
 //! its terminal: the process with a `/dev/ptmx` descriptor whose `fdinfo` names the
 //! terminal's `tty-index`. It follows only privilege relays (`sudo`, `su`, `run0`,
 //! `systemd-run`), which hold a pseudo-terminal of their own and forward the terminal on
-//! their standard input, and admits only an allowlist of plain terminal emulators, each a
+//! their standard input, and admits only an allowlist of desktop terminal emulators, each a
 //! root-owned binary in a root-owned directory. Everything else (tmux, screen, zellij,
-//! abduco, dtach, `sshd`, `script`, VS Code, kitty, `WezTerm`, Konsole with its D-Bus
-//! `sendText`, any binary the user installed) is refused. The Linux console is admitted.
+//! abduco, dtach, `sshd`, `script`, VS Code, kitty and `WezTerm` with their remote control,
+//! any binary the user installed) is refused. The Linux console is admitted.
 //!
 //! The same walk tells whether the terminal is an X client, where any client can read its
 //! keystrokes and window (ADR-402's X11 rule, on the collector's side too).
@@ -48,10 +54,14 @@ impl Tty {
     }
 }
 
-/// Plain terminal emulators: none lets another program type into it or read it back. The
+/// Known desktop terminal emulators. Admitting one is best effort: it is no multiplexer or
+/// remote shell, but other programs of the user may still read it through accessibility,
+/// IPC or D-Bus (see the module's documentation). The
 /// flag marks those that are always X clients.
 const EMULATORS: &[(&str, bool)] = &[
     ("foot", false),
+    ("konsole", false),
+    ("yakuake", false),
     ("alacritty", false),
     ("gnome-terminal-server", false),
     ("kgx", false),
@@ -165,7 +175,7 @@ pub fn judge(own: &Tty, procs: &impl Procs) -> Result<Terminal, String> {
                     .map(|&(_, x11_only)| (*pid, name, x11_only))
                     .ok_or_else(|| {
                         format!(
-                            "/dev/pts/{pts} is held by {name}, which is not a plain terminal emulator: it, or a program driving it, can type into this terminal and read it"
+                            "/dev/pts/{pts} is held by {name}, which is not a known desktop terminal emulator; multiplexers, remote shells, editors and programs of the user's own are refused"
                         )
                     })
             })
@@ -416,7 +426,6 @@ mod tests {
             "code",
             "kitty",
             "wezterm-gui",
-            "konsole",
             "conmon",
             "containerd-shim",
         ] {

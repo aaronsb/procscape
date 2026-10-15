@@ -604,13 +604,17 @@ fn admit(mut opened: Opened, launched: bool, link: &Link) -> io::Result<Opened> 
 /// How long the link waits for the window to say which display system it uses.
 const DISPLAY_WAIT: Duration = Duration::from_secs(30);
 
-/// Whether the viewer's window is an X11 one: by what winit chose, and by the environment.
-/// Waits for the window to exist; a window that never says is refused.
-fn window_is_x11(link: &Link) -> io::Result<bool> {
+/// Whether other clients may read the viewer's window: anything but a Wayland window or
+/// none (headless) by what winit chose, or X11 by the environment. Waits for the window to
+/// exist; a window that never says is refused.
+fn window_may_be_read(link: &Link) -> io::Result<bool> {
     let started = std::time::Instant::now();
     loop {
         if let Some(backend) = link.display.lock().ok().and_then(|d| *d) {
-            return Ok(backend == peer::Backend::X11 || peer::x11_session());
+            return Ok(
+                !matches!(backend, peer::Backend::Wayland | peer::Backend::Headless)
+                    || peer::x11_session(),
+            );
         }
         if started.elapsed() > DISPLAY_WAIT {
             return Err(refused(
@@ -627,9 +631,9 @@ fn window_is_x11(link: &Link) -> io::Result<bool> {
 /// one admits this viewer or the collector refuses for good.
 fn present_code(first: &Opened, link: &Link) -> io::Result<Opened> {
     peer::verify_server(&first.writer, first.collector_pid).map_err(refused)?;
-    if window_is_x11(link)? {
+    if window_may_be_read(link)? {
         return Err(refused(
-            "under X11 any client can read what is typed here and what this window shows; this viewer sends no code. Start the collector with --viewer instead",
+            "this viewer's window is not on Wayland: under X11, or a display system it cannot vouch for, other clients can read what is typed and shown; this viewer sends no code. Start the collector with --viewer instead",
         ));
     }
     link.dev_gate.close().map_err(|e| {

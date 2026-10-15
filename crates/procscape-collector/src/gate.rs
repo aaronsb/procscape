@@ -11,7 +11,9 @@
 //! A program of the user that can drive the collector's terminal could type `code` and
 //! read the reply, so the fallback is refused unless the terminal is one only the operator
 //! types into ([`crate::terminal`]): the process holding its other side, past any privilege
-//! relay, must be a plain terminal emulator, and neither it nor the login session may be X11.
+//! relay, must be a known desktop terminal emulator, and neither it nor the login session may
+//! be X11. That is best effort: such a terminal still exposes its text to other programs of
+//! the user (ADR-402, Revisions); `--viewer` prints no code.
 //! Known multiplexers anywhere in the collector's ancestry are refused as well.
 
 use std::{
@@ -279,7 +281,7 @@ pub fn ancestry() -> io::Result<Vec<String>> {
 
 /// Why the fallback must be refused in this process's terminal, if it must: standard input
 /// and output are not one terminal; a known multiplexer is among its ancestors; the
-/// terminal's other side is held by anything but a plain terminal emulator, past privilege
+/// terminal's other side is held by anything but a known desktop terminal emulator, past privilege
 /// relays; or the terminal or the login session is X11.
 #[must_use]
 pub fn refusal() -> Option<String> {

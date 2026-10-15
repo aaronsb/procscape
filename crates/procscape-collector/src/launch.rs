@@ -262,12 +262,13 @@ pub struct Launched {
 /// Copies the viewer's output to standard error line by line, `viewer: ` before each and
 /// every control character but tab replaced, until the viewer closes it.
 pub fn forward(output: std::io::PipeReader) {
-    use std::io::{BufRead, Write};
+    use std::io::{BufRead, Read, Write};
     let mut lines = std::io::BufReader::new(output);
     let mut line = Vec::new();
     loop {
         line.clear();
-        match lines.read_until(b'\n', &mut line) {
+        // A line is cut at 4 KiB; the rest follows as further lines.
+        match lines.by_ref().take(4096).read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => return,
             Ok(_) => {
                 let shown: String = String::from_utf8_lossy(&line)
