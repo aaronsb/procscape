@@ -73,6 +73,29 @@ pub struct Relation {
     pub candidate: bool,
 }
 
+/// A relation's key (ADR-200 decision 5): its two ends, `a` a pipe's writer, and its kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BusKey {
+    /// One end; for a pipe, the writer.
+    pub a: ProcessId,
+    /// The other end; for a pipe, the reader.
+    pub b: ProcessId,
+    /// What connects them.
+    pub kind: Kind,
+}
+
+impl BusKey {
+    /// The key of `relation`.
+    #[must_use]
+    pub fn of(relation: &Relation) -> Self {
+        Self {
+            a: relation.a,
+            b: relation.b,
+            kind: relation.kind,
+        }
+    }
+}
+
 /// Where a tower stands, as routing needs it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Endpoint {

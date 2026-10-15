@@ -27,11 +27,12 @@ use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use procscape_protocol::ProcessId;
 
 use crate::{
-    buses::lines::{self, BusKey, BusLine, BusLines},
+    buses::lines::{self, BusLine, BusLines},
     camera::{OrbitCamera, keyboard_free, not_flying},
     details,
     link::Link,
     palette,
+    routes::BusKey,
     select::{
         BusSelection, Focus, Panel, SelectRequest, Selected, SelectedBus, Selection, enter,
         tower_box,

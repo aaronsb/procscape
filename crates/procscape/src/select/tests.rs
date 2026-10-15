@@ -1,7 +1,9 @@
 //! Tests of [`super`].
 
 use super::*;
-use crate::buses::highlight::{Highlight, HighlightPlugin};
+use super::{bus::*, pick::*};
+use crate::{buses::lines::BusLine, camera::FlyCamera, terminals::DrawnTerminal};
+use bevy_egui::input::EguiWantsInput;
 use procscape_layout::{Point, Spot};
 
 fn size(width: f32, height: f32) -> Extent {
@@ -243,7 +245,9 @@ fn should_drop_a_press_on_a_blocked_frame() {
 /// The select plugin as the viewer wires it, with the input it reads.
 fn app() -> App {
     let mut app = App::new();
-    app.add_plugins((MinimalPlugins, SelectPlugin, HighlightPlugin))
+    app.add_plugins((MinimalPlugins, SelectPlugin))
+        .init_resource::<BusLines>()
+        .init_resource::<crate::buses::Routed>()
         .init_resource::<Assets<GizmoAsset>>()
         .init_resource::<Assets<Mesh>>()
         .insert_resource(crate::faceted::Faceted {
@@ -578,7 +582,7 @@ fn key(a: u32, b: u32) -> BusKey {
 fn highlighted(app: &mut App) -> Option<(u32, usize)> {
     let drawn: Vec<(u32, Handle<Mesh>)> = app
         .world_mut()
-        .query_filtered::<(&bevy::mesh::MeshTag, &Mesh3d), With<Highlight>>()
+        .query_filtered::<(&bevy::mesh::MeshTag, &Mesh3d), With<highlight::Highlight>>()
         .iter(app.world())
         .map(|(tag, mesh)| (tag.value, mesh.0.clone()))
         .collect();
@@ -618,7 +622,7 @@ fn should_select_every_bus_on_a_clicked_stretch_and_highlight_them_until_one_is_
     let buses = app.world().resource::<BusLines>();
     let held: Vec<BusKey> = picked.held(buses).iter().map(|&i| buses.0[i].key).collect();
     assert_eq!(held, [key(7, 8), key(7, 10)]);
-    let selection = crate::buses::highlight::colour();
+    let selection = highlight::colour();
     let tag = crate::faceted::tag_value(
         selection,
         crate::buses::pattern(Kind::Unix).bits() | crate::buses::arrows(Kind::Unix).bits(),

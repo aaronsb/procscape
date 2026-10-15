@@ -12,10 +12,9 @@
 //! trunk may hop a crossing that another runs under ([`carried`]).
 
 use bevy::prelude::*;
-use procscape_protocol::ProcessId;
 
 use crate::{
-    routes::{Group, Kind, Relation, Routing},
+    routes::{BusKey, Group, Relation, Routing},
     sweep,
 };
 
@@ -28,29 +27,6 @@ const SHARED: f32 = 0.01;
 /// crossing, which one bus of a trunk may take where another does not. Floors stand far
 /// further apart.
 const HOP: f32 = 1.0;
-
-/// A relation's key (ADR-200 decision 5): its two ends, `a` a pipe's writer, and its kind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct BusKey {
-    /// One end; for a pipe, the writer.
-    pub a: ProcessId,
-    /// The other end; for a pipe, the reader.
-    pub b: ProcessId,
-    /// What connects them.
-    pub kind: Kind,
-}
-
-impl BusKey {
-    /// The key of `relation`.
-    #[must_use]
-    pub fn of(relation: &Relation) -> Self {
-        Self {
-            a: relation.a,
-            b: relation.b,
-            kind: relation.kind,
-        }
-    }
-}
 
 /// One routed bus, as picking and its panel read it.
 #[derive(Clone, Debug, PartialEq)]

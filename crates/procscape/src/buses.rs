@@ -26,7 +26,6 @@ use crate::{
     towers::{FeedApplied, Tower},
 };
 
-pub mod highlight;
 pub mod lines;
 use lines::BusLines;
 
@@ -89,7 +88,6 @@ impl Plugin for BusPlugin {
             .init_resource::<RouteStats>()
             .init_resource::<BusStyle>()
             .init_resource::<BusLines>()
-            .add_plugins(highlight::HighlightPlugin)
             .add_systems(Update, follow.in_set(BusesRouted).after(FeedApplied));
     }
 }

@@ -8,8 +8,9 @@ use super::*;
 use crate::{
     buses::BOX_MARGIN,
     demo,
-    routes::{self, Endpoint, TRUNK_AT},
+    routes::{self, Endpoint, Kind, TRUNK_AT},
 };
+use procscape_protocol::ProcessId;
 
 fn id(pid: u32) -> ProcessId {
     ProcessId {

@@ -76,8 +76,8 @@ fn should_parse_a_fly_pose_or_off_and_refuse_the_rest() {
 #[test]
 fn should_set_the_bus_filter_only_with_a_bus_selected() {
     use crate::{
-        buses::lines::BusKey,
         inspector::BusFilter,
+        routes::BusKey,
         select::{BusSelection, SelectedBus},
     };
     let mut filter = BusFilter::default();

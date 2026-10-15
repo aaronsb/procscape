@@ -316,7 +316,7 @@ fn should_keep_a_second_panel_off_the_first_by_the_same_room_finding_rule() {
 #[test]
 fn should_clear_the_bus_filter_only_when_a_different_stretch_is_clicked() {
     use crate::{
-        buses::lines::BusKey,
+        routes::BusKey,
         routes::Kind,
         select::{BusSelection, SelectedBus},
     };

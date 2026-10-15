@@ -7,9 +7,11 @@
 //! encloses the bus's band and the whole route reads at a glance against any category's
 //! colour. A trunk is one band ruled into lanes with no lane belonging to any one bus, so on a
 //! trunk the whole trunk is recoloured where the bus runs in it. The highlight is rebuilt
-//! whenever the selection or the routing changes, and goes when the bus panel closes.
+//! whenever the selection or the routing changes, and goes when the bus panel closes. It is
+//! rebuilt in the same update as the change, before visibility and bounds are computed, so
+//! the new highlight is drawn in the frame the old one goes.
 //!
-//! [`BusSelection::held`]: crate::select::BusSelection::held
+//! [`BusSelection::held`]: super::BusSelection::held
 
 use std::collections::HashMap;
 
@@ -20,9 +22,10 @@ use crate::{
     faceted::{self, Arrows, Faceted},
     palette,
     routes::Kind,
-    select::SelectedBus,
     sweep::MeshData,
 };
+
+use super::SelectedBus;
 
 /// How far a highlight stands out from the band it covers, on every face.
 const SWELL: f32 = 0.01;
@@ -30,23 +33,6 @@ const SWELL: f32 = 0.01;
 /// Marks an entity drawing selected buses in the selection colour.
 #[derive(Component)]
 pub struct Highlight;
-
-/// Keeps the selected buses highlighted. It runs after every update, so it sees the frame's
-/// selection and routing whatever order they ran in.
-pub struct HighlightPlugin;
-
-impl Plugin for HighlightPlugin {
-    fn build(&self, app: &mut App) {
-        app.init_resource::<SelectedBus>()
-            .init_resource::<BusLines>()
-            .init_resource::<Routed>()
-            .add_systems(
-                PostUpdate,
-                highlight
-                    .run_if(resource_changed::<SelectedBus>.or_else(resource_changed::<BusLines>)),
-            );
-    }
-}
 
 /// The selection colour as sRGB bytes.
 #[must_use]
@@ -64,7 +50,7 @@ fn swell(data: &mut MeshData, by: f32) {
 }
 
 /// Redraws the selected buses' highlight, one mesh for each kind and confirmation.
-fn highlight(
+pub(super) fn highlight(
     mut commands: Commands,
     faceted: Res<Faceted>,
     mut meshes: ResMut<Assets<Mesh>>,

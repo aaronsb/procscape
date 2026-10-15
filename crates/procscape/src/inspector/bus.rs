@@ -21,8 +21,9 @@ use bevy_egui::egui;
 use procscape_protocol::ProcessId;
 
 use crate::{
-    buses::lines::{self, BusKey, BusLine},
+    buses::lines::{self, BusLine},
     legend,
+    routes::BusKey,
     routes::Kind,
 };
 
