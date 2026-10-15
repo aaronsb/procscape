@@ -391,9 +391,10 @@ mod tests {
     #[test]
     fn should_stand_a_label_at_the_rightmost_corner_in_sight() {
         let floor = (Vec2::new(10.0, 0.0), Vec2::new(50.0, 40.0));
-        // Seen from straight above, x across the screen and z down it.
+        // Seen from above, x across the screen and z down it, tilted a little so that the
+        // far corner of each side stands a little further right.
         let eye = Vec3::new(10.0, 500.0, 0.0);
-        let project = |p: Vec3| Some(Vec2::new(p.x, p.z));
+        let project = |p: Vec3| Some(Vec2::new(p.x - 0.01 * p.z, p.z));
         let all = Rect::new(-1000.0, -1000.0, 1000.0, 1000.0);
         assert_eq!(
             label_anchor(54.0, floor, eye, &project, all),
