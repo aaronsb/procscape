@@ -27,6 +27,10 @@ pub struct MeshData {
     /// Second UVs: the lanes to rule across a wide face, then the distance along the band
     /// in band widths; narrow faces and caps carry zero lanes, and caps no distance.
     pub lanes: Vec<[f32; 2]>,
+    /// Vertex colors, which carry the whole band's length in band widths in red, so the
+    /// shader can leave out a direction mark that would overrun its far end (ADR-302). Alpha
+    /// is one, so the material's own alpha holds.
+    pub lengths: Vec<[f32; 4]>,
     /// Triangle indices.
     pub indices: Vec<u32>,
 }
@@ -208,8 +212,8 @@ impl MeshData {
         // Each long face: which way it faces, its two edges as offsets in the frame, their
         // UVs, and whether it is a wide face the shader rules into lanes.
         for face in 0..4 {
-            let mut prev: Option<(u32, u32, Vec3, u32)> = None;
-            for (s, &(w, n)) in samples.iter().zip(&frames) {
+            let mut prev: Option<(u32, u32, Vec3)> = None;
+            for (k, (s, &(w, n))) in samples.iter().zip(&frames).enumerate() {
                 let (hw, hh) = (s.width * 0.5, s.height * 0.5);
                 let (normal, e0, e1, uv0, uv1, wide) = match face {
                     0 => (
@@ -245,22 +249,27 @@ impl MeshData {
                         false,
                     ),
                 };
-                let lanes = if wide { s.lanes } else { 0 };
-                // The lane count holds across each quad: where it changes, the quad arriving
-                // here closes with the count it set out with and the next starts afresh, so the
-                // shader never rules a fan of lines across a taper.
-                let closing = prev.map_or(lanes, |(_, _, _, set_out)| set_out);
-                let a = self.vertex(s.at + e0, normal, uv0, closing, s.along);
-                let b = self.vertex(s.at + e1, normal, uv1, closing, s.along);
-                if let Some((pa, pb, pn, _)) = prev {
+                // Each quad holds one lane count, the larger of its two ends', so the shader
+                // never rules a fan of lines across a taper, and a band swept either way
+                // rules a taper alike. Where the counts differ, a sample starts two quads.
+                let lanes = |s: &Sample| if wide { s.lanes } else { 0 };
+                let at = |k: usize| samples.get(k).map(lanes);
+                let closing = k.checked_sub(1).and_then(at).map(|l| l.max(lanes(s)));
+                let set_out = at(k + 1).map(|l| l.max(lanes(s)));
+                let mut ends = None;
+                if let (Some(count), Some((pa, pb, pn))) = (closing, prev) {
+                    let a = self.vertex(s.at + e0, normal, uv0, count, s.along);
+                    let b = self.vertex(s.at + e1, normal, uv1, count, s.along);
                     self.quad([pa, pb, b, a], pn + normal);
+                    ends = Some((count, a, b));
                 }
-                prev = Some(if closing == lanes {
-                    (a, b, normal, lanes)
-                } else {
-                    let a = self.vertex(s.at + e0, normal, uv0, lanes, s.along);
-                    let b = self.vertex(s.at + e1, normal, uv1, lanes, s.along);
-                    (a, b, normal, lanes)
+                prev = set_out.map(|count| match ends {
+                    Some((closed, a, b)) if closed == count => (a, b, normal),
+                    _ => (
+                        self.vertex(s.at + e0, normal, uv0, count, s.along),
+                        self.vertex(s.at + e1, normal, uv1, count, s.along),
+                        normal,
+                    ),
                 });
             }
         }
@@ -280,6 +289,9 @@ impl MeshData {
             });
             self.quad(ids, normal);
         }
+        let length = samples[samples.len() - 1].along;
+        self.lengths
+            .resize(self.positions.len(), [length, 0.0, 0.0, 1.0]);
     }
 }
 

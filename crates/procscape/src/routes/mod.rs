@@ -574,11 +574,15 @@ mod tests {
         let towers = HashMap::from([(id(1), tower(0.0, 0.0)), (id(2), tower(28.8, 39.0))]);
         let there = route(&towers, &[unix(1, 2)], TRUNK_AT);
         let back = route(&towers, &[unix(2, 1)], TRUNK_AT);
-        assert_eq!(there.strands[0].points, back.strands[0].points);
+        let mut turned = back.strands.clone();
+        turned[0].reversed = false;
+        assert_eq!(
+            there.strands, turned,
+            "only the way the relation runs differs"
+        );
         assert_eq!(
             (there.strands[0].reversed, back.strands[0].reversed),
-            (false, true),
-            "only the way the relation runs differs"
+            (false, true)
         );
         sound(&there);
     }

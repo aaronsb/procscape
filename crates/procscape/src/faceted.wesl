@@ -25,9 +25,12 @@
 // lighter tone of the bus's own color. Narrow faces and caps carry zero lanes and no
 // pattern.
 //
-// Bits 29-30 of a bus's tag pick its direction marks (faceted.rs `Arrows`): chevrons along a
-// single band, pointing the way its distance along rises, in a pale tone of the bus's
-// color on ground cleared of its pattern; a trunk carries none.
+// Bits 29-30 of a bus's tag pick its direction marks (faceted.rs `Arrows`, ADR-302): filled
+// arrowheads as ArchiMate draws them, pointing the way the distance along rises, or pairs
+// pointing apart, in a pale tone of the bus's color on ground cleared of its pattern. They
+// sit at a fixed offset and spacing from the band's origin, where its distance along is
+// zero; one that would overrun the far end, whose distance the vertex color's red carries,
+// is left out. A trunk carries none.
 
 import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
@@ -53,15 +56,15 @@ const HIDE_BOTTOM: u32 = 1u << 24u;
 const HIDE_TOP: u32 = 1u << 25u;
 const PATTERN_SHIFT: u32 = 26u;
 const ARROWS_SHIFT: u32 = 29u;
-// One direction mark per this many band widths along a band.
-const ARROW_PERIOD: f32 = 4.0;
-// How far a chevron's arms sweep back per band width across, their half thickness, the
-// half width of the clear ground around them, and how far each head of a two-way mark sits
-// from its centre, all in band widths.
-const ARROW_SWEEP: f32 = 0.7;
-const ARROW_HALF: f32 = 0.11;
-const ARROW_CLEAR: f32 = 0.26;
-const ARROW_GAP: f32 = 0.6;
+// All in band widths: the first direction mark's centre from the band's origin, and the
+// spacing of the rest; an arrowhead's length and the width of its base; how far each head
+// of a two-way mark sits from the mark's centre; and the clear ground around a head.
+const ARROW_OFFSET: f32 = 2.0;
+const ARROW_PERIOD: f32 = 8.0;
+const ARROW_LENGTH: f32 = 0.8;
+const ARROW_BASE: f32 = 0.7;
+const ARROW_GAP: f32 = 0.55;
+const ARROW_CLEAR: f32 = 0.15;
 // One repeat of a pattern, in world units.
 const PERIOD: f32 = 0.4;
 // Half the width of a stripe, and the radius of a dot, as fractions of a repeat.
@@ -125,17 +128,31 @@ fn pattern_coverage(kind: u32, q: vec2<f32>, fw: vec2<f32>) -> f32 {
     }
 }
 
-// How far this point lies from the nearest direction mark's centre line, at `p` in band
-// widths: across from the band's centre line, and along the band.
-fn arrow_distance(arrows: u32, p: vec2<f32>) -> f32 {
-    let t = (fract(p.y / ARROW_PERIOD + 0.5) - 0.5) * ARROW_PERIOD;
-    let back = ARROW_SWEEP * abs(p.x);
+// Signed distance, near enough, from a filled arrowhead centred at the origin and pointing
+// along +t; negative inside. `x` runs across the band.
+fn arrowhead(x: f32, t: f32) -> f32 {
+    let slope = ARROW_LENGTH / (ARROW_BASE * 0.5);
+    let side = (t - ARROW_LENGTH * 0.5 + abs(x) * slope) / sqrt(1.0 + slope * slope);
+    return max(side, -ARROW_LENGTH * 0.5 - t);
+}
+
+// Signed distance from the nearest direction mark at `p` in band widths (across from the
+// band's centre line, and along from its origin) on a band `length` long. A mark sits at
+// ARROW_OFFSET and every ARROW_PERIOD after it, unless it would overrun the far end.
+fn arrow_distance(arrows: u32, p: vec2<f32>, length: f32) -> f32 {
+    let index = max(round((p.y - ARROW_OFFSET) / ARROW_PERIOD), 0.0);
+    let centre = ARROW_OFFSET + index * ARROW_PERIOD;
+    let reach = ARROW_GAP + ARROW_LENGTH * 0.5;
+    if centre + reach > length {
+        return FAR;
+    }
+    let t = p.y - centre;
     switch arrows {
         case 1u: {
-            return abs(t + back);
+            return arrowhead(p.x, t);
         }
         case 2u: {
-            return min(abs(t - ARROW_GAP + back), abs(t + ARROW_GAP - back));
+            return min(arrowhead(p.x, t - ARROW_GAP), arrowhead(p.x, -t - ARROW_GAP));
         }
         default: {
             return FAR;
@@ -202,6 +219,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // distance as a pattern does.
     var marked = 0.0;
     var cleared = 0.0;
+    var length = 0.0;
+    @if(VERTEX_COLORS) {
+        length = in.color.r;
+    }
     @if(VERTEX_UVS_B) {
         let p = vec2<f32>(in.uv.x - 0.5, in.uv_b.y);
         let pw = fwidth(p);
@@ -209,8 +230,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let mark_px = 1.0 / max(max(pw.x, pw.y), 1e-6);
         let single = select(0.0, 1.0, lanes > 0.5 && lanes < 1.5)
             * smoothstep(PATTERN_PX * 0.5, PATTERN_PX, mark_px);
-        let d = arrow_distance((tag >> ARROWS_SHIFT) & 3u, p);
-        marked = (1.0 - smoothstep(ARROW_HALF - aa, ARROW_HALF + aa, d)) * single;
+        let d = arrow_distance((tag >> ARROWS_SHIFT) & 3u, p, length);
+        marked = (1.0 - smoothstep(-aa, aa, d)) * single;
         cleared = (1.0 - smoothstep(ARROW_CLEAR - aa, ARROW_CLEAR + aa, d)) * single;
     }
     let edge = max(max(edge_across, edge_up), ruled);

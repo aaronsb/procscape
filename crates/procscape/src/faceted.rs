@@ -96,17 +96,18 @@ impl Pattern {
 /// Where a bus's [`Arrows`] sit in its tag.
 const ARROWS_SHIFT: u32 = 29;
 
-/// Marks along a single band showing which way its data runs: toward the end its distance
-/// along rises to (SPEC §9). They are drawn in a pale tone of the bus's color, one every
-/// few band widths, and not on trunks, whose buses may run either way.
+/// Marks along a single band showing which way its data runs, as `ArchiMate`'s arrowheads
+/// (ADR-302): toward the end its distance along rises to. They are drawn in a pale tone of
+/// the bus's color at a fixed offset and spacing from the band's origin, and not on trunks,
+/// whose buses may run either way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Arrows {
     /// No marks: the relation has no direction.
     #[default]
     None,
-    /// Chevrons pointing the way the data runs.
+    /// Filled arrowheads pointing the way the data runs: `ArchiMate`'s flow.
     OneWay,
-    /// Pairs of chevrons pointing apart: data runs both ways.
+    /// Pairs of filled arrowheads pointing apart: `ArchiMate`'s two-way access.
     TwoWay,
 }
 
@@ -282,7 +283,7 @@ mod tests {
 
     #[test]
     fn should_keep_arrow_bits_apart_from_everything_else_in_the_tag() {
-        let taken = 0xff_ffff | HIDE_BOTTOM | HIDE_TOP | Pattern::Vertical.bits() | 7 << 26;
+        let taken = 0xff_ffff | HIDE_BOTTOM | HIDE_TOP | 7 << PATTERN_SHIFT;
         for (i, a) in [Arrows::None, Arrows::OneWay, Arrows::TwoWay]
             .iter()
             .enumerate()
@@ -320,10 +321,15 @@ mod tests {
             "return vec2<f32>(sign(normal.z) * offset.x, offset.y);".to_owned(),
             "face_plane(in.world_position.xyz - centre, in.world_normal)".to_owned(),
             format!("const ARROWS_SHIFT: u32 = {ARROWS_SHIFT}u;"),
-            "case 1u: {\n            return abs(t + back);".to_owned(),
-            "case 2u: {\n            return min(abs(t - ARROW_GAP + back), abs(t + ARROW_GAP - back));"
+            // ADR-302: arrowheads point the way the distance along rises, pairs point apart,
+            // and marks sit from the band's origin and never overrun its far end.
+            "case 1u: {\n            return arrowhead(p.x, t);".to_owned(),
+            "case 2u: {\n            return min(arrowhead(p.x, t - ARROW_GAP), arrowhead(p.x, -t - ARROW_GAP));"
                 .to_owned(),
-            "arrow_distance((tag >> ARROWS_SHIFT) & 3u, p)".to_owned(),
+            "let centre = ARROW_OFFSET + index * ARROW_PERIOD;".to_owned(),
+            "if centre + reach > length {\n        return FAR;".to_owned(),
+            "arrow_distance((tag >> ARROWS_SHIFT) & 3u, p, length)".to_owned(),
+            "length = in.color.r;".to_owned(),
             // A single band's pattern centres on its centre line.
             "q = select(q, vec2<f32>(in.uv.x - 0.5, in.uv_b.y), lanes < 1.5);".to_owned(),
         ] {

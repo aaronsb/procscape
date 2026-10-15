@@ -103,7 +103,8 @@ pub fn pattern(kind: Kind) -> Pattern {
 
 /// Appends `strand`'s band to `data`, swept from the relation's `a` end, so its distance
 /// along rises the way a pipe's data runs.
-fn sweep(data: &mut MeshData, strand: &Strand) {
+fn sweep_strand(data: &mut MeshData, strand: &Strand) {
+    debug_assert_eq!(strand.counts.len() + 1, strand.points.len());
     if !strand.reversed {
         data.sweep(&strand.points, &strand.counts, &strand.radii);
         return;
@@ -127,6 +128,7 @@ fn mesh(data: MeshData) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, data.normals)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, data.uvs)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, data.lanes)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, data.lengths)
     .with_inserted_indices(Indices::U32(data.indices))
 }
 
@@ -167,7 +169,7 @@ fn follow(
     let routing = routes::route(&ends, &relations.0, style.trunk_at);
     let mut groups: HashMap<Group, MeshData> = HashMap::new();
     for strand in &routing.strands {
-        sweep(groups.entry(strand.group).or_default(), strand);
+        sweep_strand(groups.entry(strand.group).or_default(), strand);
     }
     for (group, data) in groups {
         commands.spawn((
@@ -228,7 +230,7 @@ mod tests {
             };
             let routing = routes::route(&towers, &[pipe], TRUNK_AT);
             let mut data = MeshData::default();
-            sweep(&mut data, &routing.strands[0]);
+            sweep_strand(&mut data, &routing.strands[0]);
             let (i, _) = data
                 .lanes
                 .iter()
@@ -242,6 +244,53 @@ mod tests {
             "1 writes, so the distance rises toward 2"
         );
         assert!(far_end(2, 1) < 7.2, "2 writes, so it rises toward 1");
+    }
+
+    #[test]
+    fn should_sweep_a_reversed_strand_into_the_same_band() {
+        let (ends, relations) = demo_scene();
+        for trunk_at in [routes::TRUNK_AT, 3] {
+            let routing = routes::route(&ends, &relations, trunk_at);
+            for strand in &routing.strands {
+                let (mut there, mut back) = (MeshData::default(), MeshData::default());
+                sweep_strand(
+                    &mut there,
+                    &Strand {
+                        reversed: false,
+                        ..strand.clone()
+                    },
+                );
+                sweep_strand(
+                    &mut back,
+                    &Strand {
+                        reversed: true,
+                        ..strand.clone()
+                    },
+                );
+                // Each wide-face corner of one sweep lies on one of the other's, with the same
+                // lanes; bands far out on the floor agree to f32's precision there.
+                let wide = |m: &MeshData| -> Vec<(Vec3, f32)> {
+                    m.positions
+                        .iter()
+                        .zip(&m.lanes)
+                        .filter(|(_, l)| l[0] > 0.5)
+                        .map(|(p, l)| (Vec3::from_array(*p), l[0]))
+                        .collect()
+                };
+                let (a, b) = (wide(&there), wide(&back));
+                let covered = |from: &[(Vec3, f32)], to: &[(Vec3, f32)]| {
+                    from.iter().all(|(p, l)| {
+                        to.iter()
+                            .any(|(q, m)| p.distance(*q) < 2e-3 && (l - m).abs() < 0.5)
+                    })
+                };
+                assert!(covered(&a, &b) && covered(&b, &a), "{:?}", strand.points);
+                let length = there.lengths[0][0];
+                // Summed over hundreds of samples far out on the floor: equal to f32's
+                // precision, relative to the length.
+                assert!((back.lengths[0][0] - length).abs() < 1e-3 * length);
+            }
+        }
     }
 
     #[test]
