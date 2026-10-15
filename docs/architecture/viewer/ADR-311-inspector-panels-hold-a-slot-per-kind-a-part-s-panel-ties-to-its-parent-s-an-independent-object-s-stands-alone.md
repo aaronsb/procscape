@@ -65,7 +65,7 @@ observable:
   - "see: a click on a bus while sshd is selected opens the bus panel beside the bus and leaves sshd's process and memory panels open; the bus turns the selection colour along its whole route, and the end that is sshd is marked in the bus panel"
   - "see: a click on a trunk lists every bus it carries in collapsible sections by kind with counts, all of them in the selection colour; typing part of a process name in the filter narrows the list, the headers showing matched and total counts; choosing one entry leaves only that bus coloured and shows its details"
   - "see: hovering a stripe of the selected tower outlines it in the selection colour and shows the slice's title line; a guard stripe thinner than a pixel still picks within 3 px of its centre"
-  - "see: with a collector started privileged (ADR-402), the memory panel asks once for the pairing code the collector printed, then shows 128 bytes of any process as hex and ASCII from the region's start, with previous and next; started unprivileged, it shows bytes where the kernel allows and says the kernel refused elsewhere; under `--conceal`, it says contents are withheld"
+  - "see: with a privileged collector that started this viewer (ADR-402), the memory panel shows 128 bytes of any process as hex and ASCII from the region's start, with previous and next, and says plainly that any process can be read; started unprivileged, it shows bytes where the kernel allows and says the kernel refused elsewhere; under `--conceal`, it says contents are withheld"
   - "see: `I` docks the open panels as one column at the window's top right, process, memory, bus from the top, every hairline and the tie kept; `Esc` closes the memory panel, then the bus panel, then the selection"
   - "run: cargo test -p procscape inspector, for the slice anchors (stripe centre, merged role stripe, guard stripe, elided join), the three slots' placement order and fallbacks, the tie, the docked column's heights and the Esc order; select, for stripe and bus picking with the 6 px minimum; link, for a slice followed across a resize, an unmap, a fresh layout and Rearrange, and a bus panel's list as relations end"
   - "run: the dev socket's `select <pid> slice <address>`, `slice none`, `bus <pid> <pid> <kind>`, `bus none`, `hover <x> <y>` and `state` reporting every open slot, driving a headless capture of all three panels"
@@ -122,7 +122,7 @@ related: []
 - **Trades away:**
   - **Screen space:** up to three panels cover more of the scene, and room-finding for three can fail in a small window.
   - **Clicks:** reaching a slice takes two clicks, one on the tower and one on the stripe.
-  - **Exposure:** contents of most processes need a collector started privileged, which then reads any process its privilege reaches, root's included, for a viewer paired with a code it prints (ADR-402's trade).
+  - **Exposure:** contents of most processes need a collector started privileged, which then reads any process its privilege reaches, root's included, and serves its whole view, memory included, only to the viewer it was started for (ADR-402).
   - **Pages and disassembly:** page counts wait for the collector to read the page size. Contents are hex and ASCII only; the operator declined disassembly.
 - **One-way?** No. egui panels, screen-space lines, a colour change and dev routes; the memory reads are ADR-402's and reversible too.
 - **Probes:**
@@ -193,7 +193,7 @@ Work in flight touches this record without blocking it. Bus selection (#71) is b
    - **Window:** 128 bytes from the focused region's start, with previous and next moving 128 bytes within the region, never past either end. Each move is one request. Nothing is read until the panel is open, and nothing is read again on a timer. A "read again" button re-reads the window shown, and the panel says when the bytes were read.
    - **Display:** as hex, 16 bytes a row, with each row's offset into the region and its printable ASCII beside it. Where a read stops short at a page that cannot be read, the panel shows the bytes it got and says where and why it stopped.
    - **Withheld:** when contents are withheld, the panel says why in one line, from the collector's reason:
-     - the viewer is not paired with a privileged collector (the panel then asks for the code the collector printed at startup);
+     - (a viewer that reaches a privileged collector by path, not as the viewer it started, receives nothing at all until it gives the collector's per-launch code, ADR-402; the link says so before any panel opens)
      - the kernel refused for lack of privilege;
      - `--conceal`;
      - the region cannot be read: no read permission, a guard, a kernel page, a device or other special mapping;
@@ -302,7 +302,7 @@ The concept sheet shows all three panels open on one tower and one bus, the anch
 
 - Up to three panels cover much more of the scene, and in a small window the bus panel may end up overlapping.
 - A slice takes two clicks, and a stripe wholly inside a broken card's elided middle cannot be clicked until the region table exists.
-- Most processes' contents appear only under a privileged collector, and then carry ADR-402's exposure and its pairing step.
+- Most processes' contents appear only under a privileged collector, which then serves only the viewer it started (ADR-402), so the memory panel is unavailable to a second viewer or a script.
 - A bus coloured in a trunk shows only where the lane ruling can place it.
 - Under `--conceal`, an anonymous slice can read as unmapped while it lives on (#31).
 
