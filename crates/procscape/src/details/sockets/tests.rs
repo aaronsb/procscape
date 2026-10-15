@@ -145,7 +145,7 @@ fn should_say_none_were_in_the_last_scan_only_where_it_read_the_descriptors() {
         held(Sockets::new(ends(FdState::Cut), [])),
         [
             "Descriptors cut at the collector's limit: counts may be short.",
-            "None in the last scan: its end-piece holds its last count, 3, for up to 5 s."
+            "None found in the last scan, which stopped at the collector's limit: its end-piece holds its last count, 3, for up to 5 s."
         ]
     );
     assert_eq!(

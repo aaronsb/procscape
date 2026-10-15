@@ -149,8 +149,8 @@ const UNPLACED: &str =
 const TABLES_CUT: &str =
     "Its namespace's TCP and UDP tables were cut: network counts may be short.";
 
-/// Whether the collector read the process's descriptors in its last scan, in full or up to
-/// its limit, so that a class it found none of is known to have been empty.
+/// Whether the collector read the process's descriptors in its last scan: `Read` is complete,
+/// and `Cut` is read up to its limit, so a class found empty there may hold sockets it never reached.
 fn descriptors_read(s: &Sockets) -> bool {
     !s.concealed && !s.unreported && matches!(s.ends.fds, FdState::Read | FdState::Cut)
 }
@@ -213,8 +213,13 @@ fn terminal_text(
             }
         }
         None => out.push(if descriptors_read(s) {
+            let found = if s.ends.fds == FdState::Cut {
+                "None found in the last scan, which stopped at the collector's limit"
+            } else {
+                "None in the last scan"
+            };
             format!(
-                "None in the last scan: its end-piece holds its last count, {drawn}, for up to {LINGER_SECONDS} s."
+                "{found}: its end-piece holds its last count, {drawn}, for up to {LINGER_SECONDS} s."
             )
         } else {
             format!("Its end-piece holds its last count, {drawn}, for up to {LINGER_SECONDS} s.")
