@@ -1,7 +1,7 @@
 """ADR-311's concept sheet: the inspector's three panel slots open at once. The process's
 panel; the memory panel, a part's panel, stacked under it and tied to it, with its own hairline
 to one stripe; and the bus panel, an independent object's panel standing alone beside the bus,
-which turns the selection colour along its whole route. Accepted, not built: the values not
+which turns the selection colour along its whole route. Not built yet: the values not
 mirrored from the viewer are the record's."""
 
 from .values import (
@@ -267,10 +267,10 @@ def dock_row(svg, y):
 
 def sheet_slots():
     svg = Svg(1000, 2000)
-    header(svg, "ADR-311: the inspector's panel slots (accepted)", [
+    header(svg, "ADR-311: the inspector's panel slots", [
         "The inspector holds one panel per slot: the process; a memory slice, a part of the process, whose "
         "panel ties to the process's; and a bus, independent of the process, whose panel stands alone.",
-        "Accepted, not built yet. Hairline, panel and placement measures are ADR-309's as the viewer draws them; "
+        "Not built yet. Hairline, panel and placement measures are ADR-309's as the viewer draws them; "
         f"the {g(PICK_PX)} px pick band, the stacking, the slots and the contents window are ADR-311's and "
         "ADR-402's."])
     all_frame(svg, 134)

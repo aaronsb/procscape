@@ -1,6 +1,6 @@
 """ADR-313's concept sheet: a process and its pipes going live, ghost and revived, one pipe
 returning and one fading; the scans against the ghost life; the revival pipeline; and the one
-ghost look on every object type. Proposed, not built: every value here is the record's."""
+ghost look on every object type. Not built yet: every value here is the record's."""
 
 from .values import (
     CAT, DIM, LEADER, LIFT, PANEL_EDGE, SELECTION, TEXT, TRUNK_AT,
@@ -261,11 +261,11 @@ def looks_frame(svg, top):
 
 def sheet_ghosts():
     svg = Svg(1000, 1800)
-    header(svg, "ADR-313: stable identity and ghosts (accepted)", [
+    header(svg, "ADR-313: stable identity and ghosts", [
         "Every drawn object has an identity built from what it is, not from a pid or an address. An object "
         "that goes turns ghost, keeps its place, and is revived in place when the same identity returns, or "
         "expires after its ghost life.",
-        "Proposed, not built. Every value here is the record's. Anything that lives and dies between two "
+        "Not built yet. Every value here is the record's. Anything that lives and dies between two "
         "scans is never seen: the scan interval is the view's sampling rate."])
     y = stages_frame(svg, 134) + 12
     y = timeline_frame(svg, y) + 12
