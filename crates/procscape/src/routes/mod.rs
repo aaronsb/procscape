@@ -109,6 +109,8 @@ pub struct Strand {
     pub candidate: bool,
     /// Its kind and category.
     pub group: Group,
+    /// Which relation it draws: its index in the relations given to [`route`].
+    pub relation: usize,
 }
 
 /// A tray's edge rail: a straight box.
@@ -180,8 +182,8 @@ struct End {
     side: f32,
 }
 
-/// One route: its two ends, its group, whether the relation runs from `b` to `a`, and
-/// whether it was inferred.
+/// One route: its two ends, its group, whether the relation runs from `b` to `a`, whether it
+/// was inferred, and the relation's index.
 #[derive(Clone, Copy, Debug)]
 struct Route {
     a: End,
@@ -189,6 +191,7 @@ struct Route {
     group: Group,
     reversed: bool,
     candidate: bool,
+    relation: usize,
 }
 
 /// One routing pass: the oriented routes, their ports, and every tray's lanes.
@@ -214,8 +217,9 @@ impl<'a> Plan<'a> {
     ) -> Self {
         let routes: Vec<Route> = relations
             .iter()
-            .filter(|r| r.a != r.b && towers.contains_key(&r.a) && towers.contains_key(&r.b))
-            .map(|r| {
+            .enumerate()
+            .filter(|(_, r)| r.a != r.b && towers.contains_key(&r.a) && towers.contains_key(&r.b))
+            .map(|(relation, r)| {
                 let (a, b) = if r.a < r.b { (r.a, r.b) } else { (r.b, r.a) };
                 Route {
                     a: End {
@@ -229,6 +233,7 @@ impl<'a> Plan<'a> {
                     group: (r.kind, towers[&a].category),
                     reversed: a != r.a,
                     candidate: r.candidate,
+                    relation,
                 }
             })
             .collect();
@@ -414,6 +419,7 @@ impl<'a> Plan<'a> {
             group: r.group,
             reversed: r.reversed,
             candidate: r.candidate,
+            relation: r.relation,
         }
     }
 
