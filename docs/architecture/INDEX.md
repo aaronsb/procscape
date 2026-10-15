@@ -30,6 +30,7 @@ _Layout, rendering, interaction_
 | [ADR-301](./viewer/ADR-301-buses-run-in-floor-trays-and-hump-over-each-other-at-crossings.md) | Buses run in floor trays along the gaps and hump over each other at crossings | accepted |
 | [ADR-302](./viewer/ADR-302-bus-direction-marks-follow-archimate-s-flow-and-access-arrowheads.md) | Bus direction marks follow ArchiMate's flow and access arrowheads | accepted |
 | [ADR-303](./viewer/ADR-303-sockets-without-a-peer-end-in-terminals-shaped-by-their-class.md) | Sockets without a peer end in terminals shaped by their class | accepted |
+| [ADR-308](./viewer/ADR-308-the-strata-frame-marks-each-stratum-s-level-empty-until-its-objects-are-collected.md) | The strata frame marks each stratum's level, empty until its objects are collected | proposed |
 
 ## Security
 _Privilege, exposure of other users' data, the local socket_
