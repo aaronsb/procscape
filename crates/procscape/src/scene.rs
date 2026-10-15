@@ -28,14 +28,29 @@ impl Plugin for ScenePlugin {
                 ..default()
             })
             .init_resource::<FloorBounds>()
-            .add_systems(Startup, (spawn_floor, spawn_key_light))
+            .add_systems(Startup, (spawn_floor, spawn_lights))
             .add_systems(Update, fit_floor);
     }
 }
 
-/// Marks the camera-following key light (SPEC §13).
+/// Marks the sun: the world-fixed light that casts every shadow (SPEC §13).
 #[derive(Component)]
-pub struct KeyLight;
+pub struct Sun;
+
+/// Marks the fill: a world-fixed light from opposite the sun that casts no shadow.
+#[derive(Component)]
+pub struct Fill;
+
+/// Where the sun stands, as an orbit yaw and an elevation (about 49°), radians. Seen from the
+/// default orbit it stands to the left and a little toward the viewer, so the towers' +z faces
+/// take the sun, their +x faces the fill, and their shadows fall to the right and away, onto
+/// the floor and their neighbours.
+const SUN_AT: (f32, f32) = (-std::f32::consts::FRAC_PI_4, 0.85);
+/// The sun's illuminance: Bevy's default for a directional light.
+const SUN_LUX: f32 = 10_000.0;
+/// The fill comes from opposite the sun and lower, so every side face of a tower takes some light.
+const FILL_ELEVATION: f32 = 0.5;
+const FILL_LUX: f32 = 3_500.0;
 
 /// The floor plan's extent in Bevy `(x, z)`; the floor and grid follow it.
 #[derive(Resource, Clone, Copy, PartialEq)]
@@ -151,10 +166,19 @@ fn grid_mesh(half: Vec2, cell: f32) -> Mesh {
         .with_inserted_indices(Indices::U32((0..count).collect()))
 }
 
-fn spawn_key_light(mut commands: Commands) {
+/// A directional light shining from `yaw` and `elevation` (as an orbit's) toward the origin.
+fn shining_from(yaw: f32, elevation: f32) -> Transform {
+    let toward = Quat::from_euler(EulerRot::YXZ, yaw, -elevation, 0.0) * Vec3::Z;
+    Transform::from_translation(toward).looking_at(Vec3::ZERO, Vec3::Y)
+}
+
+/// Spawns the sun and the fill. Both stay where they are in the world whatever the camera
+/// does, so shading and shadows hold still as the view moves.
+fn spawn_lights(mut commands: Commands) {
     commands.spawn((
-        KeyLight,
+        Sun,
         DirectionalLight {
+            illuminance: SUN_LUX,
             shadow_maps_enabled: true,
             ..default()
         },
@@ -164,6 +188,230 @@ fn spawn_key_light(mut commands: Commands) {
             ..default()
         }
         .build(),
-        Transform::from_xyz(0.0, 1.0, 0.0).looking_at(Vec3::new(-0.4, 0.0, -0.6), Vec3::Y),
+        shining_from(SUN_AT.0, SUN_AT.1),
     ));
+    commands.spawn((
+        Fill,
+        DirectionalLight {
+            illuminance: FILL_LUX,
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        shining_from(SUN_AT.0 + std::f32::consts::PI, FILL_ELEVATION),
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::{
+        camera::RenderTarget,
+        ecs::system::RunSystemOnce,
+        input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
+        light::{Cascades, DirectionalLightShadowMap, cascade::build_directional_light_cascades},
+        window::WindowFocused,
+    };
+    use bevy_egui::input::EguiWantsInput;
+
+    use super::*;
+    use crate::{
+        ViewTarget,
+        camera::{FlyCamera, OrbitCamera, OrbitCameraPlugin},
+    };
+
+    /// The scene and the orbit camera as the viewer wires them, with the input they read.
+    fn app() -> App {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            ScenePlugin,
+            OrbitCameraPlugin,
+        ))
+        .add_message::<WindowFocused>()
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<AccumulatedMouseMotion>()
+        .init_resource::<AccumulatedMouseScroll>()
+        .init_resource::<EguiWantsInput>()
+        .init_resource::<DirectionalLightShadowMap>()
+        .insert_resource(ViewTarget(RenderTarget::Image(
+            Handle::<Image>::default().into(),
+        )));
+        app.update();
+        app
+    }
+
+    /// A gesture a person makes with the mouse and keyboard.
+    #[derive(Clone, Copy, Debug)]
+    enum Gesture {
+        /// A drag with this button.
+        Drag(MouseButton, Vec2),
+        /// A scroll by this many lines.
+        Scroll(f32),
+        /// `F` for one frame, entering fly mode, then a mouse look.
+        Fly(Vec2),
+    }
+
+    /// Orbit (yaw and pitch), pan, zoom, and a look around in fly mode, in that order.
+    const GESTURES: [(&str, Gesture); 5] = [
+        (
+            "yaw",
+            Gesture::Drag(MouseButton::Left, Vec2::new(140.0, 0.0)),
+        ),
+        (
+            "pitch",
+            Gesture::Drag(MouseButton::Left, Vec2::new(0.0, 60.0)),
+        ),
+        (
+            "pan",
+            Gesture::Drag(MouseButton::Right, Vec2::new(-90.0, 45.0)),
+        ),
+        ("zoom", Gesture::Scroll(2.0)),
+        ("fly", Gesture::Fly(Vec2::new(120.0, -40.0))),
+    ];
+
+    /// One frame with the input `press` sets, released afterwards.
+    fn frame(app: &mut App, press: impl FnOnce(&mut World)) {
+        press(app.world_mut());
+        app.update();
+        let world = app.world_mut();
+        world.resource_mut::<ButtonInput<MouseButton>>().reset_all();
+        world.resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        world.resource_mut::<AccumulatedMouseMotion>().delta = Vec2::ZERO;
+        world.resource_mut::<AccumulatedMouseScroll>().delta = Vec2::ZERO;
+    }
+
+    /// Makes `gesture` through the input the camera's systems read.
+    fn drive(app: &mut App, gesture: Gesture) {
+        let motion =
+            |delta| move |w: &mut World| w.resource_mut::<AccumulatedMouseMotion>().delta = delta;
+        match gesture {
+            Gesture::Drag(button, delta) => frame(app, |w| {
+                w.resource_mut::<ButtonInput<MouseButton>>().press(button);
+                motion(delta)(w);
+            }),
+            Gesture::Scroll(lines) => frame(app, |w| {
+                w.resource_mut::<AccumulatedMouseScroll>().delta = Vec2::new(0.0, lines);
+            }),
+            Gesture::Fly(delta) => {
+                frame(app, |w| {
+                    w.resource_mut::<ButtonInput<KeyCode>>()
+                        .press(KeyCode::KeyF);
+                });
+                frame(app, motion(delta));
+            }
+        }
+    }
+
+    /// The camera: its orbit, its transform, and whether it flies.
+    fn camera(app: &mut App) -> (OrbitCamera, Transform, bool) {
+        let world = app.world_mut();
+        let (orbit, at, flying) = world
+            .query::<(&OrbitCamera, &Transform, Has<FlyCamera>)>()
+            .single(world)
+            .unwrap();
+        (*orbit, *at, flying)
+    }
+
+    /// Every directional light: whether it is the sun, whether it is the fill, whether it
+    /// casts shadows, and where it stands, sun first.
+    fn lights(app: &mut App) -> Vec<(bool, bool, bool, Transform)> {
+        let world = app.world_mut();
+        let mut lights: Vec<_> = world
+            .query::<(Has<Sun>, Has<Fill>, &DirectionalLight, &GlobalTransform)>()
+            .iter(world)
+            .map(|(sun, fill, light, at)| {
+                (sun, fill, light.shadow_maps_enabled, at.compute_transform())
+            })
+            .collect();
+        lights.sort_by_key(|l| !l.0);
+        lights
+    }
+
+    /// The app loads `ScenePlugin` and `OrbitCameraPlugin` only, with no renderer, and drives
+    /// the camera through the same input systems the viewer runs: every gesture moves the
+    /// camera and leaves both lights where they stand.
+    #[test]
+    fn should_hold_every_light_still_while_the_camera_orbits_pans_zooms_and_flies() {
+        let mut app = app();
+        let start = lights(&mut app);
+        assert_eq!(start.len(), 2, "a sun and a fill");
+        assert!(
+            start[0].0 && !start[0].1 && start[0].2,
+            "the sun casts the shadows"
+        );
+        assert!(
+            !start[1].0 && start[1].1 && !start[1].2,
+            "the fill casts none"
+        );
+        for (name, gesture) in GESTURES {
+            let before = camera(&mut app);
+            drive(&mut app, gesture);
+            let after = camera(&mut app);
+            assert_ne!(after.1, before.1, "{name} moved the camera");
+            let (a, b) = (after.0, before.0);
+            let changed = match name {
+                "yaw" => (a.yaw - b.yaw).abs(),
+                "pitch" => (a.pitch - b.pitch).abs(),
+                "pan" => a.target.distance(b.target),
+                "zoom" => (a.distance - b.distance).abs(),
+                _ => {
+                    assert!(after.2, "{name} entered fly mode");
+                    after.1.rotation.angle_between(before.1.rotation)
+                }
+            };
+            assert!(
+                changed > 1e-3,
+                "{name} changed the view: {before:?} to {after:?}"
+            );
+            assert_eq!(lights(&mut app), start, "{name} moved a light");
+        }
+    }
+
+    /// Where a fixed world point falls in each of the sun's shadow cascades for the current
+    /// view, in shadow-map texels.
+    fn texels(app: &mut App, at: Vec3) -> Vec<Vec2> {
+        app.world_mut()
+            .run_system_once(build_directional_light_cascades)
+            .unwrap();
+        let world = app.world_mut();
+        let half = world.resource::<DirectionalLightShadowMap>().size as f32 * 0.5;
+        let view = world
+            .query_filtered::<Entity, With<OrbitCamera>>()
+            .single(world)
+            .unwrap();
+        let cascades = world
+            .query_filtered::<&Cascades, With<Sun>>()
+            .single(world)
+            .unwrap();
+        cascades.cascades[&view]
+            .iter()
+            .map(|c| c.clip_from_world.project_point3(at).truncate() * half)
+            .collect()
+    }
+
+    /// Bevy refits the cascades to the view every frame, but sizes each from the frustum's
+    /// shape alone and snaps it to whole texels in the light's frame. With the sun fixed, a
+    /// camera move slides each shadow map by whole texels, so shadow edges hold still rather
+    /// than swim as the view pans, turns, zooms or flies.
+    #[test]
+    fn should_slide_the_suns_shadow_maps_by_whole_texels_as_the_camera_moves() {
+        let mut app = app();
+        let probes = [Vec3::new(12.3, 0.0, -7.9), Vec3::new(-41.7, 18.0, 33.1)];
+        for (name, gesture) in GESTURES {
+            let before: Vec<Vec2> = probes.map(|p| texels(&mut app, p)).concat();
+            drive(&mut app, gesture);
+            let after: Vec<Vec2> = probes.map(|p| texels(&mut app, p)).concat();
+            assert_eq!(after.len(), before.len());
+            for (a, b) in after.iter().zip(&before) {
+                let shift = *a - *b;
+                assert!(
+                    (shift - shift.round()).abs().max_element() < 0.01,
+                    "{name} slid a shadow map by {shift} texels"
+                );
+            }
+        }
+    }
 }
