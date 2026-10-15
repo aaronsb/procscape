@@ -1,10 +1,10 @@
 //! The legend (SPEC §6, §9, §15): category swatches, the memory role colors and marks, the
 //! bus kinds, and the terminals (ADR-303), in a small translucent panel at the bottom left.
 //!
-//! Off-host connections have no shape yet: ADR-303's edge gateway is about to be replaced by
-//! a strata decision (draft, unaccepted) that sends them up to endpoints in the sky. Until
-//! that is decided the legend counts them across the landscape and the details panel per
-//! process.
+//! Off-host connections have no shape yet: ADR-303's edge gateway may be replaced by the
+//! strata decision pending in PR #62 (branch adr/landscape-strata), which sends them up to
+//! endpoints in the sky as ADR-304 there (adr-cite-ignore: not on this branch). Until that
+//! is decided the legend counts them across the landscape and the details panel per process.
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
@@ -235,12 +235,20 @@ fn arrow_row(ui: &mut egui::Ui, two_way: bool, name: &str) {
     });
 }
 
-fn show(mut contexts: EguiContexts, off_host: Res<OffHost>) -> Result {
-    legend(contexts.ctx_mut()?, *off_host);
+/// Draws the legend, its off-host row written again only when the count changes.
+fn show(
+    mut contexts: EguiContexts,
+    off_host: Res<OffHost>,
+    mut off_host_row: Local<String>,
+) -> Result {
+    if off_host.is_changed() {
+        *off_host_row = off_host_text(*off_host);
+    }
+    legend(contexts.ctx_mut()?, &off_host_row);
     Ok(())
 }
 
-fn legend(ctx: &egui::Context, off_host: OffHost) {
+fn legend(ctx: &egui::Context, off_host: &str) {
     egui::Area::new(egui::Id::new("legend"))
         .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -12.0))
         // Interactable, so egui reports the pointer over it and a click there selects nothing.
@@ -291,7 +299,7 @@ fn legend(ctx: &egui::Context, off_host: OffHost) {
                             for class in Class::ALL {
                                 terminal_row(ui, class);
                             }
-                            off_host_row(ui, &off_host_text(off_host));
+                            off_host_row(ui, off_host);
                         });
                     });
                 });
@@ -314,7 +322,7 @@ mod tests {
                 ..Default::default()
             };
             // No renderer takes the font atlas; drop it as handled.
-            ctx.run_ui(input, |ui| legend(ui.ctx(), OffHost::default()))
+            ctx.run_ui(input, |ui| legend(ui.ctx(), "off host ×0"))
                 .textures_delta
                 .clear();
         };

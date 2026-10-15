@@ -10,9 +10,10 @@
 //! its last count for [`LINGER_SECONDS`] so a socket gone for one scan does not blink.
 //!
 //! Off-host connections get no shape here: the details panel and the legend count them.
-//! ADR-303 decision 5 sends them as buses to an edge gateway, which is about to be replaced
-//! by a strata decision (draft, unaccepted) that sends off-host connections up to endpoints
-//! in the sky; nothing is built for either until that record is decided.
+//! ADR-303 decision 5 sends them as buses to an edge gateway. The strata decision pending in
+//! PR #62 (branch adr/landscape-strata), ADR-304 there (adr-cite-ignore: not on this branch),
+//! would send them up to endpoints in the sky instead; nothing is built for either until
+//! that record is decided.
 //!
 //! Terminals are placed after routing, in time linear in their number, and keep a band's
 //! gap from every band and rail in front of the face: where one comes closer the floor run

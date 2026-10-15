@@ -275,7 +275,7 @@ mod tests {
                 "Descriptors not yet read: the collector has not scanned it since it started or changed."
             ]
         );
-        // Not yet read keeps what the ends count (ADR-201 decision 5).
+        // Not yet read keeps what the ends count.
         assert_eq!(
             notes_of(Ends {
                 relations_left: 2,
