@@ -352,6 +352,21 @@ fn should_clear_on_escape_while_orbiting_but_not_while_flying() {
 }
 
 #[test]
+fn should_leave_the_selection_alone_on_escape_while_a_panel_has_the_keyboard() {
+    let (mut app, selection) = selected_app();
+    crate::camera::take_keyboard(&mut app);
+    press_escape(&mut app);
+    assert_eq!(
+        app.world().resource::<Selected>().0,
+        Some(selection),
+        "Esc belongs to the text box"
+    );
+    crate::camera::return_keyboard(&mut app);
+    press_escape(&mut app);
+    assert_eq!(app.world().resource::<Selected>().0, None);
+}
+
+#[test]
 fn should_not_select_a_tower_the_feed_spawns_in_the_same_frame() {
     use crate::{
         faceted::Faceted,

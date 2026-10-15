@@ -39,7 +39,7 @@ use crate::{
         BusesRouted,
         lines::{self, BusKey, BusLine, BusLines},
     },
-    camera::{CameraControl, FlyCamera, OrbitCamera, not_flying},
+    camera::{CameraControl, FlyCamera, OrbitCamera, keyboard_free, not_flying},
     palette,
     routes::Kind,
     terminals::{Class, DrawnTerminal, DrawnTerminals},
@@ -181,7 +181,7 @@ impl Plugin for SelectPlugin {
                 Update,
                 (
                     // `Esc` while flying is the camera's: it leaves fly mode.
-                    clear_on_escape.run_if(not_flying),
+                    clear_on_escape.run_if(not_flying).run_if(keyboard_free),
                     click,
                     apply_requests,
                 )

@@ -472,7 +472,6 @@ fn should_dock_and_float_the_panel_on_its_key() {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .init_resource::<ButtonInput<KeyCode>>()
-        .init_resource::<EguiWantsInput>()
         .init_resource::<Docked>()
         .add_systems(Update, toggle_dock);
     assert_eq!(

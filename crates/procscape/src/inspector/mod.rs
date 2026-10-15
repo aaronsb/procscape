@@ -23,12 +23,12 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui, input::EguiWantsInput};
+use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use procscape_protocol::ProcessId;
 
 use crate::{
     buses::lines::{self, BusKey, BusLine, BusLines},
-    camera::{OrbitCamera, not_flying},
+    camera::{OrbitCamera, keyboard_free, not_flying},
     details,
     link::Link,
     palette,
@@ -80,7 +80,7 @@ impl Plugin for InspectorPlugin {
             .add_systems(
                 Update,
                 (
-                    toggle_dock.run_if(not_flying),
+                    toggle_dock.run_if(not_flying).run_if(keyboard_free),
                     clear_filter.run_if(resource_changed::<SelectedBus>),
                 ),
             )
@@ -251,12 +251,8 @@ pub fn sight_of(camera: &Camera, view: &GlobalTransform, anchor: Vec3, viewport:
     )
 }
 
-fn toggle_dock(
-    keys: Res<ButtonInput<KeyCode>>,
-    egui: Res<EguiWantsInput>,
-    mut docked: ResMut<Docked>,
-) {
-    if keys.just_pressed(DOCK_KEY) && !egui.wants_any_keyboard_input() {
+fn toggle_dock(keys: Res<ButtonInput<KeyCode>>, mut docked: ResMut<Docked>) {
+    if keys.just_pressed(DOCK_KEY) {
         docked.0 = !docked.0;
     }
 }
