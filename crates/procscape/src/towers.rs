@@ -24,7 +24,7 @@ use std::{
 
 use bevy::{mesh::MeshTag, prelude::*};
 use procscape_layout::{FLOOR_HEIGHT, Family, Spot, UpperFloor};
-use procscape_protocol::ProcessId;
+use procscape_protocol::{Ends, ProcessId};
 
 use crate::{
     buses::Relations,
@@ -36,6 +36,7 @@ use crate::{
     scene::FloorBounds,
     slabs::UpperFloors,
     slots::Stack,
+    terminals::SocketEnds,
     tower_parts::{Finish, Part, parts},
 };
 
@@ -80,6 +81,8 @@ pub enum FeedEvent {
     Families(Vec<Family>),
     /// Every relation between processes, whenever any changes.
     Relations(Vec<Relation>),
+    /// Every process's ends that have something to say, whenever any changes.
+    Ends(Vec<(ProcessId, Ends)>),
 }
 
 /// The channel a feed writes into.
@@ -329,6 +332,7 @@ fn apply_feed(
     mut floors: ResMut<UpperFloors>,
     mut families: ResMut<Families>,
     mut relations: ResMut<Relations>,
+    mut ends: ResMut<SocketEnds>,
     mut roots: Roots,
     mut boxes: Boxes,
     mut names: Query<&mut Name, With<Tower>>,
@@ -377,6 +381,10 @@ fn apply_feed(
             }
             Ok(FeedEvent::Relations(list)) => {
                 relations.set_if_neq(Relations(list));
+                continue;
+            }
+            Ok(FeedEvent::Ends(list)) => {
+                ends.set_if_neq(SocketEnds(list.into_iter().collect()));
                 continue;
             }
             Err(TryRecvError::Empty | TryRecvError::Disconnected) => return,
@@ -550,7 +558,8 @@ mod tests {
             .init_resource::<FloorBounds>()
             .init_resource::<UpperFloors>()
             .init_resource::<Families>()
-            .init_resource::<crate::buses::Relations>();
+            .init_resource::<crate::buses::Relations>()
+            .init_resource::<SocketEnds>();
         for events in batches {
             for e in events {
                 tx.send(e).unwrap();

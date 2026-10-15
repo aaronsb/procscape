@@ -1,11 +1,14 @@
-//! Labels (SPEC §8, §14): a process's name over its lid, and `family ×N` over each hull.
+//! Labels (SPEC §8, §14): a process's name over its lid, `family ×N` over each hull, and
+//! each terminal's ports or count over its end-piece (ADR-303).
 //!
 //! Labels are drawn in screen space with egui each frame. A process label fades out between
 //! 90 and 140 units from the camera; a tower inside a hull shows its label only within 45,
-//! since the hull's label names it. Hull labels reach farther. The selected tower's label is
-//! always drawn in full and placed first. Otherwise nearer labels win: a label that would
-//! overlap one already placed is skipped, and the same text is drawn at most once per 120
-//! pixels.
+//! since the hull's label names it. Hull labels reach farther. A terminal is labelled within
+//! 45 of the camera, and every terminal of the selected process at any distance. The selected
+//! tower's label is always drawn in full and placed first, then its terminals'. Otherwise
+//! process and hull labels are placed before terminal labels, and among each nearer labels
+//! win: a label that would overlap one already placed is skipped, and the same text is drawn
+//! at most once per 120 pixels.
 //!
 //! Text is laid out without a color, so egui's layout cache keeps each galley across frames
 //! while the fade changes; the color and fade are applied when painting.
@@ -23,6 +26,7 @@ use crate::{
     hulls::HullLabels,
     palette,
     select::Selected,
+    terminals::TerminalLabels,
     towers::{Extent, Tower},
 };
 
@@ -32,6 +36,13 @@ const TOWER_FADE: (f32, f32) = (90.0, 140.0);
 const MEMBER_REACH: f32 = 45.0;
 /// Hull labels fade between these distances.
 const HULL_FADE: (f32, f32) = (250.0, 400.0);
+/// Terminals are labelled this close.
+const TERMINAL_REACH: f32 = 45.0;
+/// Added to a terminal label's distance so it is placed after every process and hull label.
+const TERMINAL_DEPTH: f32 = 1.0e7;
+/// Added to the selected process's terminal labels' distance so they are placed before every
+/// label but the selected tower's own.
+const SELECTED_TERMINAL_DEPTH: f32 = -1.0e6;
 /// The same text is drawn at most once within this many pixels.
 const REPEAT_PX: f32 = 120.0;
 /// Space kept clear around each label.
@@ -43,6 +54,7 @@ const CULL_PX: f32 = 200.0;
 const LIFT: f32 = 0.6;
 const TOWER_FONT: f32 = 12.0;
 const HULL_FONT: f32 = 14.0;
+const TERMINAL_FONT: f32 = 11.0;
 
 /// Draws the labels every frame.
 pub struct LabelPlugin;
@@ -120,6 +132,16 @@ fn tower_label(distance: f32, selected: bool, hulled: bool) -> Option<(f32, f32)
     (alpha > 0.0 && (distance < MEMBER_REACH || !hulled)).then_some((distance, alpha))
 }
 
+/// A terminal label's placement depth at `distance`, or `None` when it is not drawn: the
+/// selected process's are placed right after its tower's label, at any distance; others
+/// within [`TERMINAL_REACH`], after every process and hull label.
+fn terminal_label(distance: f32, selected: bool) -> Option<f32> {
+    if selected {
+        return Some(SELECTED_TERMINAL_DEPTH + distance);
+    }
+    (distance < TERMINAL_REACH).then_some(TERMINAL_DEPTH + distance)
+}
+
 fn text_hash(text: &str) -> u64 {
     let mut h = DefaultHasher::new();
     text.hash(&mut h);
@@ -154,6 +176,7 @@ fn draw(
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
     towers: Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
     hulls: Res<HullLabels>,
+    terminals: Res<TerminalLabels>,
     selected: Res<Selected>,
     mut scratch: Local<Scratch>,
 ) -> Result {
@@ -235,6 +258,13 @@ fn draw(
         }
     }
 
+    for l in &terminals.0 {
+        let chosen = selected.0.is_some_and(|s| s.id == l.id);
+        if let Some(depth) = terminal_label(eye.distance(l.anchor), chosen) {
+            consider(&l.text, l.anchor, depth, l.category, 1.0, TERMINAL_FONT);
+        }
+    }
+
     place(slots, order, placed);
     let painter = ctx.layer_painter(egui::LayerId::background());
     for &i in placed.iter() {
@@ -299,6 +329,21 @@ mod tests {
         assert!((fade(80.0, TOWER_FADE) - 1.0).abs() < 1e-6);
         assert!((fade(115.0, TOWER_FADE) - 0.5).abs() < 1e-6);
         assert!(fade(150.0, TOWER_FADE).abs() < 1e-6);
+    }
+
+    #[test]
+    fn should_label_terminals_within_reach_after_others_and_the_selected_ones_anywhere() {
+        assert_eq!(terminal_label(44.0, false), Some(1.0e7 + 44.0));
+        assert_eq!(terminal_label(46.0, false), None);
+        let chosen = terminal_label(500.0, true).expect("the selected process's, anywhere");
+        assert!(
+            chosen > f32::NEG_INFINITY,
+            "after the selected tower's own label"
+        );
+        assert!(
+            chosen < 0.0,
+            "before every other label, whose depth is a distance"
+        );
     }
 
     #[test]

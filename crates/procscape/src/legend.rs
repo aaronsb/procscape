@@ -1,11 +1,24 @@
-//! The legend (SPEC §6, §9, §15): category swatches, the memory role colors and marks, and
-//! the bus kinds, in a small translucent panel at the bottom left.
+//! The legend (SPEC §6, §9, §15): category swatches, the memory role colors and marks, the
+//! bus kinds, and the terminals (ADR-303), in a small translucent panel at the bottom left.
+//!
+//! Off-host connections have no shape yet: ADR-303's edge gateway is about to be replaced by
+//! a strata decision (draft, unaccepted) that sends them up to endpoints in the sky. Until
+//! that is decided the legend counts them across the landscape and the details panel per
+//! process.
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use procscape_protocol::classify::Role;
 
-use crate::{buses, cards::Mark, category, faceted::Pattern, palette, routes::Kind};
+use crate::{
+    buses,
+    cards::Mark,
+    category,
+    faceted::Pattern,
+    palette,
+    routes::Kind,
+    terminals::{CLOUD_GREY, Class, OffHost},
+};
 
 /// Draws the legend every frame.
 pub struct LegendPlugin;
@@ -120,6 +133,82 @@ fn inked_row(
     });
 }
 
+/// One bus kind's row: its pattern in a lighter tone of the neutral ground, as a bus draws it.
+pub(crate) fn bus_row(ui: &mut egui::Ui, kind: Kind) {
+    let ground = MARK_GROUND.to_array();
+    let ink = color32(buses::ink([ground[0], ground[1], ground[2]]));
+    inked_row(ui, MARK_GROUND, buses::pattern(kind), ink, kind.label());
+}
+
+/// Paints a terminal class's icon in `rect` as the end-piece is seen from the default view:
+/// a filled circle on a stub, a dashed square, or grey lobes.
+fn terminal_icon(painter: &egui::Painter, rect: egui::Rect, class: Class) {
+    let c = rect.center();
+    match class {
+        Class::Listening => {
+            let stub = egui::Stroke::new(3.0, MARK_GROUND);
+            painter.line_segment([egui::pos2(rect.left(), c.y), c], stub);
+            painter.circle_filled(egui::pos2(c.x + 1.0, c.y), 4.0, BALL_ICON);
+        }
+        Class::Unpaired => {
+            let ground = MARK_GROUND.to_array();
+            let ink = color32(buses::ink([ground[0], ground[1], ground[2]]));
+            let square = rect.shrink(1.0);
+            let corners = [
+                square.left_top(),
+                square.right_top(),
+                square.right_bottom(),
+                square.left_bottom(),
+                square.left_top(),
+            ];
+            for side in corners.windows(2) {
+                painter.extend(egui::Shape::dashed_line(
+                    side,
+                    egui::Stroke::new(1.4, ink),
+                    3.0,
+                    2.0,
+                ));
+            }
+        }
+        Class::Unplaced => {
+            let [r, g, b] = CLOUD_GREY;
+            let lobe = egui::Color32::from_rgba_unmultiplied(r, g, b, 170);
+            painter.circle_filled(egui::pos2(c.x - 2.0, c.y + 1.0), 3.2, lobe);
+            painter.circle_filled(egui::pos2(c.x + 2.2, c.y + 0.5), 3.4, lobe);
+            painter.circle_filled(egui::pos2(c.x, c.y - 1.5), 3.0, lobe);
+        }
+    }
+}
+
+/// The listening ball's icon fill: a light neutral, as a lit ball reads on the panel.
+const BALL_ICON: egui::Color32 = egui::Color32::from_rgb(0xc8, 0xd0, 0xd8);
+
+/// One terminal class's row: its icon and its name.
+pub(crate) fn terminal_row(ui: &mut egui::Ui, class: Class) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        terminal_icon(ui.painter(), rect, class);
+        ui.label(egui::RichText::new(class.label()).size(11.0));
+    });
+}
+
+/// The off-host row: no icon, since off-host connections have no shape yet (see the module
+/// docs), so the row keeps the icon's space empty.
+pub(crate) fn off_host_row(ui: &mut egui::Ui, name: &str) {
+    ui.horizontal(|ui| {
+        ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        ui.label(egui::RichText::new(name).size(11.0));
+    });
+}
+
+/// The off-host row's text in the legend: the landscape's count, and where to read it.
+fn off_host_text(off: OffHost) -> String {
+    format!(
+        "off host ×{} from {} processes, in details",
+        off.connections, off.processes
+    )
+}
+
 /// One row showing a bus's direction marks as `ArchiMate` draws them (ADR-302): a filled
 /// arrowhead pointing right, or two pointing apart.
 fn arrow_row(ui: &mut egui::Ui, two_way: bool, name: &str) {
@@ -148,12 +237,12 @@ fn arrow_row(ui: &mut egui::Ui, two_way: bool, name: &str) {
     });
 }
 
-fn show(mut contexts: EguiContexts) -> Result {
-    legend(contexts.ctx_mut()?);
+fn show(mut contexts: EguiContexts, off_host: Res<OffHost>) -> Result {
+    legend(contexts.ctx_mut()?, *off_host);
     Ok(())
 }
 
-fn legend(ctx: &egui::Context) {
+fn legend(ctx: &egui::Context, off_host: OffHost) {
     egui::Area::new(egui::Id::new("legend"))
         .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -12.0))
         // Interactable, so egui reports the pointer over it and a click there selects nothing.
@@ -191,13 +280,20 @@ fn legend(ctx: &egui::Context) {
                             }
                             ui.add_space(4.0);
                             ui.label(egui::RichText::new("Buses").strong().size(11.0));
-                            let ground = MARK_GROUND.to_array();
-                            let ink = color32(buses::ink([ground[0], ground[1], ground[2]]));
                             for kind in Kind::ALL {
-                                inked_row(ui, MARK_GROUND, buses::pattern(kind), ink, kind.label());
+                                bus_row(ui, kind);
                             }
                             arrow_row(ui, false, "pipe: one way");
                             arrow_row(ui, true, "socket: both ways");
+                            let ground = MARK_GROUND.to_array();
+                            let ink = color32(buses::ink([ground[0], ground[1], ground[2]]));
+                            inked_row(ui, MARK_GROUND, Pattern::Dots, ink, "inferred: no marks");
+                            ui.add_space(4.0);
+                            ui.label(egui::RichText::new("Terminals").strong().size(11.0));
+                            for class in Class::ALL {
+                                terminal_row(ui, class);
+                            }
+                            off_host_row(ui, &off_host_text(off_host));
                         });
                     });
                 });
@@ -220,13 +316,25 @@ mod tests {
                 ..Default::default()
             };
             // No renderer takes the font atlas; drop it as handled.
-            ctx.run_ui(input, |ui| legend(ui.ctx()))
+            ctx.run_ui(input, |ui| legend(ui.ctx(), OffHost::default()))
                 .textures_delta
                 .clear();
         };
         pass(Vec::new());
         pass(vec![egui::Event::PointerMoved(at)]);
         ctx.is_pointer_over_egui()
+    }
+
+    #[test]
+    fn should_count_off_host_connections_in_the_legend() {
+        let off = OffHost {
+            connections: 37,
+            processes: 4,
+        };
+        assert_eq!(
+            off_host_text(off),
+            "off host ×37 from 4 processes, in details"
+        );
     }
 
     #[test]

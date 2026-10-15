@@ -7,9 +7,15 @@
 //! and between those, exited processes leave and newcomers join their own groups. Each
 //! applied frame becomes [`FeedEvent`]s for the tower system; the main thread never decodes
 //! protocol data or lays anything out. When the collector is unreachable the thread retries.
+//!
+//! Relations and ends (ADR-200) are mirrored too, from the snapshot and each delta's new,
+//! changed and ended relations and changed ends. The scene gets every relation as a bus,
+//! through the same [`FeedEvent::Relations`] the demo sends, only when what routing sees
+//! changes: a relation's object count moves the details panel and nothing else, so it never
+//! reroutes the landscape. The ends go to the terminals ([`FeedEvent::Ends`]) when any change.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     io::{self, BufReader},
     sync::{
         Arc, Mutex,
@@ -22,8 +28,8 @@ use std::{
 use bevy::prelude::*;
 use procscape_layout::{Family, Node, Placement, UpperFloor};
 use procscape_protocol::{
-    ClientFrame, Delta, MapState, PROTOCOL_VERSION, PathId, ProcessId, ProcessRecord, ServerFrame,
-    Snapshot,
+    ClientFrame, Delta, Ends, MapState, PROTOCOL_VERSION, PathId, ProcessId, ProcessRecord,
+    Relation, RelationKey, RelationKind, ServerFrame, Snapshot,
     framing::{self, MAX_FRAME},
     local_socket,
 };
@@ -31,8 +37,9 @@ use procscape_protocol::{
 use crate::{
     cards::{self, Card},
     category,
-    details::{self, Details, DetailsSlot},
+    details::{self, Details, DetailsSlot, Sockets},
     palette,
+    routes::{self, Kind},
     slots::{Layout, Stacked},
     towers::{FeedEvent, TowerSpec},
 };
@@ -103,6 +110,35 @@ struct Mirror {
     /// Membership may have changed since `families` was computed: a process arrived,
     /// exited, was renamed or was reparented.
     families_stale: bool,
+    /// Relations as they stand, by key.
+    relations: BTreeMap<RelationKey, Relation>,
+    /// Each process's ends that have something to say.
+    ends: HashMap<ProcessId, Ends>,
+    /// Buses last sent to the scene.
+    buses: Vec<routes::Relation>,
+    /// The ends changed since they were last sent.
+    ends_stale: bool,
+}
+
+/// The bus kind a relation's kind is drawn as.
+fn kind(kind: RelationKind) -> Kind {
+    match kind {
+        RelationKind::Unix => Kind::Unix,
+        RelationKind::Pipe => Kind::Pipe,
+        RelationKind::Inet => Kind::Inet,
+        RelationKind::Shared => Kind::Shared,
+    }
+}
+
+/// A relation as routing sees it: its ends in the collector's order, so a pipe's writer is
+/// `a` (ADR-302), its kind, and whether it was inferred.
+fn bus(relation: &Relation) -> routes::Relation {
+    routes::Relation {
+        a: relation.a,
+        b: relation.b,
+        kind: kind(relation.kind),
+        candidate: relation.candidate,
+    }
 }
 
 impl Mirror {
@@ -118,8 +154,51 @@ impl Mirror {
         selected: Option<ProcessId>,
         users: &HashMap<u32, String>,
     ) -> Option<Details> {
-        let record = self.processes.get(&selected?)?;
-        Some(Details::new(record, |id| self.path(id), users))
+        let id = selected?;
+        let record = self.processes.get(&id)?;
+        let mut details = Details::new(record, |id| self.path(id), users);
+        details.sockets = Sockets::new(
+            self.ends.get(&id).cloned().unwrap_or_default(),
+            self.relations
+                .values()
+                .filter(|r| r.a == id || r.b == id)
+                .map(|r| (kind(r.kind), r.count, r.candidate)),
+        );
+        Some(details)
+    }
+
+    /// Takes a snapshot's relations and ends in place of the mirrored ones.
+    fn take_relations(&mut self, relations: Vec<Relation>, ends: Vec<(ProcessId, Ends)>) {
+        self.relations = relations.into_iter().map(|r| (r.key(), r)).collect();
+        self.ends = ends.into_iter().filter(|(_, e)| !e.is_empty()).collect();
+        self.ends_stale = true;
+    }
+
+    /// The buses and the ends, each when it differs from what was last sent. A relation
+    /// whose end the mirror no longer holds is left out: the collector ends it in the same
+    /// delta, so this only guards a stream that broke that promise.
+    fn relations_changed(&mut self) -> [Option<FeedEvent>; 2] {
+        let buses: Vec<routes::Relation> = self
+            .relations
+            .values()
+            .filter(|r| self.processes.contains_key(&r.a) && self.processes.contains_key(&r.b))
+            .map(bus)
+            .collect();
+        let buses = (buses != self.buses).then(|| {
+            self.buses.clone_from(&buses);
+            FeedEvent::Relations(buses)
+        });
+        let ends = std::mem::take(&mut self.ends_stale).then(|| {
+            let mut ends: Vec<(ProcessId, Ends)> = self
+                .ends
+                .iter()
+                .filter(|(id, _)| self.processes.contains_key(id))
+                .map(|(id, e)| (*id, e.clone()))
+                .collect();
+            ends.sort_unstable_by_key(|(id, _)| *id);
+            FeedEvent::Ends(ends)
+        });
+        [buses, ends]
     }
 
     /// A process's memory cards; none when its map is empty or unreadable.
@@ -315,6 +394,7 @@ impl Mirror {
         self.seq = snapshot.seq;
         self.paths = snapshot.paths;
         self.processes = fresh;
+        self.take_relations(snapshot.relations, snapshot.ends);
         self.families_stale = true;
         let mut specs = self.settle(added);
         specs.extend(survivors.into_iter().filter_map(|id| self.spec(id)));
@@ -369,6 +449,22 @@ impl Mirror {
             self.processes.remove(id);
             self.placement.remove(*id);
             self.layouts.remove(id);
+            self.ends_stale |= self.ends.remove(id).is_some();
+        }
+        // Processes before relations, so every relation joins two processes held here.
+        for relation in delta.relations {
+            self.relations.insert(relation.key(), relation);
+        }
+        for key in &delta.relations_ended {
+            self.relations.remove(key);
+        }
+        for (id, ends) in delta.ends {
+            self.ends_stale = true;
+            if ends.is_empty() {
+                self.ends.remove(&id);
+            } else {
+                self.ends.insert(id, ends);
+            }
         }
         self.seq = delta.seq;
         Applied {
@@ -468,6 +564,7 @@ fn stream(
                     .into_iter()
                     .map(|p| (p.info.id, p))
                     .collect();
+                mirror.take_relations(snapshot.relations, snapshot.ends);
                 laid_out = true;
                 synced = true;
                 send_all(feed, mirror.relayout())
@@ -507,6 +604,7 @@ fn stream(
         if !alive
             || (rearrange && !send_all(feed, mirror.relayout()))
             || !send_all(feed, mirror.layers_changed().into_iter().flatten())
+            || !send_all(feed, mirror.relations_changed().into_iter().flatten())
         {
             return Ok(());
         }
@@ -835,26 +933,221 @@ mod tests {
         assert!(check_version(2).is_err());
     }
 
-    /// Relations and ends travel in protocol 3; this viewer decodes them and draws nothing
-    /// from them yet, so a delta carrying them applies like any other.
-    #[test]
-    fn should_decode_and_ignore_relations_and_ends() {
-        use procscape_protocol::{Ends, Relation, RelationKind};
+    fn relation(a: u32, b: u32, kind: RelationKind, count: u32, candidate: bool) -> Relation {
+        Relation {
+            a: pid(a),
+            b: pid(b),
+            kind,
+            count,
+            candidate,
+        }
+    }
+
+    fn route(a: u32, b: u32, kind: Kind, candidate: bool) -> routes::Relation {
+        routes::Relation {
+            a: pid(a),
+            b: pid(b),
+            kind,
+            candidate,
+        }
+    }
+
+    /// A mirror of init, a shell, the shell's two tools and a browser, laid out.
+    fn desktop() -> Mirror {
         let mut mirror = Mirror::default();
-        mirror.processes.insert(pid(1), record(1, None, "systemd"));
+        for r in [
+            record(1, None, "systemd"),
+            record(2, Some(1), "zsh"),
+            record(3, Some(2), "cat"),
+            record(4, Some(2), "grep"),
+            record(5, Some(1), "firefox"),
+        ] {
+            mirror.processes.insert(r.info.id, r);
+        }
         mirror.relayout();
-        let relation = Relation {
-            a: pid(1),
-            b: pid(2),
-            kind: RelationKind::Pipe,
-            count: 1,
-            candidate: false,
+        mirror
+    }
+
+    /// The relations of [`desktop`]: the shell writes to cat, grep writes to the shell, the
+    /// browser talks to init over a unix socket and to the shell over an inferred UDP pair.
+    fn desktop_relations() -> Vec<Relation> {
+        vec![
+            relation(1, 5, RelationKind::Unix, 2, false),
+            relation(2, 3, RelationKind::Pipe, 1, false),
+            relation(2, 5, RelationKind::Inet, 1, true),
+            relation(4, 2, RelationKind::Pipe, 1, false),
+        ]
+    }
+
+    fn listening(unix: u32, inet: u32) -> Ends {
+        Ends {
+            listening: procscape_protocol::Listening { unix, inet },
+            ..Ends::default()
+        }
+    }
+
+    #[test]
+    fn should_send_a_snapshots_relations_as_buses_and_its_ends_to_the_terminals() {
+        let mut mirror = desktop();
+        mirror.take_relations(
+            desktop_relations(),
+            vec![
+                (pid(1), listening(3, 0)),
+                (pid(3), Ends::default()),
+                (pid(5), Ends::not_yet_read()),
+            ],
+        );
+        let [
+            Some(FeedEvent::Relations(buses)),
+            Some(FeedEvent::Ends(ends)),
+        ] = mirror.relations_changed()
+        else {
+            panic!("a snapshot sends its relations and ends");
         };
+        assert_eq!(
+            buses,
+            [
+                route(1, 5, Kind::Unix, false),
+                route(2, 3, Kind::Pipe, false),
+                route(2, 5, Kind::Inet, true),
+                route(4, 2, Kind::Pipe, false),
+            ],
+            "every kind maps to its bus, in key order"
+        );
+        assert_eq!(
+            ends,
+            [(pid(1), listening(3, 0)), (pid(5), Ends::not_yet_read())],
+            "ends with nothing to say are left out"
+        );
+        assert!(
+            mirror.relations_changed().iter().all(Option::is_none),
+            "nothing changed since"
+        );
+    }
+
+    #[test]
+    fn should_add_and_end_buses_from_a_delta_and_take_its_ends_whole() {
+        let mut mirror = desktop();
+        mirror.take_relations(desktop_relations(), vec![(pid(1), listening(3, 0))]);
+        mirror.relations_changed();
+        mirror.apply(Delta {
+            added: vec![record(6, Some(2), "less")],
+            relations: vec![relation(2, 6, RelationKind::Pipe, 1, false)],
+            relations_ended: vec![relation(2, 3, RelationKind::Pipe, 1, false).key()],
+            ends: vec![(pid(1), Ends::default()), (pid(6), listening(0, 1))],
+            ..Delta::empty(0, 0)
+        });
+        let [
+            Some(FeedEvent::Relations(buses)),
+            Some(FeedEvent::Ends(ends)),
+        ] = mirror.relations_changed()
+        else {
+            panic!("the delta changed both");
+        };
+        assert_eq!(
+            buses,
+            [
+                route(1, 5, Kind::Unix, false),
+                route(2, 5, Kind::Inet, true),
+                route(2, 6, Kind::Pipe, false),
+                route(4, 2, Kind::Pipe, false),
+            ],
+            "the shell's pipe to cat ended and one to less began"
+        );
+        assert_eq!(ends, [(pid(6), listening(0, 1))], "init's ends emptied");
+    }
+
+    #[test]
+    fn should_not_reroute_when_only_a_count_moves_but_should_show_it_in_details() {
+        let mut mirror = desktop();
+        mirror.take_relations(desktop_relations(), Vec::new());
+        mirror.relations_changed();
+        mirror.apply(Delta {
+            relations: vec![relation(1, 5, RelationKind::Unix, 7, false)],
+            ..Delta::empty(0, 0)
+        });
+        assert!(
+            mirror.relations_changed().iter().all(Option::is_none),
+            "routing sees no change"
+        );
+        let users = HashMap::new();
+        let details = mirror.details(Some(pid(5)), &users).expect("selected");
+        let buses: Vec<(Kind, u32, u64, u32)> = details
+            .sockets
+            .buses
+            .iter()
+            .map(|b| (b.kind, b.count, b.objects, b.inferred))
+            .collect();
+        assert_eq!(
+            buses,
+            [(Kind::Unix, 1, 7, 0), (Kind::Inet, 1, 1, 1)],
+            "the new count, and the inferred UDP pair named"
+        );
+    }
+
+    #[test]
+    fn should_route_a_pipe_from_its_writer_as_the_collector_sends_it() {
+        let mut mirror = desktop();
+        // grep (4) writes into the shell (2): the writer is the higher identity.
+        mirror.take_relations(
+            vec![relation(4, 2, RelationKind::Pipe, 1, false)],
+            Vec::new(),
+        );
+        let [Some(FeedEvent::Relations(buses)), _] = mirror.relations_changed() else {
+            panic!("a bus");
+        };
+        assert_eq!(buses, [route(4, 2, Kind::Pipe, false)]);
+        // The route leaves the lower identity, so the band runs against the data: the sweep
+        // turns it round to run from the writer.
+        let towers = HashMap::from([2, 4].map(|n| {
+            (
+                pid(n),
+                routes::Endpoint {
+                    at: bevy::math::Vec3::new(9.6 * n as f32, 0.0, 0.0),
+                    floor: 0,
+                    half: 1.4,
+                    top: 8.3,
+                    category: 0,
+                },
+            )
+        }));
+        let routing = routes::route(&towers, &buses, routes::TRUNK_AT);
+        assert!(
+            routing.strands[0].reversed,
+            "4 writes, so the data runs 4 → 2"
+        );
+    }
+
+    #[test]
+    fn should_drop_an_exited_processs_ends_and_any_relation_it_left_behind() {
+        let mut mirror = desktop();
+        mirror.take_relations(desktop_relations(), vec![(pid(3), listening(1, 0))]);
+        mirror.relations_changed();
+        // cat exits; this delta forgets to end its relation, which must still not draw.
+        mirror.apply(Delta {
+            exited: vec![pid(3)],
+            ..Delta::empty(0, 0)
+        });
+        let [
+            Some(FeedEvent::Relations(buses)),
+            Some(FeedEvent::Ends(ends)),
+        ] = mirror.relations_changed()
+        else {
+            panic!("both change");
+        };
+        assert!(!buses.contains(&route(2, 3, Kind::Pipe, false)));
+        assert_eq!(buses.len(), 3);
+        assert!(ends.is_empty());
+    }
+
+    /// Relations and ends travel in protocol 3 and decode with a delta like any other part.
+    #[test]
+    fn should_decode_relations_and_ends_from_the_wire() {
+        let mut mirror = desktop();
         let frame = ServerFrame::Delta(Delta {
-            added: vec![record(2, Some(1), "cat")],
-            relations: vec![relation],
-            relations_ended: vec![relation.key()],
-            ends: vec![(pid(2), Ends::not_yet_read())],
+            added: vec![record(6, Some(2), "cat")],
+            relations: vec![relation(2, 6, RelationKind::Pipe, 1, false)],
+            ends: vec![(pid(6), Ends::not_yet_read())],
             ..Delta::empty(0, 0)
         });
         let mut bytes = Vec::new();
@@ -866,8 +1159,16 @@ mod tests {
         };
         let applied = mirror.apply(delta);
         assert!(applied.fits);
-        assert_eq!(applied.added, [pid(2)]);
-        assert_eq!(mirror.seq, 1);
+        assert_eq!(applied.added, [pid(6)]);
+        let [
+            Some(FeedEvent::Relations(buses)),
+            Some(FeedEvent::Ends(ends)),
+        ] = mirror.relations_changed()
+        else {
+            panic!("both arrive");
+        };
+        assert_eq!(buses, [route(2, 6, Kind::Pipe, false)]);
+        assert_eq!(ends, [(pid(6), Ends::not_yet_read())]);
     }
 
     /// A delta adding these processes and changing no map.

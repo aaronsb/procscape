@@ -560,7 +560,8 @@ mod tests {
             .init_resource::<FloorBounds>()
             .init_resource::<UpperFloors>()
             .init_resource::<Families>()
-            .init_resource::<crate::buses::Relations>();
+            .init_resource::<crate::buses::Relations>()
+            .init_resource::<crate::terminals::SocketEnds>();
         let (tower, _) = root(9, 2.0, 1.0);
         tx.send(FeedEvent::Upsert(vec![TowerSpec {
             id: tower.id,

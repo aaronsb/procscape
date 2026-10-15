@@ -1,8 +1,10 @@
 //! Buses between towers (SPEC §9, ADR-301): routes every known relation, sweeps each into
 //! one band with rounded bends, and draws the bands of each kind and category as one mesh of
-//! the shared faceted material, with the trays' rails as thin boxes.
+//! the shared faceted material, with the trays' rails as thin boxes. A relation inferred
+//! rather than confirmed (ADR-200's candidate) is drawn like any other but without direction
+//! marks, since nothing confirmed which ends hold it.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Instant};
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -13,19 +15,36 @@ use bevy::{
 use crate::{
     faceted::{self, Arrows, Faceted, Pattern},
     palette,
-    routes::{self, Endpoint, Group, Kind, Relation, Strand, TRUNK_AT},
+    routes::{self, Endpoint, Group, Kind, Relation, Routing, Strand, TRUNK_AT},
     sweep::MeshData,
     towers::{FeedApplied, Tower},
 };
 
 /// Margin of a tower's selection box around its widest box; a bus ends on that box.
-const BOX_MARGIN: f32 = 0.3;
+pub const BOX_MARGIN: f32 = 0.3;
 /// How far a bus's color is drawn toward the floor, so buses stay quiet under the towers.
 const MUTE: f32 = 0.45;
 
 /// The relations to draw; the feed sets them.
 #[derive(Resource, Default, PartialEq)]
 pub struct Relations(pub Vec<Relation>);
+
+/// The last routing pass, for what is placed around the buses afterwards (terminals).
+#[derive(Resource, Default)]
+pub struct Routed(pub Routing);
+
+/// The last routing pass's size and time, for the dev socket's `state`.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
+pub struct RouteStats {
+    /// Relations given to the pass.
+    pub relations: usize,
+    /// Relations routed: both ends stand.
+    pub routed: usize,
+    /// How long the pass took, in milliseconds, sweeping included.
+    pub ms: f32,
+    /// Passes run since the viewer started.
+    pub passes: u64,
+}
 
 /// How buses are drawn: groups this large sharing a port or a stretch of tray collapse into
 /// one ruled trunk, a level of detail for processes with more buses than the scene can show
@@ -42,6 +61,10 @@ impl Default for BusStyle {
     }
 }
 
+/// The system set that routes and draws the buses; what is placed around them runs after it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BusesRouted;
+
 /// Marks an entity drawing buses or rails.
 #[derive(Component)]
 struct Bus;
@@ -52,13 +75,15 @@ pub struct BusPlugin;
 impl Plugin for BusPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Relations>()
+            .init_resource::<Routed>()
+            .init_resource::<RouteStats>()
             .init_resource::<BusStyle>()
-            .add_systems(Update, follow.after(FeedApplied));
+            .add_systems(Update, follow.in_set(BusesRouted).after(FeedApplied));
     }
 }
 
 /// The color of a bus from a tower of `category`, as sRGB bytes.
-fn color(category: usize) -> [u8; 3] {
+pub fn color(category: usize) -> [u8; 3] {
     let c = palette::CATEGORIES[category % palette::CATEGORIES.len()];
     let [r, g, b, _] = c.mix(&palette::FLOOR, MUTE).to_srgba().to_u8_array();
     [r, g, b]
@@ -119,7 +144,8 @@ fn sweep_strand(data: &mut MeshData, strand: &Strand) {
     data.sweep(&points, &counts, &radii);
 }
 
-fn mesh(data: MeshData) -> Mesh {
+/// A band mesh from swept buffers.
+pub fn mesh(data: MeshData) -> Mesh {
     Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
@@ -133,7 +159,7 @@ fn mesh(data: MeshData) -> Mesh {
 }
 
 /// Reroutes everything when a tower, the relations or the style change. Routing is a global
-/// pass over every relation (ADR-301 consequences); the meshes are simply rebuilt.
+/// pass over every relation (ADR-301 consequences, #48); the meshes are simply rebuilt.
 #[allow(clippy::too_many_arguments)]
 fn follow(
     mut commands: Commands,
@@ -144,10 +170,13 @@ fn follow(
     towers: Query<&Tower>,
     changed: Query<(), Changed<Tower>>,
     existing: Query<Entity, With<Bus>>,
+    mut routed: ResMut<Routed>,
+    mut stats: ResMut<RouteStats>,
 ) {
     if !relations.is_changed() && !style.is_changed() && changed.is_empty() {
         return;
     }
+    let started = Instant::now();
     for entity in &existing {
         commands.entity(entity).despawn();
     }
@@ -167,24 +196,32 @@ fn follow(
         })
         .collect();
     let routing = routes::route(&ends, &relations.0, style.trunk_at);
-    let mut groups: HashMap<Group, MeshData> = HashMap::new();
+    let mut groups: HashMap<(Group, bool), MeshData> = HashMap::new();
     for strand in &routing.strands {
-        sweep_strand(groups.entry(strand.group).or_default(), strand);
+        sweep_strand(
+            groups.entry((strand.group, strand.candidate)).or_default(),
+            strand,
+        );
     }
-    for (group, data) in groups {
+    for ((group, candidate), data) in groups {
+        let marks = if candidate {
+            Arrows::None
+        } else {
+            arrows(group.0)
+        };
         commands.spawn((
             Bus,
             Mesh3d(meshes.add(mesh(data))),
             MeshMaterial3d(faceted.solid.clone()),
             MeshTag::new(faceted::tag_value(
                 color(group.1),
-                pattern(group.0).bits() | arrows(group.0).bits(),
+                pattern(group.0).bits() | marks.bits(),
             )),
             Transform::IDENTITY,
         ));
     }
     let [r, g, b, _] = palette::GRID.to_srgba().to_u8_array();
-    for rail in routing.rails {
+    for rail in &routing.rails {
         commands.spawn((
             Bus,
             Mesh3d(faceted.cube.clone()),
@@ -193,6 +230,17 @@ fn follow(
             Transform::from_translation(rail.centre).with_scale(rail.size),
         ));
     }
+    *stats = RouteStats {
+        relations: relations.0.len(),
+        routed: routing.strands.len(),
+        ms: started.elapsed().as_secs_f32() * 1000.0,
+        passes: stats.passes + 1,
+    };
+    debug!(
+        "routed {} of {} relations in {:.1} ms",
+        stats.routed, stats.relations, stats.ms
+    );
+    routed.0 = routing;
 }
 
 #[cfg(test)]
@@ -227,6 +275,7 @@ mod tests {
                 a: id(a),
                 b: id(b),
                 kind: Kind::Pipe,
+                candidate: false,
             };
             let routing = routes::route(&towers, &[pipe], TRUNK_AT);
             let mut data = MeshData::default();

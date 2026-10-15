@@ -23,6 +23,7 @@ mod select;
 mod slabs;
 mod slots;
 mod sweep;
+mod terminals;
 mod tower_parts;
 mod towers;
 
@@ -142,6 +143,7 @@ fn main() -> AppExit {
             towers::TowerPlugin,
             slabs::SlabPlugin,
             buses::BusPlugin,
+            terminals::TerminalPlugin,
             hulls::HullPlugin,
             bevy_egui::EguiPlugin::default(),
             legend::LegendPlugin,
