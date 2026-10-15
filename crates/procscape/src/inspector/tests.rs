@@ -1,13 +1,12 @@
 //! Tests of [`super`].
 
 use super::{
-    place::{EDGE_PX, Spot, beside, docked, inside, landing, leader, place},
+    place::{EDGE_PX, Spot, beside, dock_column, inside, landing, leader, place},
     *,
 };
 use bevy::camera::{
     CameraProjection, ComputedCameraValues, PerspectiveProjection, RenderTargetInfo,
 };
-use procscape_protocol::ProcessId;
 
 const ID: ProcessId = ProcessId {
     pid: 7,
@@ -175,7 +174,7 @@ fn should_move_the_panel_on_without_a_jump_as_its_anchor_leaves_the_window() {
             Sight::Out { .. } => crossed.1 = true,
         }
         let spot = spot_of(&camera, &view, sight, bounds, VIEW);
-        let (rect, side) = place(spot, PANEL, VIEW, LAND, held);
+        let (rect, side) = place(spot, PANEL, VIEW, LAND, held, &[]);
         if let Some(last) = last {
             let moved = (rect.min - last.min).abs().max_element();
             assert!(moved < 16.0, "at {x}: {last:?} to {rect:?}, {moved} px");
@@ -208,7 +207,7 @@ fn tower_at(x: f32, y: f32) -> Spot {
 
 #[test]
 fn should_place_the_panel_beside_its_object_inside_the_window_and_off_it() {
-    let at = |spot: Spot, held: Option<Side>| place(spot, PANEL, VIEW, LAND, held);
+    let at = |spot: Spot, held: Option<Side>| place(spot, PANEL, VIEW, LAND, held, &[]);
     // Room on every side: right of the tower's outline by 40, its header level with the lid.
     assert_eq!(
         at(tower_at(400.0, 300.0), None),
@@ -271,21 +270,47 @@ fn should_hold_its_side_when_a_close_object_is_nudged() {
     // Nudged 5 px right, the left has 10 px more room than the right; 5 px left, the right
     // has. Unheld, each nudge picks the other side, 1,256 px across.
     assert_eq!(
-        place(close(5.0), PANEL, VIEW, LAND, None),
+        place(close(5.0), PANEL, VIEW, LAND, None, &[]),
         (Rect::new(12.0, 436.0, 332.0, 676.0), Side::Left)
     );
     assert_eq!(
-        place(close(-5.0), PANEL, VIEW, LAND, None),
+        place(close(-5.0), PANEL, VIEW, LAND, None, &[]),
         (Rect::new(1268.0, 436.0, 1588.0, 676.0), Side::Right)
     );
     // Held, the side that first kept off the anchor stays through every nudge.
     let mut held = None;
     for dx in [-5.0, 5.0, -5.0, 5.0, -3.0, 3.0] {
-        let (rect, side) = place(close(dx), PANEL, VIEW, LAND, held);
+        let (rect, side) = place(close(dx), PANEL, VIEW, LAND, held, &[]);
         assert_eq!(side, Side::Right, "nudged {dx}");
         assert_eq!(rect, Rect::new(1268.0, 436.0, 1588.0, 676.0), "nudged {dx}");
         held = Some(side);
     }
+}
+
+#[test]
+fn should_keep_a_second_panel_off_the_first_by_the_same_room_finding_rule() {
+    // A tower in the middle of the window, room on every side.
+    let spot = Spot {
+        anchor: Vec2::new(800.0, 300.0),
+        object: Rect::new(760.0, 300.0, 840.0, 500.0),
+    };
+    let (first, side) = place(spot, PANEL, VIEW, LAND, None, &[]);
+    assert_eq!(side, Side::Right);
+    // The same spot again, the first panel standing: the next side with the most room.
+    let (second, side) = place(spot, PANEL, VIEW, LAND, None, &[first]);
+    assert_eq!(side, Side::Left);
+    assert!(second.intersect(first).is_empty());
+    // Held on the first's side, it moves off it all the same.
+    assert_eq!(
+        place(spot, PANEL, VIEW, LAND, Some(Side::Right), &[first]).1,
+        Side::Left
+    );
+    // With no side clear of it, keeping off the object still comes first.
+    let everywhere = [VIEW];
+    assert_eq!(
+        place(spot, PANEL, VIEW, LAND, None, &everywhere).1,
+        Side::Right
+    );
 }
 
 #[test]
@@ -302,7 +327,32 @@ fn should_keep_a_panel_larger_than_the_window_at_its_top_left() {
 
 #[test]
 fn should_dock_at_the_windows_top_right() {
-    assert_eq!(docked(PANEL, VIEW), Rect::new(1268.0, 12.0, 1588.0, 252.0));
+    assert_eq!(
+        dock_column(&[PANEL], VIEW),
+        [(Rect::new(1268.0, 12.0, 1588.0, 252.0), 876.0)],
+        "alone, the whole height inside the window"
+    );
+    assert_eq!(
+        dock_column(&[PANEL, PANEL], VIEW),
+        [
+            (Rect::new(1268.0, 12.0, 1588.0, 252.0), 432.0),
+            (Rect::new(1268.0, 264.0, 1588.0, 504.0), 624.0),
+        ],
+        "a second panel docks 12 below the first"
+    );
+}
+
+#[test]
+fn should_keep_two_tall_docked_panels_inside_the_window() {
+    let tall = Vec2::new(320.0, 2000.0);
+    let column = dock_column(&[tall, tall], VIEW);
+    // The first takes half of what the window leaves between and around them, 432; the
+    // second starts 12 below it and takes the rest, to 12 above the bottom.
+    assert_eq!(column[0], (Rect::new(1268.0, 12.0, 1588.0, 444.0), 432.0));
+    assert_eq!(column[1], (Rect::new(1268.0, 456.0, 1588.0, 888.0), 432.0));
+    // A short first panel leaves the second all the room below it.
+    let column = dock_column(&[PANEL, tall], VIEW);
+    assert_eq!(column[1], (Rect::new(1268.0, 264.0, 1588.0, 888.0), 624.0));
 }
 
 #[test]
@@ -397,7 +447,6 @@ fn should_dock_and_float_the_panel_on_its_key() {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .init_resource::<ButtonInput<KeyCode>>()
-        .init_resource::<EguiWantsInput>()
         .init_resource::<Docked>()
         .add_systems(Update, toggle_dock);
     assert_eq!(
@@ -541,5 +590,60 @@ fn should_keep_a_tall_panel_inside_the_window_by_its_measured_chrome() {
     assert!(
         (887.0..=888.5).contains(&bottom),
         "its bottom 12 inside the window's, at 888: {bottom}"
+    );
+}
+
+#[test]
+fn should_keep_two_tall_docked_windows_inside_the_window_as_show_draws_them() {
+    // Two docked panels with far more rows than fit, placed and drawn as `show` does: each
+    // frame the column is laid out from the sizes egui measured the frame before.
+    let ctx = egui::Context::default();
+    let input = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        )),
+        ..default()
+    };
+    let ids = [egui::Id::new("process"), egui::Id::new("bus")];
+    let mut drawn = Vec::new();
+    for _ in 0..4 {
+        ctx.begin_pass(input());
+        let sizes: Vec<Vec2> = ids
+            .iter()
+            .map(|&id| {
+                ctx.memory(|m| m.area_rect(id))
+                    .map_or(FIRST_SIZE_PT, |r| Vec2::new(r.width(), r.height()))
+            })
+            .collect();
+        drawn.clear();
+        for (&id, (rect, tallest)) in ids.iter().zip(dock_column(&sizes, VIEW)) {
+            let frame = Frame {
+                id,
+                title: "tall".into(),
+                at: egui::pos2(rect.min.x, rect.min.y),
+                tallest,
+                docked: true,
+            };
+            let (response, ..) = window(&ctx, frame, |ui| {
+                for row in 0..200 {
+                    ui.label(format!("row {row}"));
+                }
+            });
+            drawn.extend(response.map(|r| r.rect));
+        }
+        ctx.end_pass().textures_delta.clear();
+    }
+    let [first, second] = drawn[..] else {
+        panic!("both drawn: {drawn:?}");
+    };
+    assert!(first.bottom() <= second.top(), "{first:?} over {second:?}");
+    assert!(
+        second.bottom() <= 888.5,
+        "the second's bottom 12 inside the window's: {second:?}"
+    );
+    assert!(
+        (440.0..=446.0).contains(&first.bottom()),
+        "the first takes about half: {first:?}"
     );
 }

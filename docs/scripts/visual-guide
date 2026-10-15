@@ -5,12 +5,13 @@ Usage:
     docs/scripts/visual-guide [--check] [SHEET...]
 
 Sheets: towers, marks, buses, trunks, direction, legend, terminals, strata,
-inspector, adr-303 and adr-312.
+inspector, adr-303, adr-311 and adr-312.
 
 With no SHEET it writes every guide sheet to docs/guide/figures/SHEET.svg.
-`adr-303` and `adr-312` are concept sheets for those records, written to
-docs/architecture/viewer/figures/ (ADR-303-terminals.svg,
-ADR-312-camera-sequencing.svg) and drawn only when named. Run it after changing what the viewer draws, and commit the sheets.
+`adr-303`, `adr-311` and `adr-312` are concept sheets for those records, written
+to docs/architecture/viewer/figures/ (ADR-303-terminals.svg,
+ADR-311-panel-slots.svg, ADR-312-camera-sequencing.svg); each is drawn only
+when named. Run it after changing what the viewer draws, and commit the sheets.
 
 --check draws in memory and exits 1 when a sheet on disk is missing or
 differs, when a value mirrored from the viewer's Rust source no longer

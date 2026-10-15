@@ -245,6 +245,6 @@ DIM = "#8a9aa8"
 LEADER = "#5f7584"
 FLOOR = "#08151d"  # lighter than the viewer's floor, so the plan reads on the page
 FONT = "DejaVu Sans, Verdana, sans-serif"
-# Light on each visible face, as a factor in linear light: the key light follows the
-# camera, which looks more at +z faces than at +x faces from the default orbit.
+# Light on each visible face, as a factor in linear light: from the default orbit the
+# sun lights +z faces and the weaker fill opposite it lights +x faces.
 TOP_LIGHT, Z_LIGHT, X_LIGHT = 1.0, 0.72, 0.5

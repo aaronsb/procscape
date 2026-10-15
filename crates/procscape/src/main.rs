@@ -158,7 +158,7 @@ fn main() -> AppExit {
             ),
         ));
     if !cli.demo {
-        app.add_systems(Update, (link::show_status, link::rearrange_on_key));
+        app.add_plugins(link::LinkStatusPlugin);
     }
 
     #[cfg(feature = "dev")]
