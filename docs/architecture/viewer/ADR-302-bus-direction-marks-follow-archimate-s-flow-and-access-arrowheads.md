@@ -35,7 +35,10 @@ basis:
 observable:
   - 'see: in the demo, a pipe shows filled arrowheads pointing from its writer to its reader, a socket shows pairs pointing apart, a shared resource shows none, and no mark is cut off at a port'
   - 'see: on a striped pipe, the marks read as arrowheads from the default view, not as part of the stripes'
-  - 'run: cargo test -p procscape -- arrow'
+  - 'run: cargo test -p procscape -- should_match_the_shader'
+  - 'run: cargo test -p procscape -- should_run_a_pipes_distance'
+  - 'run: cargo test -p procscape -- should_bound_each_single_band'
+  - 'run: cargo test -p procscape -- should_sweep_a_reversed'
 agent:
   name: claude
   model: claude-opus-5-5
@@ -60,9 +63,9 @@ considered:
 
 ## Summary
 
-- **Decided:** A bus shows which way its data moves with ArchiMate's arrowheads, drawn by the shader on the band's top face: a one-way relation carries filled arrowheads pointing from writer to reader, a two-way relation carries pairs pointing apart, and a relation with no direction carries none. Marks are few, placed at a fixed offset and spacing from each band's own origin so every path is marked alike and none is cut off, and stand on ground cleared of the kind's pattern. A trunk carries none. Band geometry and the trunk's lane ruling are unchanged.
+- **Decided:** A bus shows which way its data moves with ArchiMate's arrowheads, drawn by the shader on the band's wide faces: a one-way relation carries filled arrowheads pointing from writer to reader, a two-way relation carries pairs pointing apart, and a relation with no direction carries none. Marks are few, placed at a fixed offset and spacing from each band's own origin so every path is marked alike and none is cut off, and stand on ground cleared of the kind's pattern. A trunk carries none. Band geometry is unchanged; the band carries where each of its single-band stretches starts and ends as vertex color, and a taper is ruled with the larger of its two lane counts so either sweep direction draws it alike.
 - **Trades away:** ArchiMate's line styles (dashed for flow, dotted for access), since the per-kind patterns already distinguish kinds; and any per-lane direction on a trunk, whose lanes are not tied to particular buses.
-- **One-way?** No. The marks are a shader layer over unchanged meshes; reversible in one session.
+- **One-way?** No. The marks are a shader layer over unchanged band geometry, plus a vertex color the shader alone reads; reversible in one session.
 - **Probes:** *Confident (direction):* pipes point writer to reader and sockets point both ways, which is what the operator asked to read at a glance. *Not confident (spacing):* whether marks every eight band widths are sparse enough to stop reading as a pattern on striped pipes, or so sparse that a short run between two turns shows none.
 - **Inversion:** The choice sits between drawing direction as dense texture along every band (always present, easily lost in the pattern) and drawing it as a single label at each end (unmistakable, but far from most of the band). Sparse standard arrowheads placed from each path's own origin sit between: the answer is inside that framing.
 
@@ -83,8 +86,8 @@ The operator asked for an adopted standard rather than an invented mark. IEC 606
    | shared resource | access, unspecified | none |
 
    A relation whose kind gains a direction later takes the mark of its ArchiMate relationship.
-2. **Drawn by the shader, on the existing band.** The marks are drawn on a band's wide faces from its distance along and across, on ground cleared of the kind's pattern. No mesh changes for them. The trunk's lane ruling is unchanged.
-3. **Placed from each path's own origin.** Each band has an origin: a pipe's writer end, and otherwise the end its route starts from. The first mark sits a fixed distance from the origin and the rest follow at a fixed spacing, all in band widths, so every path is marked alike. A mark that would overrun the band's far end is left out, never cut, so a band too short for one carries none.
+2. **Drawn by the shader, on the existing band.** The marks are drawn on a band's wide faces from its distance along and across, on ground cleared of the kind's pattern. The band's geometry is unchanged; its vertices carry, as vertex color, where the single-band stretch each wide face lies in starts and ends along the band. The trunk's lane ruling is kept; a taper takes the larger of its two lane counts.
+3. **Placed from each path's own origin.** Each band has an origin: a pipe's writer end, and otherwise the end its route starts from. The first mark sits a fixed distance from the origin and the rest follow at a fixed spacing, all in band widths, so every path is marked alike. A mark that would cross out of its single-band stretch, past an end or into a trunk, is left out, never cut, so a stretch too short for one carries none.
 4. **Single bands only.** A trunk's lanes are not tied to particular buses, and its buses may run either way, so a trunk carries no marks; each bus shows its direction where it runs alone.
 
 ## Consequences
@@ -92,7 +95,7 @@ The operator asked for an adopted standard rather than an invented mark. IEC 606
 ### Positive
 
 - Direction reads the way it does in architecture diagrams, and the legend can name the notation.
-- Marks no longer start at a port, so a two-way pair is never halved into a one-way mark.
+- No mark is cut at a port or where a bus meets a trunk, so a two-way pair is never halved into a one-way mark.
 - Sparse filled heads stand out from the stripes, dots and crosshatch the kinds use.
 
 ### Negative

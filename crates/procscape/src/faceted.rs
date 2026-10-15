@@ -327,9 +327,10 @@ mod tests {
             "case 2u: {\n            return min(arrowhead(p.x, t - ARROW_GAP), arrowhead(p.x, -t - ARROW_GAP));"
                 .to_owned(),
             "let centre = ARROW_OFFSET + index * ARROW_PERIOD;".to_owned(),
-            "if centre + reach > length {\n        return FAR;".to_owned(),
-            "arrow_distance((tag >> ARROWS_SHIFT) & 3u, p, length)".to_owned(),
-            "length = in.color.r;".to_owned(),
+            "if centre - reach < stretch.x || centre + reach > stretch.y {\n        return FAR;"
+                .to_owned(),
+            "arrow_distance((tag >> ARROWS_SHIFT) & 3u, p, stretch)".to_owned(),
+            "stretch = in.color.rg;".to_owned(),
             // A single band's pattern centres on its centre line.
             "q = select(q, vec2<f32>(in.uv.x - 0.5, in.uv_b.y), lanes < 1.5);".to_owned(),
         ] {

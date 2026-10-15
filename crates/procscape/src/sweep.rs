@@ -8,7 +8,9 @@
 //! second UV channel carries, on the wide faces, how many buses the band holds, which the
 //! shader rules them into, and the distance along the band in band widths, which the shader
 //! lays a single band's pattern along; the narrow faces and caps carry no lanes and no
-//! pattern. The distance is measured on the centreline, so a pattern is squeezed on the
+//! pattern. The vertex color carries where the single-band stretch a wide face lies in
+//! starts and ends along the band, so no direction mark crosses into a trunk or past an end.
+//! The distance is measured on the centreline, so a pattern is squeezed on the
 //! inside of a bend and stretched on the outside.
 
 use bevy::math::Vec3;
@@ -27,10 +29,12 @@ pub struct MeshData {
     /// Second UVs: the lanes to rule across a wide face, then the distance along the band
     /// in band widths; narrow faces and caps carry zero lanes, and caps no distance.
     pub lanes: Vec<[f32; 2]>,
-    /// Vertex colors, which carry the whole band's length in band widths in red, so the
-    /// shader can leave out a direction mark that would overrun its far end (ADR-302). Alpha
-    /// is one, so the material's own alpha holds.
-    pub lengths: Vec<[f32; 4]>,
+    /// Vertex colors, which carry the distance along at which the single-band stretch a
+    /// wide face lies in starts (red) and ends (green), in band widths, so the shader can leave
+    /// out a direction mark that would cross into a trunk or past an end (ADR-302). Alpha is
+    /// one, so the material's own alpha holds; the material starts its base color from this
+    /// color before the shader replaces it, which only screen-space ambient occlusion reads.
+    pub stretches: Vec<[f32; 4]>,
     /// Triangle indices.
     pub indices: Vec<u32>,
 }
@@ -179,13 +183,22 @@ pub(crate) fn frames(samples: &[Sample]) -> Vec<(Vec3, Vec3)> {
 }
 
 impl MeshData {
-    fn vertex(&mut self, p: Vec3, normal: Vec3, uv: [f32; 2], lanes: u32, along: f32) -> u32 {
+    fn vertex(
+        &mut self,
+        p: Vec3,
+        normal: Vec3,
+        uv: [f32; 2],
+        lanes: u32,
+        along: f32,
+        [start, end]: [f32; 2],
+    ) -> u32 {
         let index = u32::try_from(self.positions.len()).unwrap_or(u32::MAX);
         self.positions.push(p.to_array());
         self.normals.push(normal.to_array());
         self.uvs.push(uv);
         #[allow(clippy::cast_precision_loss)]
         self.lanes.push([lanes as f32, along]);
+        self.stretches.push([start, end, 0.0, 1.0]);
         index
     }
 
@@ -209,6 +222,22 @@ impl MeshData {
             return;
         }
         let frames = frames(&samples);
+        // Each quad's single-band stretch: the run of quads around it that carry one bus,
+        // from its first sample's distance along to its last's. A quad's count is the larger
+        // of its two ends', as the faces rule it.
+        let count = |q: usize| samples[q].lanes.max(samples[q + 1].lanes);
+        let mut stretch = vec![[0.0, 0.0]; samples.len() - 1];
+        let mut q = 0;
+        while q < stretch.len() {
+            let mut end = q;
+            while end + 1 < stretch.len() && (count(end + 1) == 1) == (count(q) == 1) {
+                end += 1;
+            }
+            for slot in &mut stretch[q..=end] {
+                *slot = [samples[q].along, samples[end + 1].along];
+            }
+            q = end + 1;
+        }
         // Each long face: which way it faces, its two edges as offsets in the frame, their
         // UVs, and whether it is a wide face the shader rules into lanes.
         for face in 0..4 {
@@ -258,16 +287,16 @@ impl MeshData {
                 let set_out = at(k + 1).map(|l| l.max(lanes(s)));
                 let mut ends = None;
                 if let (Some(count), Some((pa, pb, pn))) = (closing, prev) {
-                    let a = self.vertex(s.at + e0, normal, uv0, count, s.along);
-                    let b = self.vertex(s.at + e1, normal, uv1, count, s.along);
+                    let a = self.vertex(s.at + e0, normal, uv0, count, s.along, stretch[k - 1]);
+                    let b = self.vertex(s.at + e1, normal, uv1, count, s.along, stretch[k - 1]);
                     self.quad([pa, pb, b, a], pn + normal);
                     ends = Some((count, a, b));
                 }
                 prev = set_out.map(|count| match ends {
                     Some((closed, a, b)) if closed == count => (a, b, normal),
                     _ => (
-                        self.vertex(s.at + e0, normal, uv0, count, s.along),
-                        self.vertex(s.at + e1, normal, uv1, count, s.along),
+                        self.vertex(s.at + e0, normal, uv0, count, s.along, stretch[k]),
+                        self.vertex(s.at + e1, normal, uv1, count, s.along, stretch[k]),
                         normal,
                     ),
                 });
@@ -285,13 +314,11 @@ impl MeshData {
                     [(sw + 1.0) * 0.5, (sn + 1.0) * 0.5],
                     0,
                     0.0,
+                    [0.0, 0.0],
                 )
             });
             self.quad(ids, normal);
         }
-        let length = samples[samples.len() - 1].along;
-        self.lengths
-            .resize(self.positions.len(), [length, 0.0, 0.0, 1.0]);
     }
 }
 
@@ -461,6 +488,47 @@ mod tests {
             let wide = (uv[1] - 0.5).abs() < 1e-6;
             assert_eq!(l[0] > 0.5, wide, "{uv:?} {l:?}");
         }
+    }
+
+    #[test]
+    fn should_bound_each_single_band_stretch_where_it_meets_a_trunk() {
+        let points = [
+            Vec3::ZERO,
+            Vec3::new(4.0, 0.0, 0.0),
+            Vec3::new(8.0, 0.0, 0.0),
+            Vec3::new(12.0, 0.0, 0.0),
+        ];
+        let s = samples(&points, &[1, 3, 1], &[]);
+        let mut mesh = MeshData::default();
+        mesh.sweep(&points, &[1, 3, 1], &[]);
+        let end = s[s.len() - 1].along;
+        let single: Vec<[f32; 4]> = mesh
+            .lanes
+            .iter()
+            .zip(&mesh.stretches)
+            .filter(|(l, _)| (l[0] - 1.0).abs() < 1e-6)
+            .map(|(_, c)| *c)
+            .collect();
+        // The single stretches end where the trunk's taper begins, and start where it ends.
+        let first = s.iter().find(|x| x.lanes == 3).unwrap().along;
+        let last = s.iter().rev().find(|x| x.lanes == 3).unwrap().along;
+        assert!(
+            single
+                .iter()
+                .any(|c| c[0].abs() < 1e-5 && c[1] < first + 1e-5)
+        );
+        assert!(
+            single
+                .iter()
+                .any(|c| c[0] > last - 1e-5 && (c[1] - end).abs() < 1e-5)
+        );
+        assert!(
+            single
+                .iter()
+                .all(|c| c[1] <= first + 1e-5 || c[0] >= last - 1e-5),
+            "no single stretch spans the trunk: {single:?}"
+        );
+        assert_eq!(mesh.stretches.len(), mesh.positions.len());
     }
 
     #[test]

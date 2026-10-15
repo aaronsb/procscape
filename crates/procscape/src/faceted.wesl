@@ -29,8 +29,8 @@
 // arrowheads as ArchiMate draws them, pointing the way the distance along rises, or pairs
 // pointing apart, in a pale tone of the bus's color on ground cleared of its pattern. They
 // sit at a fixed offset and spacing from the band's origin, where its distance along is
-// zero; one that would overrun the far end, whose distance the vertex color's red carries,
-// is left out. A trunk carries none.
+// zero; one that would cross out of its single-band stretch, whose start and end along the
+// band the vertex color's red and green carry, is left out. A trunk carries none.
 
 import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
@@ -137,13 +137,14 @@ fn arrowhead(x: f32, t: f32) -> f32 {
 }
 
 // Signed distance from the nearest direction mark at `p` in band widths (across from the
-// band's centre line, and along from its origin) on a band `length` long. A mark sits at
-// ARROW_OFFSET and every ARROW_PERIOD after it, unless it would overrun the far end.
-fn arrow_distance(arrows: u32, p: vec2<f32>, length: f32) -> f32 {
+// band's centre line, and along from its origin), within a single-band stretch from
+// `stretch.x` to `stretch.y` along. A mark sits at ARROW_OFFSET and every ARROW_PERIOD after
+// it, unless it would cross out of the stretch.
+fn arrow_distance(arrows: u32, p: vec2<f32>, stretch: vec2<f32>) -> f32 {
     let index = max(round((p.y - ARROW_OFFSET) / ARROW_PERIOD), 0.0);
     let centre = ARROW_OFFSET + index * ARROW_PERIOD;
-    let reach = ARROW_GAP + ARROW_LENGTH * 0.5;
-    if centre + reach > length {
+    let reach = select(ARROW_LENGTH * 0.5, ARROW_GAP + ARROW_LENGTH * 0.5, arrows == 2u);
+    if centre - reach < stretch.x || centre + reach > stretch.y {
         return FAR;
     }
     let t = p.y - centre;
@@ -219,9 +220,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // distance as a pattern does.
     var marked = 0.0;
     var cleared = 0.0;
-    var length = 0.0;
+    var stretch = vec2<f32>(0.0, 0.0);
     @if(VERTEX_COLORS) {
-        length = in.color.r;
+        stretch = in.color.rg;
     }
     @if(VERTEX_UVS_B) {
         let p = vec2<f32>(in.uv.x - 0.5, in.uv_b.y);
@@ -230,7 +231,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let mark_px = 1.0 / max(max(pw.x, pw.y), 1e-6);
         let single = select(0.0, 1.0, lanes > 0.5 && lanes < 1.5)
             * smoothstep(PATTERN_PX * 0.5, PATTERN_PX, mark_px);
-        let d = arrow_distance((tag >> ARROWS_SHIFT) & 3u, p, length);
+        let d = arrow_distance((tag >> ARROWS_SHIFT) & 3u, p, stretch);
         marked = (1.0 - smoothstep(-aa, aa, d)) * single;
         cleared = (1.0 - smoothstep(ARROW_CLEAR - aa, ARROW_CLEAR + aa, d)) * single;
     }

@@ -101,11 +101,11 @@ pub fn pattern(kind: Kind) -> Pattern {
     }
 }
 
-/// Appends `strand`'s band to `data`, swept from the relation's `a` end, so its distance
-/// along rises the way a pipe's data runs.
+/// Appends `strand`'s band to `data`. A one-way relation's is swept from its `a` end, so its
+/// distance along rises the way the data runs; any other's from the route's start.
 fn sweep_strand(data: &mut MeshData, strand: &Strand) {
     debug_assert_eq!(strand.counts.len() + 1, strand.points.len());
-    if !strand.reversed {
+    if !strand.reversed || arrows(strand.group.0) != Arrows::OneWay {
         data.sweep(&strand.points, &strand.counts, &strand.radii);
         return;
     }
@@ -128,7 +128,7 @@ fn mesh(data: MeshData) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, data.normals)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, data.uvs)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, data.lanes)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, data.lengths)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, data.stretches)
     .with_inserted_indices(Indices::U32(data.indices))
 }
 
@@ -285,10 +285,6 @@ mod tests {
                     })
                 };
                 assert!(covered(&a, &b) && covered(&b, &a), "{:?}", strand.points);
-                let length = there.lengths[0][0];
-                // Summed over hundreds of samples far out on the floor: equal to f32's
-                // precision, relative to the length.
-                assert!((back.lengths[0][0] - length).abs() < 1e-3 * length);
             }
         }
     }
