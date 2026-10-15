@@ -176,13 +176,31 @@ pub fn place(
     (at(chosen), chosen)
 }
 
-/// Where a docked panel of `size` stands in `view`: at its top right, as the details panel
-/// stood before it floated, or with panels docked above it, `below` the lowest of them.
+/// Where docked panels of `sizes` stand in `view`, in one column at its top right in their
+/// order, as the details panel stood before it floated, [`EDGE_PX`] apart; and the most height
+/// each may take, its contents scrolling past it. Every panel but the last takes at most an
+/// even share of the window, and the last whatever is left below those above it, so the
+/// column never runs past the window's bottom.
 #[must_use]
-pub fn docked(size: Vec2, view: Rect, below: Option<Rect>) -> Rect {
-    let top = below.map_or(view.min.y, |b| b.max.y);
-    let min = Vec2::new(view.max.x - EDGE_PX - size.x, top + EDGE_PX);
-    Rect::from_corners(min, min + size)
+pub fn dock_column(sizes: &[Vec2], view: Rect) -> Vec<(Rect, f32)> {
+    #[allow(clippy::cast_precision_loss)]
+    let n = sizes.len() as f32;
+    let share = (view.height() - (n + 1.0) * EDGE_PX) / n.max(1.0);
+    let mut top = view.min.y + EDGE_PX;
+    let mut column = Vec::with_capacity(sizes.len());
+    for (i, &size) in sizes.iter().enumerate() {
+        let left = view.max.y - EDGE_PX - top;
+        let tallest = if i + 1 < sizes.len() {
+            left.min(share)
+        } else {
+            left
+        };
+        let min = Vec2::new(view.max.x - EDGE_PX - size.x, top);
+        let rect = Rect::from_corners(min, min + Vec2::new(size.x, size.y.min(tallest)));
+        column.push((rect, tallest));
+        top = rect.max.y + EDGE_PX;
+    }
+    column
 }
 
 /// Where the hairline meets `rect`. When the anchor lies beside it, on its side toward the

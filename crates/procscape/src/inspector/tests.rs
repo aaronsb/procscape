@@ -1,7 +1,7 @@
 //! Tests of [`super`].
 
 use super::{
-    place::{EDGE_PX, Spot, beside, docked, inside, landing, leader, place},
+    place::{EDGE_PX, Spot, beside, dock_column, inside, landing, leader, place},
     *,
 };
 use bevy::camera::{
@@ -328,15 +328,31 @@ fn should_keep_a_panel_larger_than_the_window_at_its_top_left() {
 #[test]
 fn should_dock_at_the_windows_top_right() {
     assert_eq!(
-        docked(PANEL, VIEW, None),
-        Rect::new(1268.0, 12.0, 1588.0, 252.0)
+        dock_column(&[PANEL], VIEW),
+        [(Rect::new(1268.0, 12.0, 1588.0, 252.0), 876.0)],
+        "alone, the whole height inside the window"
     );
-    let first = docked(PANEL, VIEW, None);
     assert_eq!(
-        docked(PANEL, VIEW, Some(first)),
-        Rect::new(1268.0, 264.0, 1588.0, 504.0),
+        dock_column(&[PANEL, PANEL], VIEW),
+        [
+            (Rect::new(1268.0, 12.0, 1588.0, 252.0), 432.0),
+            (Rect::new(1268.0, 264.0, 1588.0, 504.0), 624.0),
+        ],
         "a second panel docks 12 below the first"
     );
+}
+
+#[test]
+fn should_keep_two_tall_docked_panels_inside_the_window() {
+    let tall = Vec2::new(320.0, 2000.0);
+    let column = dock_column(&[tall, tall], VIEW);
+    // The first takes half of what the window leaves between and around them, 432; the
+    // second starts 12 below it and takes the rest, to 12 above the bottom.
+    assert_eq!(column[0], (Rect::new(1268.0, 12.0, 1588.0, 444.0), 432.0));
+    assert_eq!(column[1], (Rect::new(1268.0, 456.0, 1588.0, 888.0), 432.0));
+    // A short first panel leaves the second all the room below it.
+    let column = dock_column(&[PANEL, tall], VIEW);
+    assert_eq!(column[1], (Rect::new(1268.0, 264.0, 1588.0, 888.0), 624.0));
 }
 
 #[test]
@@ -574,5 +590,60 @@ fn should_keep_a_tall_panel_inside_the_window_by_its_measured_chrome() {
     assert!(
         (887.0..=888.5).contains(&bottom),
         "its bottom 12 inside the window's, at 888: {bottom}"
+    );
+}
+
+#[test]
+fn should_keep_two_tall_docked_windows_inside_the_window_as_show_draws_them() {
+    // Two docked panels with far more rows than fit, placed and drawn as `show` does: each
+    // frame the column is laid out from the sizes egui measured the frame before.
+    let ctx = egui::Context::default();
+    let input = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        )),
+        ..default()
+    };
+    let ids = [egui::Id::new("process"), egui::Id::new("bus")];
+    let mut drawn = Vec::new();
+    for _ in 0..4 {
+        ctx.begin_pass(input());
+        let sizes: Vec<Vec2> = ids
+            .iter()
+            .map(|&id| {
+                ctx.memory(|m| m.area_rect(id))
+                    .map_or(FIRST_SIZE_PT, |r| Vec2::new(r.width(), r.height()))
+            })
+            .collect();
+        drawn.clear();
+        for (&id, (rect, tallest)) in ids.iter().zip(dock_column(&sizes, VIEW)) {
+            let frame = Frame {
+                id,
+                title: "tall".into(),
+                at: egui::pos2(rect.min.x, rect.min.y),
+                tallest,
+                docked: true,
+            };
+            let (response, ..) = window(&ctx, frame, |ui| {
+                for row in 0..200 {
+                    ui.label(format!("row {row}"));
+                }
+            });
+            drawn.extend(response.map(|r| r.rect));
+        }
+        ctx.end_pass().textures_delta.clear();
+    }
+    let [first, second] = drawn[..] else {
+        panic!("both drawn: {drawn:?}");
+    };
+    assert!(first.bottom() <= second.top(), "{first:?} over {second:?}");
+    assert!(
+        second.bottom() <= 888.5,
+        "the second's bottom 12 inside the window's: {second:?}"
+    );
+    assert!(
+        (440.0..=446.0).contains(&first.bottom()),
+        "the first takes about half: {first:?}"
     );
 }

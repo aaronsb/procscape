@@ -442,18 +442,30 @@ fn show(
         .iter()
         .map(|(_, size, _, t)| tower_box(t.translation(), *size))
         .collect();
-    for (panel, opened) in opened {
+    // Each panel's window and its size as egui last drew it, in logical pixels.
+    let measured: Vec<(egui::Id, Vec2)> = opened
+        .iter()
+        .map(|(panel, opened)| {
+            let id = egui::Id::new(("inspector", *panel, opened.shown.subject.kind()));
+            let size = ctx
+                .memory(|m| m.area_rect(id))
+                .map_or(FIRST_SIZE_PT, |r| Vec2::new(r.width(), r.height()));
+            (id, size * zoom)
+        })
+        .collect();
+    let column = docked.0.then(|| {
+        let sizes: Vec<Vec2> = measured.iter().map(|&(_, size)| size).collect();
+        place::dock_column(&sizes, viewport)
+    });
+    let floating_tallest = viewport.height() - 2.0 * place::EDGE_PX;
+    for (n, (panel, opened)) in opened.into_iter().enumerate() {
         let shown = opened.shown;
         let sight = sight_of(camera, view, shown.anchor, viewport);
         let hid = matches!(sight, Sight::In(_))
             && hidden(view.translation(), shown.anchor, boxes.iter().copied());
-        let id = egui::Id::new(("inspector", panel, shown.subject.kind()));
-        let size_px = ctx
-            .memory(|m| m.area_rect(id))
-            .map_or(FIRST_SIZE_PT, |r| Vec2::new(r.width(), r.height()))
-            * zoom;
-        let rect = if docked.0 {
-            place::docked(size_px, viewport, reserved.0.last().copied())
+        let (id, size_px) = measured[n];
+        let (rect, tallest) = if let Some(column) = &column {
+            column[n]
         } else {
             let keep = held
                 .get(&panel)
@@ -463,13 +475,13 @@ fn show(
             let land = LAND_PT * zoom;
             let (rect, side) = place::place(spot, size_px, viewport, land, keep, &reserved.0);
             held.insert(panel, (opened.tie, side));
-            rect
+            (rect, floating_tallest)
         };
         let frame = Frame {
             id,
             title: opened.title,
             at: egui::pos2(rect.min.x / zoom, rect.min.y / zoom),
-            tallest: (viewport.height() - 2.0 * place::EDGE_PX) / zoom,
+            tallest: tallest / zoom,
             docked: docked.0,
         };
         let mut carried = None;
