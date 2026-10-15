@@ -46,6 +46,15 @@ deciders:
   - aaronsb
 related: []
 extends: ADR-301
+considered:
+  - operator: aaronsb
+    said: "Yes, as proposed"
+    via: "multiple-choice prompt, 2026-10-14: 'Do the shapes say what each class means: a ball for a port waiting for connections, a dashed outline for a peer that exists but can't be seen, and a small grey cloud for sockets whose network couldn't be read, standing in front of each tower?' (option label and description agent-written; answered after viewing the concept sheet)"
+    covers: [shapes]
+  - operator: aaronsb
+    said: "One gateway at the edge"
+    via: "multiple-choice prompt, 2026-10-14: 'Where should connections to other machines end?' (option label and description agent-written: all off-host buses run to one gate beyond the floor's edge, at the cost of long buses and more crossings)"
+    covers: [gateway]
 ---
 
 # ADR-303: Sockets without a peer end in terminals shaped by their class
