@@ -47,7 +47,7 @@ def sky_overview(svg, y):
         ball(v, ex, dk, ez, 0.4, STEEL)
     cup(v, b_ends[0][0], dk, b_ends[0][1], 1.1, STEEL)
     ball(v, b_ends[1][0], dk, b_ends[1][1], 0.4, STEEL)
-    for org, text in ((big, "port 443"), (b_org, "port 22"), (c_org, "ports 49152 and up")):
+    for org, text in ((big, "port 443"), (b_org, "port 22"), (c_org, "ports 32768-60999")):
         px, py = v.p(org[0], dk, org[1])
         svg.text(px, py - 8, text, 11, TEXT, anchor="middle")
     callout(svg, v.p(*a_ends[3][:1], 0.4, a_ends[3][1]), (980, y + 110),
@@ -168,8 +168,8 @@ def networks_overview(svg, y):
     for z, text in ((2.2, "enp9s0 up"), (12.4, "wlp10s0 down")):
         px, py = v.p(gx + 2.7, hz, z + 2.4)
         svg.text(px + 6, py + 4, text, 11, TEXT)
-    callout(svg, v.p(-8, 0.1, -6), (40, y + 90), ["a container's dais, linked to its", "bridge's gate by a network bus"])
-    callout(svg, v.p(-9.4, 0.1, 12), (40, y + 400), ["a VM: the qemu tower's tun", "descriptor names its tap (iff:)"])
+    callout(svg, v.p(-8, 0.1, -6), (40, y + 90), ["a container's processes reach their", "bridge's gate by a network bus"])
+    callout(svg, v.p(-9.4, 0.1, 12), (40, y + 400), ["a VM's connections into virbr0's", "subnet run to its gate (ADR-202)"])
     callout(svg, v.p(gx + 0.3, 4, -8.0), (980, y + 330), ["a bridge that is down:", "the gate translucent"])
     callout(svg, v.p(gx + 2.7, hz, 2.2), (980, y + 110), ["uplinks: physical interfaces at the", "horizon, above the gates' row"])
     callout(svg, v.p(gx + 0.3, 7.5, -0.6), (980, y + 220), ["gates: one per bridge, one cell", "beyond the floor's +x edge"])
@@ -184,8 +184,8 @@ def gate_row(svg, y):
     gate(v, 0, 0.4, "docker0 172.17.0.0/16 (name and subnet)")
     callout(svg, v.p(0.3, 4, -2.6), (560, y + 100), ["ADR-303's portal: posts 0.6, lintel, 6 wide, 8 tall,",
                                                      "steel; its byte rates in the inspector (/proc/net/dev)"])
-    callout(svg, v.p(-3, LIFT, 0.4), (560, y + 200), ["a container link: subnet of its namespace's route",
-                                                      "table against the bridge's; a candidate when shared"])
+    callout(svg, v.p(-3, LIFT, 0.4), (560, y + 200), ["a local-network link: connections whose remote address",
+                                                      "lies in the bridge's subnet (ADR-202)"])
 
 
 def uplink_row(svg, y):

@@ -7,7 +7,7 @@ from .svg import Svg, View, callout, frame, header, num
 from .model import Tower, sample_map, scene, trunk_width
 from .draw import band, draw_tower
 from .kit import REF, card_point
-from .solids import STEEL, ball, callout40, cloud, hairline, panel, vertex
+from .solids import STEEL, ball, beam_path, beam_width, callout40, cloud, hairline, panel, vertex
 from .adr_sheets import portal
 
 
@@ -40,14 +40,14 @@ def overview(svg, y):
     for t in ts:
         draw_tower(v, t)
     t = ts[0]
-    spot = t.z + t.half + 2.3
-    band(v, [(0.8, t.port_y, t.z + t.half), (0.8, t.port_y, spot), (0.8, t.port_y + 18, spot)],
-         bus_colour("shell & dev"), "dots", trunk_width(3), lanes=3, rounded=False)
+    path = beam_path(t, t.port_y + 18)
+    band(v, path, bus_colour("shell & dev"), "dots", beam_width(3), lanes=3, rounded=False)
+    spot_x, spot = path[-1][0], path[-1][2]
     origin = (-6.0, 1.0)
     cloud(v, [(0, 0), (1, 0), (1, 1)], 26, origin=origin)
     ends = [vertex((0, 0), 2, 2, origin), vertex((1, 0), 1, 3, origin), vertex((1, 1), 3, 1, origin)]
     for ex, ez in ends:
-        hairline(v, (0.8, t.port_y + 18, spot), (ex, 26, ez), CAT["shell & dev"])
+        hairline(v, (spot_x, t.port_y + 18, spot), (ex, 26, ez), CAT["shell & dev"])
         ball(v, ex, 26, ez, 0.35, STEEL)
     card_panel(svg, v, t, t.cards[3], 620, y + 330)
     ex, ez = ends[1]
@@ -127,7 +127,7 @@ def page_row(svg, y):
     v.floor(-3.5, -3.5, 3.5, 3.5, 3.5)
     t = scene([Tower(0, 0, "shell & dev", sample_map(11, 6), "claude")], REF)[0]
     draw_tower(v, t)
-    card = t.cards[3]
+    card = next(c for c in t.cards[1:] if len(c.stripes) >= 4)
     px, py = 560, y + 70
     svg.add(f'<rect x="{px}" y="{py}" width="560" height="200" rx="3" fill="{LEGEND_FILL}" stroke="{LEGEND_EDGE}"/>')
     svg.text(px + 12, py + 20, "claude · memory (docked process inspector)", 12, CAT["shell & dev"], weight="bold")
@@ -141,9 +141,12 @@ def page_row(svg, y):
         svg.add(f'<rect x="{px + 12}" y="{yy - 10}" width="10" height="10" fill="{card_colour(role, "shell & dev")}"/>')
         for col, text in ((30, addr), (170, obj), (300, role), (470, size)):
             svg.text(px + col, yy, text, 11, TEXT)
-    callout40(svg, card_point(v, t, card, "z", 0.5, 0.6), (px, py + 50 + 3 * 22 - 4), -0.1, CAT["shell & dev"])
-    svg.text(px, y + 296, "Hovering a row, a strip segment or a card highlights all three and draws the leader; "
-             "a click pins the row.", 12, DIM)
+    total = sum(n for _, _, n in card.stripes)
+    below = sum(n for _, _, n in card.stripes[:1])
+    up = (below + card.stripes[1][2] / 2) / total
+    callout40(svg, card_point(v, t, card, "z", up, 0.6), (px, py + 50 + 3 * 22 - 4), -0.1, CAT["shell & dev"])
+    svg.text(px, y + 296, "The leader ends on the region's stripe as drawn, from its slot and stripe, not its "
+             "address share; a click pins the row.", 12, DIM)
 
 
 def sheet_inspector():

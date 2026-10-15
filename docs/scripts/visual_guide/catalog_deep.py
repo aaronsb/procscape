@@ -7,7 +7,7 @@ from .svg import View, callout
 from .model import Tower, sample_map, scene
 from .draw import band, draw_tower
 from .kit import REF, card_point
-from .solids import STEEL, cone, hairline, octahedron, plate, pyramid, stratum_slab
+from .solids import STEEL, hairline, octahedron, plate, pyramid, riser_spot, stratum_slab
 from .family import family_sheet, note
 
 BELOW = -14.0
@@ -20,16 +20,13 @@ def ground_over(v, x0, z0, x1, z1, alpha=0.7):
 
 
 def spot_of(t):
-    return (t.x + 0.6, 0.0, t.z + t.half + 2.3)
+    x, z = riser_spot(t.x, t.z)
+    return (x, 0.0, z)
 
 
-def holding(svg, v, spot, node, cat, read=True, write=True):
-    a, b = v.p(*spot), v.p(*node)
+def holding(svg, v, spot, node, cat):
+    """A holding: a hairline from the riser spot to the node; its access mode is in the inspector."""
     hairline(v, spot, node, CAT[cat])
-    if write:
-        cone(svg, b, a, CAT[cat])
-    if read:
-        cone(svg, a, b, CAT[cat])
 
 
 # ------------------------------------------------------------ device nodes
@@ -62,24 +59,27 @@ def devices_overview(svg, y):
         draw_tower(v, t)
     callout(svg, v.p(*nodes["card1"]), (40, y + 420), ["a GPU's nodes, one octahedron each,", "on its class's plate"])
     callout(svg, v.p(*nodes["kvm"]), (980, y + 400), ["qemu holds kvm and tun:", "the VM's two devices"])
-    callout(svg, v.p(*spot_of(ts[2])), (980, y + 110), ["a holding: a hairline from the riser", "spot, cones by access mode"])
+    callout(svg, v.p(*spot_of(ts[2])), (980, y + 110), ["a holding: a hairline from the riser", "spot; its access mode in the inspector"])
     note(svg, 980, y + 190, ["/dev/null, consoles and ptys are never drawn.", "Class from /proc/devices; mode from fdinfo.",
-                             "Major:minor and class only, never a path (ADR-201)."], 11)
+                             "Major:minor and class only, never a path (ADR-202)."], 11)
     note(svg, 40, y + 456, ["Heights compressed: the machine's slab is 36 below the ground."], 11)
 
 
-def modes_row(svg, y):
-    for i, (title, read, write) in enumerate((("read only", True, False), ("write only", False, True),
-                                              ("read and write", True, True))):
-        v = View(svg, 160 + i * 300, y + 150, 13)
-        spot = (0, 4, 0)
-        node = (0, -2.2, 3.2)
-        octahedron(v, 0, -4, 3.2, 0.9, CAT["graphics"])
-        v.box((0, 4.05, 0), (0.6, 0.1, 0.6), STEEL)
-        holding(svg, v, spot, node, "graphics", read, write)
-        svg.text(160 + i * 300, y + 270, title, 12, TEXT, anchor="middle")
-    note(svg, 1000, y + 110, ["A cone points where data goes: toward the", "process for reading, toward the node for",
-                              "writing, both for read-write (most GPU and", "sound nodes). ADR-306's arrowhead cones."], 12, TEXT)
+def deeper_row(svg, y):
+    """Nodes whose hardware is drawn deeper: their holdings end at the disk or the TPM."""
+    v = View(svg, 330, y + 120, 8)
+    stratum_slab(v, -8, -3, 10, 5, -8)
+    v.box((0, -7.7, 1), (9, 0.6, 5), bus_colour("storage"))
+    stratum_slab(v, -8, -3, 10, 5, -15)
+    v.box((7, -14.4, 1), (1.2, 1.2, 1.2), STEEL)
+    plate(v, -6, -6, 8, -3.5, 0, 0.02, "#08151d", alpha=0.8)
+    hairline(v, (-3, 0, -4.7), (0, -7.4, 1), CAT["storage"])
+    hairline(v, (3, 0, -4.7), (7, -13.8, 1), CAT["security"])
+    callout(svg, v.p(0, -7.4, 1), (640, y + 120), ["a process holding /dev/nvme0n1 (Block): its hairline",
+                                                     "ends at the disk's slab; no octahedron of its own"])
+    callout(svg, v.p(7, -13.8, 1), (640, y + 200), ["a process holding /dev/tpmrm0 (Tpm): its hairline",
+                                                     "ends at the TPM's cube on bedrock"])
+    svg.text(640, y + 270, "Heights compressed. Access mode, read or write, is shown in the holder's inspector.", 11, DIM)
 
 
 def terminal_row(svg, y):
@@ -106,9 +106,7 @@ def icon_node(svg, x, y):
 
 
 def icon_holding(svg, x, y):
-    svg.add(f'<line x1="{x - 8}" y1="{y}" x2="{x + 8}" y2="{y}" stroke="{TEXT}"/>'
-            f'<polygon points="{x + 9},{y} {x + 3},{y - 3} {x + 3},{y + 3}" fill="{TEXT}"/>'
-            f'<polygon points="{x - 9},{y} {x - 3},{y - 3} {x - 3},{y + 3}" fill="{TEXT}"/>')
+    svg.add(f'<line x1="{x - 8}" y1="{y}" x2="{x + 8}" y2="{y}" stroke="{TEXT}"/>')
 
 
 def icon_terminal(svg, x, y):
@@ -125,7 +123,7 @@ def sheet_devices():
         "holder reaches its node by a hairline. Ptys become a relation on the ground once a decision adds the kind.",
         ("Holders and their nodes", "kwin and Xwayland to the GPU, pipewire to sound, qemu to kvm and tun.",
          devices_overview),
-        [("Access mode", "From fdinfo's flags, as for pipe ends.", modes_row),
+        [("Nodes drawn deeper", "A node whose hardware is already drawn has no octahedron.", deeper_row),
          ("The terminal relation (a gap)", "A pty master in the terminal emulator, its slave in the shell and agent.",
           terminal_row)],
         [("device node", icon_node), ("holding", icon_holding), ("terminal bus", icon_terminal)])
@@ -133,15 +131,23 @@ def sheet_devices():
 
 # ------------------------------------------------------------ the machine
 
-MEMORY = [("writable", 3.2, "anonymous pages (AnonPages)"), ("read-only", 3.6, "page cache (Cached less Shmem)"),
-          ("shared", 0.5, "Shmem"), ("kernel", 1.0, "kernel (Slab, KernelStack, PageTables)"),
-          ("guard", 1.3, "free (MemFree)")]
+# Shares of the reference host's /proc/meminfo on 2026-10-15, in GB of 127.3, drawn across
+# a 9.6 card; "unaccounted" is MemTotal less every listed share.
+MEMORY = [("writable", 22.2, "anonymous pages (AnonPages)"), ("read-only", 55.5, "page cache (Cached less Shmem)"),
+          ("shared", 4.2, "Shmem"), ("kernel", 5.9, "kernel (Slab, KernelStack, PageTables)"),
+          ("zswap", 18.5, "zswap pool (Zswap): compressed swap in RAM"), ("guard", 18.0, "free (MemFree)"),
+          ("unaccounted", 3.0, "unaccounted: MemTotal less the shares, translucent")]
+MEM_TOTAL = 127.3
 
 
-def memory_card(v, x, z, depth=4.8, h=1.2):
+def memory_card(v, x, z, depth=4.8, h=1.2, width=9.6):
     pos = x
-    for role, w, _ in MEMORY:
-        v.box((pos + w / 2, h / 2, z), (w, h, depth), ROLE[role])
+    for role, gb, _ in MEMORY:
+        w = width * gb / MEM_TOTAL
+        if role == "unaccounted":
+            v.box((pos + w / 2, h / 2, z), (w, h, depth), STEEL, alpha=0.2)
+        else:
+            v.box((pos + w / 2, h / 2, z), (w, h, depth), STEEL if role == "zswap" else ROLE[role])
         pos += w
 
 
@@ -208,10 +214,11 @@ def memory_row(svg, y):
     v = View(svg, 260, y + 190, 22)
     memory_card(v, -4.8, 0)
     pos = -4.8
-    for k, (role, w, label) in enumerate(MEMORY):
-        callout(svg, v.p(pos + w / 2, 1.2, 0), (640, y + 80 + k * 36), label)
+    for k, (role, gb, label) in enumerate(MEMORY):
+        w = 9.6 * gb / MEM_TOTAL
+        callout(svg, v.p(pos + w / 2, 1.2, 0), (640, y + 62 + k * 30), f"{label}, {gb:g} GB")
         pos += w
-    note(svg, 640, y + 270, ["Role colours, the card language for physical memory: one card per NUMA node."], 11)
+    note(svg, 640, y + 282, ["The reference host's shares on 2026-10-15; the zswap pool and the remainder are drawn, not hidden."], 11)
 
 
 def icon_core(svg, x, y):
@@ -220,9 +227,12 @@ def icon_core(svg, x, y):
 
 def icon_memory(svg, x, y):
     pos = x - 8
-    for role, w, _ in MEMORY:
-        svg.add(f'<rect x="{pos}" y="{y - 4}" width="{w * 1.7}" height="8" fill="{ROLE[role]}"/>')
-        pos += w * 1.7
+    for role, gb, _ in MEMORY:
+        w = 16 * gb / MEM_TOTAL
+        fill = ROLE.get(role, STEEL)
+        op = ' fill-opacity="0.25"' if role == "unaccounted" else ""
+        svg.add(f'<rect x="{pos:.2f}" y="{y - 4}" width="{w:.2f}" height="8" fill="{fill}"{op}/>')
+        pos += w
 
 
 def icon_modules(svg, x, y):
@@ -286,7 +296,7 @@ def storage_overview(svg, y):
     ground_over(v, -18, -10, 22, 0.5, 0.55)
     draw_tower(v, t)
     callout(svg, v.p(-9, BELOW + top + 0.3, 12), (40, y + 420), ["btrfs on LUKS on nvme0n1p2:", "used space solid, the rest clear"])
-    callout(svg, v.p(3.5, BELOW + 0.8, 14), (980, y + 400), ["nvme1n1: a swap partition (the lighter", "stripe, /proc/swaps) and ext4"])
+    callout(svg, v.p(3.5, BELOW + 0.8, 14), (980, y + 400), ["nvme1n1: swap (the lighter stripe): data on", "disk solid, zswapped slots as outline; ext4"])
     callout(svg, v.p(*spot_of(t)), (980, y + 110), ["the selected process's files: a hairline to", "each filesystem holding them"])
     note(svg, 980, y + 190, ["Also a hairline from each file-backed card", "to its filesystem (the region's device in maps)."], 11)
     note(svg, 40, y + 456, ["Heights compressed: the storage slab is 72 below the ground."], 11)

@@ -11,7 +11,7 @@ from .draw import band, draw_tower
 from .kit import REF, card_point
 from .adr_sheets import ball as listening_ball, dashed_box
 from .solids import (
-    BEDROCK, MACHINE, OBJECT_BAND, STEEL, STORAGE, Elev, ball, bracket, callout40, cloud, cup, deck,
+    SPOT_DX, SPOT_X0, SPOT_Z, beam_path, beam_width, riser_spot, BEDROCK, MACHINE, OBJECT_BAND, STEEL, STORAGE, Elev, ball, bracket, callout40, cloud, cup, deck,
     frame as square_frame, ground_top, hairline, horizon, octahedron, panel, plate, pyramid, stratum_slab,
     vertex,
 )
@@ -61,9 +61,12 @@ def strata_section(svg, top):
         e.poly([(cx - 1.2, MACHINE + 0.3), (cx + 1.2, MACHINE + 0.3), (cx, MACHINE + 2.7)],
                lit(STEEL, Z_LIGHT + 0.12 * i), lit(STEEL, EDGE_SHADE))
     y = MACHINE
-    for role, h in (("guard", 0.2), ("kernel", 0.15), ("shared", 0.05), ("read-only", 0.45), ("writable", 0.35)):
-        e.rect(16, y, 25.6, y + h, ROLE[role])
-        y += h
+    x = 16.0
+    for role, w in (("writable", 1.67), ("read-only", 4.18), ("shared", 0.32), ("kernel", 0.44), ("zswap", 1.40),
+                    ("guard", 1.36), ("unaccounted", 0.23)):
+        fill = STEEL if role == "zswap" else ROLE.get(role, STEEL)
+        e.rect(x, MACHINE, x + w, MACHINE + 1.2, fill, extra=' fill-opacity="0.25"' if role == "unaccounted" else "")
+        x += w
     for cx, cat, label in ((31, "graphics", "GPU"), (35, "media", "sound"), (39, "services", "kvm")):
         e.poly([(cx, MACHINE), (cx + 0.7, MACHINE + 0.7), (cx, MACHINE + 1.4), (cx - 0.7, MACHINE + 0.7)],
                lit(CAT[cat], Z_LIGHT), lit(CAT[cat], EDGE_SHADE))
@@ -100,7 +103,7 @@ def strata_section(svg, top):
     ends = {"claude": [-1.2, 1.2, 14.4], "worker": [33.6, 34.8], "kwin": [16.8]}
     for t, label in ((towers[0], "claude"), (towers[2], "kwin"), (towers[5], "worker")):
         fl = 18.0 if label == "worker" else 0.0
-        bx, w = t.x + 0.4, trunk_width(len(ends[label])) / 2
+        bx, w = t.x + SPOT_X0 + SPOT_DX * (fl / 18), beam_width(len(ends[label])) / 2
         colour = bus_colour(t.category)
         e.rect(bx - w, fl + t.port_y, bx + w, horizon(F), colour, lit(colour, EDGE_SHADE))
         e.rect(bx - 0.6, horizon(F), bx + 0.6, horizon(F) + 0.3, lit(STEEL, TOP_LIGHT))
@@ -177,10 +180,8 @@ def v_machine(v):
     plate(v, -14, -3, -3.2, 3, 0, 0.3, STEEL, alpha=0.6)
     for i, (dx, dz) in enumerate(((-12, -1.4), (-9, -1.4), (-12, 1.4), (-9, 1.4), (-6, -1.4), (-6, 1.4))):
         pyramid(v, dx + 0.6, 0.3, dz, 2.0, 2.0, lit(STEEL, 0.8 + 0.12 * i))
-    x = -1.6
-    for role, w in (("writable", 2.4), ("read-only", 3.0), ("shared", 0.4), ("kernel", 1.0), ("guard", 1.8)):
-        v.box((x + w / 2, 0.6, 0), (w, 1.2, 4.8), ROLE[role])
-        x += w
+    from .catalog_deep import memory_card
+    memory_card(v, -1.6, 0)
     octahedron(v, 9.5, 0, -1.2, 0.8, CAT["graphics"])
     octahedron(v, 12, 0, 1.2, 0.8, CAT["media"])
 
@@ -208,45 +209,47 @@ VIGNETTES = [v_sky, v_horizon, v_ground, v_machine, v_storage, v_bedrock]
 
 
 def riser_row(svg, y):
-    """A tower's riser spot and its beam, beside its terminals and clear of its buses."""
-    v = View(svg, 300, y + 205, 12.5)
-    v.floor(-5, -5, 6.5, 8.6, 2.4)
+    """A tower's riser spot and its beam: fixed in the cell, clear of every tower and bus."""
+    v = View(svg, 410, y + 215, 12)
+    v.floor(-5.4, -6.5, 6.6, 6.5, 2.4)
     t = scene([Tower(0, 0, "shell & dev", sample_map(11, 6), "claude")], REF)[0]
     face = t.z + t.half
-    for dz in (6.0, 6.3):
-        v.line((-5, 0.02, dz), (6.5, 0.02, dz), lit(GRID, 1.8), 1.0)
-    out = port_out(t) + [(t.x + t.half + STUB, LIFT, 6.15), (6.5, LIFT, 6.15)]
+    for dz in (6.3, 6.6):
+        v.line((-5.4, 0.02, dz), (6.6, 0.02, dz), lit(GRID, 1.8), 1.0)
+    out = port_out(t) + [(t.x + t.half + STUB, LIFT, 6.45), (6.6, LIFT, 6.45)]
     band(v, out, bus_colour("shell & dev"), "solid", arrows="two", rounded=False)
     draw_tower(v, t)
     colour = bus_colour("shell & dev")
-    spot = face + 2.3
     listening_ball(v, -0.9, face + 0.9, 0.4)
     dashed_box(v, -0.1, face + 0.4)
-    x = 0.8
-    w = trunk_width(3)
-    band(v, [(x, t.port_y, face), (x, t.port_y, spot), (x, t.port_y + 9, spot)], colour, "dots", w, lanes=3,
-         rounded=False)
-    sx, sy = v.p(x, t.port_y + 9, spot)
-    svg.text(sx, sy - 8, "on up to the horizon", 11, DIM, anchor="middle")
-    callout(svg, v.p(x + w / 2, t.port_y + 5, spot), (470, y + 92),
-            ["beam: one band, wide face toward +z,", "ruled as a trunk, one lane per endpoint"])
-    callout(svg, v.p(x, 0, spot), (470, y + 160), ["riser spot, 1.9 to 2.9 in front of the", "+z face, past the terminals"])
-    callout(svg, v.p(-0.9, 0.4, face + 0.9), (40, y + 150), ["ADR-303's terminals stay", "within 1.8 of the face"])
-    callout(svg, v.p(4.5, LIFT, 6.15), (470, y + 222), ["buses leave the ±x faces and run in", "the trays; the strip carries none"])
-    # close-up: the strip from above, spots by floor
-    c = View(svg, 1010, y + 120, 44)
-    c.floor(-3.4, 0, 3.4, 3.6, 0.6)
-    c.poly([(-3.4, 0.01, 0), (3.4, 0.01, 0), (3.4, 0.01, 1.8), (-3.4, 0.01, 1.8)], "#2b4a5a", extra=' fill-opacity="0.5"')
-    c.poly([(-3.4, 0.01, 1.9), (3.4, 0.01, 1.9), (3.4, 0.01, 2.9), (-3.4, 0.01, 2.9)], "#5a7a3a", extra=' fill-opacity="0.45"')
-    c.line((-3.4, 0.02, 0), (3.4, 0.02, 0), TEXT, 1.6)
-    c.line((-3.4, 0.02, 3.3), (3.4, 0.02, 3.3), lit(GRID, 1.8), 1.2)
-    for k in range(3):
-        c.box((0.8, 0.25, 1.95 + 0.12 * k + 0.05), (w, 0.5, 0.1), colour)
-    callout(svg, c.p(-3.0, 0, 0), (1200, y + 70), "the tower's +z face")
-    callout(svg, c.p(-2.6, 0, 1.0), (1200, y + 110), "terminals: 0 to 1.8")
-    callout(svg, c.p(-2.0, 0, 2.4), (1200, y + 160), "riser spots: 1.9 to 2.9")
-    callout(svg, c.p(0.8 + w / 2, 0.5, 2.2), (1200, y + 196), ["one beam per floor of the block,", "0.12 apart in depth"])
-    callout(svg, c.p(-1.4, 0, 3.3), (1200, y + 240), "the row tray's near rail")
+    w = beam_width(3)
+    path = beam_path(t, t.port_y + 8)
+    band(v, path, colour, "dots", w, lanes=3, rounded=False)
+    sx, sz = riser_spot(t.x, t.z)
+    px, py = v.p(sx, t.port_y + 8, sz)
+    svg.text(px, py - 8, "on up to the horizon", 11, DIM, anchor="middle")
+    callout(svg, v.p(path[1][0], path[1][1], (face + sz) / 2), (500, y + 80),
+            ["stub: out of the +z face at mid-height in the slot", "past the terminals, level over them"])
+    callout(svg, v.p(sx, t.port_y + 5, sz), (40, y + 110),
+            ["beam: at most 0.6 wide,", "a lane per endpoint"])
+    callout(svg, v.p(sx, 0, sz), (40, y + 250), ["its riser spot, fixed in the cell,", "not measured from the tower"])
+    callout(svg, v.p(-0.9, 0.4, face + 0.9), (500, y + 160), ["ADR-303's terminals stay in front of", "the face, at most 1.8 out"])
+    callout(svg, v.p(4.5, LIFT, 6.45), (500, y + 240), ["buses leave the ±x faces and run in", "the trays; the spots' strip carries none"])
+    # close-up: the front of one cell from above, in the cell's coordinates
+    c = View(svg, 1010, y + 150, 21)
+    c.floor(-4.8, 2.4, 4.8, 6.5, 0.8)
+    for z0, z1, fill, op in ((2.4, 3.6, "#2b4a5a", 0.35), (3.6, 5.4, "#2b4a5a", 0.6), (5.5, 6.1, "#5a7a3a", 0.5)):
+        c.poly([(-4.8, 0.01, z0), (4.8, 0.01, z0), (4.8, 0.01, z1), (-4.8, 0.01, z1)], fill, extra=f' fill-opacity="{op}"')
+    c.line((-4.8, 0.02, 3.6), (4.8, 0.02, 3.6), TEXT, 1.4, ' stroke-dasharray="5 3"')
+    c.line((-4.8, 0.02, 6.5), (4.8, 0.02, 6.5), lit(GRID, 1.8), 1.4)
+    for k in range(24):
+        x, z = riser_spot(0, 0, k)
+        c.box((x, 0.06, z), (0.6, 0.12, 0.2), colour if k < 3 else lit(colour, 0.45))
+    callout(svg, c.p(-4.4, 0, 3.6), (1180, y + 70), ["the widest possible selection", "box, 3.6 from the cell's centre"])
+    callout(svg, c.p(-3.5, 0, 4.6), (1180, y + 125), "terminals: to 5.4")
+    callout(svg, c.p(SPOT_X0 + SPOT_DX * 2, 0.12, SPOT_Z), (1180, y + 170),
+            ["riser spots: two rows at 5.65 and 5.95,", "0.8 apart; floor k takes spot k"])
+    callout(svg, c.p(3.6, 0, 6.5), (1180, y + 235), "the row tray on the cell's edge, 6.5")
 
 
 def sky_row(svg, y):
@@ -301,7 +304,8 @@ def down_row(svg, y):
     octahedron(v, 6, below, 7, 0.7, CAT["graphics"])
     octahedron(v, 9, below, 7, 0.7, CAT["media"])
     t = scene([Tower(0, -6, "graphics", sample_map(3, 14), "kwin_wayland")], REF)[0]
-    spot = (0.6, 0.0, t.z + t.half + 2.3)
+    sx, sz = riser_spot(t.x, t.z)
+    spot = (sx, 0.0, sz)
     hairline(v, spot, (6, below + 1.4, 7), CAT["graphics"])
     hairline(v, spot, (-0.8, below + 2.4, 6), CAT["graphics"])
     v.poly([(-7, 0, -11), (8, 0, -11), (8, 0, 0.5), (-7, 0, 0.5)], "#08151d", extra=' fill-opacity="0.85"')
@@ -316,14 +320,15 @@ def down_row(svg, y):
     lower = scene([Tower(0, 0, "apps", sample_map(7, 5), "worker")], REF)[0]
     face = lower.z + lower.half
     up = lower.top + 2.0
-    c.floor(-4, -4, 4, face + 3.2, 2.4)
+    c.floor(-5, -4, 5, 6.6, 2.4)
     draw_tower(c, lower, label=False)
-    hairline(c, (0.6, up, face + 2.42), (0.6, 0, face + 2.42), CAT["apps"])
-    hairline(c, (0.6, 0, face + 2.42), (2.8, -4, face + 5), CAT["apps"], dashed=True)
-    plate(c, -4, -4, 4, face + 3.2, up, 0.3, "#3a5868", alpha=0.3)
-    callout(svg, c.p(0.6, up, face + 2.42), (1210, y + 60), ["from the floor above,", "its own spot in the strip"])
-    callout(svg, c.p(0.6, 2.5, face + 2.42), (1210, y + 140), ["drops clear of the tower", "below, through the slab"])
-    callout(svg, c.p(2.2, -3, face + 4.3), (1210, y + 220), ["below the ground plane", "it runs straight to its target"])
+    sx, sz = riser_spot(0, 0, 1)
+    hairline(c, (sx, up, sz), (sx, 0, sz), CAT["apps"])
+    hairline(c, (sx, 0, sz), (sx + 2.2, -4, sz + 2.5), CAT["apps"], dashed=True)
+    plate(c, -5, -4, 5, 6.6, up, 0.3, "#3a5868", alpha=0.3)
+    callout(svg, c.p(sx, up, sz), (1210, y + 60), ["from the floor above:", "spot 1 of the same cell"])
+    callout(svg, c.p(sx, 2.5, sz), (1210, y + 140), ["drops clear of every tower", "below, through the slab"])
+    callout(svg, c.p(sx + 1.6, -3, sz + 1.8), (1210, y + 220), ["below the ground plane", "it runs straight to its target"])
 
 
 def legend_rows(svg, y):
@@ -361,11 +366,11 @@ def sheet_strata():
     strata_section(svg, top + 40)
     y = top + 852
     frame(svg, 16, y, 1408, 300, "Up: the riser spot and the beam",
-          "Every vertical leaves a process from one spot in front of its +z face, a strip no bus uses.")
+          "Every vertical leaves from a spot fixed in the front of the process's cell, beyond any tower and its terminals.")
     riser_row(svg, y)
     y += 312
     frame(svg, 16, y, 1408, 300, "Horizon and sky: the collar, the fan and endpoints at cloud vertices",
-          "Endpoints are one per remote address and port (ADR-201), shared by every process connected to them.")
+          "Endpoints are one per remote address and port (ADR-202), shared by every process connected to them.")
     sky_row(svg, y)
     y += 312
     frame(svg, 16, y, 1408, 330, "Down: hairlines into the machine and storage",

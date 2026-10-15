@@ -17,6 +17,32 @@ OBJECT_BAND = 16.0
 SUB = GRID_CELL / 4  # a cloud square's ruling
 
 
+# Riser spots (ADR-304 decision 6): fixed in the cell's coordinates, beyond the widest
+# selection box (3.6) and ADR-303's terminals (to 5.4), two rows of twelve along x.
+SPOT_Z, SPOT_ROW, SPOT_X0, SPOT_DX = 5.65, 0.3, -4.4, 0.8
+BEAM_MAX = 0.6
+SLOT_X = 1.2  # the beam's slot at the +x end of a tower's terminal row, on the sheets
+
+
+def riser_spot(cx, cz, floor=0):
+    """The riser spot of floor `floor` in the cell centred at (cx, cz), as (x, z)."""
+    return cx + SPOT_X0 + SPOT_DX * (floor % 12), cz + SPOT_Z + SPOT_ROW * (floor // 12)
+
+
+def beam_width(n):
+    """A beam's width: ADR-301's trunk width for `n` lanes, at most 0.6."""
+    from .model import trunk_width
+    return min(BEAM_MAX, trunk_width(n))
+
+
+def beam_path(t, top, floor=0, y0=0.0):
+    """A beam's centreline: out of the +z face at mid-height in its slot, level over the
+    terminal row to its spot's depth, along x to the spot, and up to `top`."""
+    sx, sz = riser_spot(t.x, t.z, floor)
+    x, y = t.x + SLOT_X, y0 + t.port_y
+    return [(x, y, t.z + t.half), (x, y, sz), (sx, y, sz), (sx, top, sz)]
+
+
 def horizon(f):
     return P * (f + 3)
 
