@@ -4,14 +4,14 @@ legend's rows as filters, the panel folded to a strip, and one control's three r
 The panel is drawn at `K` sheet units per egui point, with the legend's own rows (legend.py)."""
 
 from .values import (
-    CATEGORIES, CAT, DIM, GRID, KINDS, LEADER, LEGEND_EDGE, LEGEND_FILL, LEGEND_FONT,
+    CATEGORIES, CAT, DIM, FLOOR_ALBEDO, GRID, KINDS, LEADER, LEGEND_EDGE, LEGEND_FILL, LEGEND_FONT,
     MARK_GROUND, PAGE, PANEL_EDGE, TEXT, TRUNK_AT,
 )
-from .colour import bus_ink
+from .colour import bus_colour, bus_ink, mix
 from .svg import Svg, View, callout, frame, header, num, text_width
 from .legend import legend_row
-from .model import Tower, at, sample_map, scene
-from .draw import draw_scene
+from .model import Tower, at, port_in, port_out, sample_map, scene
+from .draw import band, draw_scene
 from .kit import REF
 
 # The panel's measures in egui points, as ADR-310 gives them.
@@ -29,6 +29,8 @@ KEYCAP = "#2a3640"
 HIDE = 0.35
 # The categories the open panel shows hidden.
 HIDDEN = {"kernel core", "other"}
+# How much further toward the floor a bus with one end hidden is drawn (ADR-310 decision 5).
+FAINT = 0.7
 
 
 def keycap(svg, x_right, y_mid, key, k=K):
@@ -207,23 +209,34 @@ def open_frame(svg, top):
     window(svg, wx, wy, ww, wh)
     m = MARGIN_PT * K
     rect = draw_panel(svg, wx + m, wy + m, open_shades())
-    towers = scene([
+    systemd, sshd, kworker, *rest = scene([
         Tower(*at(0, 0), "services", sample_map(3, 14), "systemd"),
         Tower(*at(1, 0), "network", sample_map(5, 10), "sshd"),
+        Tower(*at(2, 0), "kernel core", None, "kworker/2:1"),
         Tower(*at(0, 1), "apps", sample_map(7, 30), "firefox"),
         Tower(*at(1, 1), "shell & dev", sample_map(11, 5), "bash"),
         Tower(*at(2, 1), "media", sample_map(13, 16), "pipewire"),
     ], REF)
     v = View(svg, wx + 640, wy + 200, 7.5)
     svg.clip(rect[2] + 6, wy + 1, wx + ww - rect[2] - 7, wh - 2)
-    draw_scene(v, towers, floor=(-6, -8, 26, 22, 4.8))
+    v.floor(-6, -8, 26, 22, 4.8)
+    # Both ends shown: drawn as ever. One end hidden (kworker): faint, ending at its box.
+    band(v, port_out(systemd) + port_in(sshd), bus_colour("services"), "solid", arrows="two", rounded=False)
+    faint = mix(bus_colour("network"), FLOOR_ALBEDO, FAINT)
+    end = (kworker.x - kworker.half, sshd.port_y, kworker.z)
+    band(v, port_out(sshd, 0.6) + [(end[0] - 0.4, 0.15, end[2] + 0.6), (end[0] - 0.4, end[1], end[2] + 0.6),
+                                  (end[0], end[1], end[2] + 0.6)], faint, "dots", arrows="two", rounded=False)
+    draw_scene(v, [systemd, sshd, *rest])
     svg.unclip()
+    callout(svg, v.p((sshd.x + sshd.half + end[0]) / 2, 0.15, end[2] + 0.6), (800, wy + 150),
+            ["faint: one end", "hidden"], size=10.5, fill=DIM)
     gap = at(2, 0)
     gx, gy = v.p(gap[0], 0, gap[1])
     svg.add(f'<ellipse cx="{num(gx)}" cy="{num(gy)}" rx="22" ry="11" fill="none" stroke="{LEADER}" '
             f'stroke-dasharray="2 3"/>')
     callout(svg, (gx + 10, gy + 9), (765, gy + 100), ["kworker/2:1, hidden", "with kernel core:",
-                                                      "its place stays empty"], size=10.5, fill=DIM)
+                                                      "its place stays empty;", "sshd's bus to it stays,",
+                                                      "faint, ending there"], size=10.5, fill=DIM)
     dotted(svg, (rect[0] - 4, rect[1] - 4, rect[2] + 4, rect[3] + 4))
     # An object out of view to the left: its panel stands beside the reserved area.
     ix = rect[2] + 4 + 12 * 0.8
@@ -240,10 +253,12 @@ def open_frame(svg, top):
         "stands beside it, its arrowhead at its edge,",
         "and labels are not drawn under it",
     ], 11, DIM, lead=15)
-    svg.lines(rect[2] + 30, wy + 640, [
+    svg.lines(rect[2] + 30, wy + 622, [
         "Layers: whole layers; H hides every hull and its label, in orbit and in flight",
-        "Processes: each category row a filter; a hidden category takes its towers,",
-        "labels, terminals, hulls and every bus touching them; nothing else moves",
+        "Processes: each category row a filter; a hidden category takes its towers'",
+        "labels, terminals and hulls; a bus to a tower still shown stays, faint,",
+        "ending where the hidden tower stood; a bus between hidden towers is hidden",
+        "nothing else moves; what is drawn, faint or not, can be picked",
         "closed shades keep their state; a header counts what its rows hide",
     ], 11, TEXT, lead=16)
 
