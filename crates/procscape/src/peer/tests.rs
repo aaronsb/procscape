@@ -12,11 +12,11 @@ use std::{
 
 use super::*;
 
-/// A collector's status under `sudo`: every id 0, `CapEff` full.
-const SUDO_STATUS: &str =
-    "Name:\tprocscape-colle\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nCapEff:\t000001ffffffffff\n";
-/// A collector's status under `setpriv --reuid`: the user's ids, ptrace and read-search.
-const SETPRIV_STATUS: &str = "Name:\tprocscape-colle\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\nCapEff:\t0000000000080004\n";
+/// A collector's status under `sudo`: every id 0, `CapEff` full, no ambient set.
+const SUDO_STATUS: &str = "Name:\tprocscape-colle\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nCapEff:\t000001ffffffffff\nCapAmb:\t0000000000000000\n";
+/// A collector's status under `setpriv --reuid ... --ambient-caps`: the user's ids, ptrace
+/// and read-search, effective and ambient.
+const SETPRIV_STATUS: &str = "Name:\tprocscape-colle\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\nCapEff:\t0000000000080004\nCapAmb:\t0000000000080004\n";
 
 fn server(cred: (u32, u32, u32), status: &str) -> Server<'_> {
     Server {
@@ -24,8 +24,6 @@ fn server(cred: (u32, u32, u32), status: &str) -> Server<'_> {
         hello_pid: 4242,
         own_uid: 1000,
         status,
-        comm: COLLECTOR_COMM,
-        exe_readable: false,
     }
 }
 
@@ -62,14 +60,13 @@ fn peer_viewer_should_refuse_an_impostor_socket() {
     // A setgid binary.
     let setgid = SETPRIV_STATUS.replace("Gid:\t1000\t1000\t1000\t1000", "Gid:\t1000\t5\t5\t5");
     refused(server((4242, 1000, 1000), &setgid), "mixed gids");
-    // Another name.
-    let mut other = server((4242, 0, 0), SUDO_STATUS);
-    other.comm = "sudo";
-    refused(other, "not procscape-collector");
-    // A dumpable process: the collector never is.
-    let mut dumpable = server((4242, 1000, 1000), SETPRIV_STATUS);
-    dumpable.exe_readable = true;
-    refused(dumpable, "dumpable");
+    // It listened as the user, then exec'd a binary carrying file capability
+    // cap_sys_ptrace: every id stays the user's and CapEff gains ptrace, but that exec
+    // cleared the ambient set.
+    let file_cap = SETPRIV_STATUS.replace("CapAmb:\t0000000000080004", "CapAmb:\t0000000000000000");
+    refused(server((4242, 1000, 1000), &file_cap), "ambient");
+    let no_amb = SETPRIV_STATUS.replace("CapAmb:\t0000000000080004\n", "");
+    refused(server((4242, 1000, 1000), &no_amb), "does not parse");
     refused(server((4242, 0, 0), "garbage"), "does not parse");
 }
 
@@ -78,10 +75,7 @@ fn peer_viewer_should_refuse_this_test_run_as_a_server() {
     // A real server of this user: no capabilities, so refused before any code is asked for.
     let (a, _b) = UnixStream::pair().unwrap();
     let err = verify_server(&a, std::process::id()).unwrap_err();
-    assert!(
-        err.contains("CAP_SYS_PTRACE") || err.contains("dumpable"),
-        "{err}"
-    );
+    assert!(err.contains("CAP_SYS_PTRACE"), "{err}");
 }
 
 #[test]
@@ -111,6 +105,31 @@ fn peer_viewer_should_tell_an_x11_session() {
     ])));
     assert!(!x11(env(&[("WAYLAND_DISPLAY", "wayland-0")])));
     assert!(!x11(env(&[])), "headless");
+}
+
+#[test]
+fn peer_viewer_should_tell_the_backend_winit_chose() {
+    assert_eq!(
+        Backend::of_display_handle("Xlib(XlibDisplayHandle { display: Some(0x1), screen: 0 })"),
+        Backend::X11
+    );
+    assert_eq!(
+        Backend::of_display_handle("Xcb(XcbDisplayHandle { connection: Some(0x1), screen: 0 })"),
+        Backend::X11
+    );
+    assert_eq!(
+        Backend::of_display_handle("Wayland(WaylandDisplayHandle { display: 0x1 })"),
+        Backend::Wayland
+    );
+    assert_eq!(Backend::of_display_handle("Drm(..)"), Backend::Other);
+}
+
+#[test]
+fn peer_viewer_should_read_its_tracer() {
+    assert_eq!(tracer_of("Name:\tprocscape\nTracerPid:\t0\n"), Some(0));
+    assert_eq!(tracer_of("TracerPid:\t4242\n"), Some(4242));
+    assert_eq!(tracer_of("Name:\tprocscape\n"), None);
+    assert_eq!(tracer(), Ok(0), "this test run is not traced");
 }
 
 #[test]

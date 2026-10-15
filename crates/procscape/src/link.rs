@@ -20,7 +20,10 @@
 //! socket pair once and never reconnects. A collector reached by path is either open
 //! (unprivileged, this user's) or asks for a code: the viewer then verifies it is a
 //! privileged collector ([`peer::verify_server`]), refuses under X11, closes its own dev
-//! socket for good, and only then asks the operator for the code on its terminal.
+//! socket for good, and asks the operator for the code on its terminal. Only once the code
+//! is typed does it open the connection that presents it, verified again, so the
+//! collector's time for an unadmitted connection never runs while the operator types. The
+//! launched viewer tells the collector it is ready for the view only once it is untraced.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -103,6 +106,8 @@ pub struct Link {
     pub commands: Sender<LinkCommand>,
     /// Whether the dev socket may be open; closed for good before a privileged link.
     pub dev_gate: Arc<DevGate>,
+    /// The display system the window uses, once known.
+    pub display: Arc<Mutex<Option<peer::Backend>>>,
 }
 
 /// The collector's state as mirrored here, and where each process stands.
@@ -518,18 +523,66 @@ fn refused(why: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, why.to_string())
 }
 
-/// Checks the peer rule a collector's `Hello` states against how it was reached, and
-/// presents the code where it asks for one. Returns whether the link is privileged.
-fn admit(
-    writer: &mut UnixStream,
-    reader: &mut BufReader<UnixStream>,
-    peer: PeerRule,
+/// A connection to the collector whose `Hello` has been read.
+struct Opened {
+    writer: UnixStream,
+    reader: BufReader<UnixStream>,
     collector_pid: u32,
-    launched: bool,
-    link: &Link,
-) -> io::Result<bool> {
-    match (peer, launched) {
-        (PeerRule::Launched, true) => Ok(true),
+    raw_addresses: bool,
+    peer: PeerRule,
+    privileged: bool,
+}
+
+/// Opens a connection, over `launched` or to the collector's socket, and reads its `Hello`.
+fn open(launched: Option<UnixStream>) -> io::Result<Opened> {
+    let writer = if let Some(pair) = launched {
+        pair
+    } else {
+        let path = local_socket::default_path("PROCSCAPE_SOCKET", "collector.sock")?;
+        // A root server is admitted here only to be verified: see [`admit`].
+        local_socket::connect_allowing_root(&path, true)?
+    };
+    let mut reader = BufReader::new(writer.try_clone()?);
+    let ServerFrame::Hello {
+        version,
+        collector_pid,
+        raw_addresses,
+        peer,
+        privileged,
+    } = framing::read_frame(&mut reader, &mut Vec::new(), MAX_FRAME)?
+    else {
+        return Err(invalid("collector did not say hello"));
+    };
+    check_version(version)?;
+    Ok(Opened {
+        writer,
+        reader,
+        collector_pid,
+        raw_addresses,
+        peer,
+        privileged,
+    })
+}
+
+/// Checks the peer rule a collector's `Hello` states against how it was reached, says the
+/// launched viewer is ready once it is untraced, and presents the code where one is asked
+/// for. Returns the connection to mirror.
+fn admit(mut opened: Opened, launched: bool, link: &Link) -> io::Result<Opened> {
+    match (opened.peer, launched) {
+        (PeerRule::Launched, true) => {
+            // Nothing of the view arrives before this, so a process that attached while
+            // the viewer was still dumpable is refused it.
+            match peer::tracer().map_err(refused)? {
+                0 => {}
+                pid => {
+                    return Err(refused(format!(
+                        "this viewer is traced by pid {pid}; it refuses the collector's view"
+                    )));
+                }
+            }
+            framing::write_frame(&mut opened.writer, &ClientFrame::Ready, &mut Vec::new())?;
+            Ok(opened)
+        }
         (_, true) => Err(invalid(
             "the collector that started this viewer does not say it did",
         )),
@@ -538,30 +591,43 @@ fn admit(
         )),
         (PeerRule::Open, false) => {
             // Only a code-asking collector may run as root; an open one must be this user's.
-            if local_socket::peer_is_current_user(writer) {
-                Ok(false)
+            if local_socket::peer_is_current_user(&opened.writer) {
+                Ok(opened)
             } else {
                 Err(refused("a root collector that does not ask for a code"))
             }
         }
-        (PeerRule::CodeRequired, false) => {
-            present_code(writer, reader, collector_pid, link)?;
-            Ok(true)
+        (PeerRule::CodeRequired, false) => present_code(&opened, link),
+    }
+}
+
+/// How long the link waits for the window to say which display system it uses.
+const DISPLAY_WAIT: Duration = Duration::from_secs(30);
+
+/// Whether the viewer's window is an X11 one: by what winit chose, and by the environment.
+/// Waits for the window to exist; a window that never says is refused.
+fn window_is_x11(link: &Link) -> io::Result<bool> {
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(backend) = link.display.lock().ok().and_then(|d| *d) {
+            return Ok(backend == peer::Backend::X11 || peer::x11_session());
         }
+        if started.elapsed() > DISPLAY_WAIT {
+            return Err(refused(
+                "cannot tell which display system this viewer's window uses, so no code is sent",
+            ));
+        }
+        thread::sleep(Duration::from_millis(50));
     }
 }
 
 /// The fallback (ADR-402 decision 3 (b)): verify the server, refuse under X11, close the
-/// dev socket, then ask the operator for the code until it admits this viewer or the
-/// collector refuses for good.
-fn present_code(
-    writer: &mut UnixStream,
-    reader: &mut BufReader<UnixStream>,
-    collector_pid: u32,
-    link: &Link,
-) -> io::Result<()> {
-    peer::verify_server(writer, collector_pid).map_err(refused)?;
-    if peer::x11_session() {
+/// dev socket, ask the operator for the code, and only then open the connection that
+/// presents it, verified again. A wrong code is asked for again on a new connection, until
+/// one admits this viewer or the collector refuses for good.
+fn present_code(first: &Opened, link: &Link) -> io::Result<Opened> {
+    peer::verify_server(&first.writer, first.collector_pid).map_err(refused)?;
+    if window_is_x11(link)? {
         return Err(refused(
             "under X11 any client can read what is typed here and what this window shows; this viewer sends no code. Start the collector with --viewer instead",
         ));
@@ -577,19 +643,23 @@ fn present_code(
     let (mut buf, mut out) = (Vec::new(), Vec::new());
     let mut note = String::new();
     loop {
-        let code = peer::prompt_code(collector_pid, &note).map_err(refused)?;
-        framing::write_frame(writer, &ClientFrame::Code(code), &mut out)?;
+        let code = peer::prompt_code(first.collector_pid, &note).map_err(refused)?;
+        // The connection that presents the code opens only now: the collector counts its
+        // time for an unadmitted connection from here, not from before the operator typed.
+        let mut opened = open(None)?;
+        if opened.peer != PeerRule::CodeRequired {
+            return Err(refused("the collector's socket no longer asks for a code"));
+        }
+        peer::verify_server(&opened.writer, opened.collector_pid).map_err(refused)?;
+        framing::write_frame(&mut opened.writer, &ClientFrame::Code(code), &mut out)?;
         out.fill(0);
-        match framing::read_frame(reader, &mut buf, MAX_FRAME)? {
-            ServerFrame::Admitted { ok: true, .. } => return Ok(()),
+        match framing::read_frame(&mut opened.reader, &mut buf, MAX_FRAME)? {
+            ServerFrame::Admitted { ok: true, .. } => return Ok(opened),
             ServerFrame::Admitted {
-                attempts_left,
                 refusal: Some(Refusal::Wrong),
                 ..
-            } if attempts_left > 0 => {
-                note = format!(
-                    " That code was refused; {attempts_left} tries left on this connection."
-                );
+            } => {
+                note = " That code was refused.".into();
             }
             ServerFrame::Admitted { refusal, .. } => {
                 return Err(refused(match refusal {
@@ -615,29 +685,16 @@ fn stream(
     launched: Option<UnixStream>,
 ) -> io::Result<()> {
     let by_pair = launched.is_some();
-    let mut writer = if let Some(pair) = launched {
-        pair
-    } else {
-        let path = local_socket::default_path("PROCSCAPE_SOCKET", "collector.sock")?;
-        // A root server is admitted here only to be verified: see [`admit`].
-        local_socket::connect_allowing_root(&path, true)?
-    };
-    let mut reader = BufReader::new(writer.try_clone()?);
-    let mut buf = Vec::new();
-    let mut out = Vec::new();
-
-    // Other users' addresses are concealed exactly when their descriptors go unread.
-    let ServerFrame::Hello {
-        version,
+    let Opened {
+        mut writer,
+        mut reader,
         collector_pid,
         raw_addresses,
-        peer,
-    } = framing::read_frame(&mut reader, &mut buf, MAX_FRAME)?
-    else {
-        return Err(invalid("collector did not say hello"));
-    };
-    check_version(version)?;
-    let privileged = admit(&mut writer, &mut reader, peer, collector_pid, by_pair, link)?;
+        privileged,
+        ..
+    } = admit(open(launched)?, by_pair, link)?;
+    let mut buf = Vec::new();
+    let mut out = Vec::new();
 
     let users = details::users();
     let mut mirror = Mirror {
@@ -728,18 +785,35 @@ fn drain(commands: &Receiver<LinkCommand>, selected: &mut Option<ProcessId>) -> 
     rearrange
 }
 
+/// Notes which display system the primary window uses, once it exists.
+fn note_display(
+    windows: Query<&bevy::window::RawHandleWrapper, With<bevy::window::PrimaryWindow>>,
+    link: Res<Link>,
+) {
+    let Ok(handle) = windows.single() else { return };
+    if let Ok(mut display) = link.display.lock()
+        && display.is_none()
+    {
+        *display = Some(peer::Backend::of_display_handle(&format!(
+            "{:?}",
+            handle.get_display_handle()
+        )));
+    }
+}
+
 /// Shows the link status in the window title, with what a privileged link means: every
 /// process can be read, and under X11 other clients can see this window.
-fn show_status(
-    link: Res<Link>,
-    mut windows: Query<&mut Window>,
-    mut last: Local<String>,
-    mut x11: Local<Option<bool>>,
-) {
+fn show_status(link: Res<Link>, mut windows: Query<&mut Window>, mut last: Local<String>) {
     let Ok(status) = link.status.lock().map(|s| s.clone()) else {
         return;
     };
-    let x11 = *x11.get_or_insert_with(peer::x11_session);
+    let x11 = link
+        .display
+        .lock()
+        .ok()
+        .and_then(|d| *d)
+        .is_some_and(|b| b == peer::Backend::X11)
+        || peer::x11_session();
     let title = match status {
         LinkStatus::Starting => "procscape".to_owned(),
         LinkStatus::Live {
@@ -786,6 +860,7 @@ pub fn start(demo: bool, launched: Option<UnixStream>) -> (Receiver<FeedEvent>, 
         } else {
             DevGate::open()
         }),
+        display: Arc::default(),
     };
     if demo {
         crate::demo::feed(&tx, link.details.clone(), commands_rx);
@@ -802,7 +877,11 @@ impl Plugin for LinkStatusPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            (show_status, rearrange_on_key.run_if(keyboard_free)),
+            (
+                note_display,
+                show_status,
+                rearrange_on_key.run_if(keyboard_free),
+            ),
         );
     }
 }

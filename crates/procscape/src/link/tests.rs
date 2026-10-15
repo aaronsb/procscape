@@ -701,6 +701,7 @@ fn should_ask_for_a_rearrange_on_r_only_while_the_keyboard_is_the_scenes() {
             details: DetailsSlot::default(),
             commands: tx,
             dev_gate: Arc::new(crate::peer::DevGate::open()),
+            display: Arc::default(),
         });
     let press_r = |app: &mut App| {
         let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();

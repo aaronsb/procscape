@@ -82,13 +82,28 @@ fn peer_launch_should_refuse_a_viewer_the_user_can_write() {
     assert!(!out.status.success());
     assert!(stderr(&out).contains("refused"), "{}", stderr(&out));
 
-    // A root-owned binary reached through a link the user can write is resolved first, and
-    // so judged by where it really lives.
+    // A root-owned binary reached through a link in a directory the user can write is
+    // refused too: the link could be repointed between the check and the exec.
     let link = dir.join("link");
     std::os::unix::fs::symlink(system_binary("true"), &link).unwrap();
     let out = run(&["--interval", "0.2", "--viewer", link.to_str().unwrap()]);
-    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("repointed"), "{}", stderr(&out));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn peer_launch_should_pass_the_viewer_output_through_a_pipe() {
+    // The launch child's own refusal is the viewer's output here: it reaches the
+    // collector's standard error marked as the viewer's, never the terminal directly.
+    let out = run(&["--interval", "0.2", "--viewer", "/nonexistent/procscape"]);
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(
+        err.lines()
+            .any(|l| l.starts_with("viewer: ") && l.contains("refused")),
+        "{err}"
+    );
 }
 
 #[test]

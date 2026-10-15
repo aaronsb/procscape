@@ -469,6 +469,9 @@ pub enum ServerFrame {
         raw_addresses: bool,
         /// Who may receive this collector's view.
         peer: PeerRule,
+        /// Whether the collector runs privileged (ADR-402 decision 1): any process can be
+        /// read, root's included.
+        privileged: bool,
     },
     /// Full state.
     Snapshot(Snapshot),
@@ -496,4 +499,7 @@ pub enum ClientFrame {
     Focus(Option<ProcessId>),
     /// The fallback code for a collector whose `Hello` said [`PeerRule::CodeRequired`].
     Code([u8; CODE_LEN]),
+    /// The launched viewer is non-dumpable and untraced, and may have the view
+    /// ([`PeerRule::Launched`]); the collector sends nothing past `Hello` before it.
+    Ready,
 }

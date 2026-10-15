@@ -87,6 +87,7 @@ mod tests {
             collector_pid: 42,
             raw_addresses: false,
             peer: PeerRule::CodeRequired,
+            privileged: true,
         };
         let focus = ClientFrame::Focus(Some(ProcessId {
             pid: 7,
@@ -129,9 +130,11 @@ mod tests {
             collector_pid: 1,
             raw_addresses: true,
             peer: PeerRule::Launched,
+            privileged: false,
         };
         write_frame(&mut wire, &hello, &mut Vec::new()).unwrap();
-        // Discriminant 0, then version and pid as one-byte varints, the flag, then the rule.
-        assert_eq!(&wire[4..], &[0, 4, 1, 1, 1]);
+        // Discriminant 0, then version and pid as one-byte varints, the flag, the rule, and
+        // whether the run is privileged.
+        assert_eq!(&wire[4..], &[0, 4, 1, 1, 1, 0]);
     }
 }

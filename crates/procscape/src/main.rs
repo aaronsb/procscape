@@ -155,6 +155,12 @@ fn main() -> AppExit {
     }
 
     let (feed, link) = link::start(cli.demo, launched);
+    // Offscreen there is no window to say which display system it uses.
+    if cli.headless.is_some()
+        && let Ok(mut display) = link.display.lock()
+    {
+        *display = Some(peer::Backend::Headless);
+    }
     app.insert_resource(towers::Feed(std::sync::Mutex::new(feed)))
         .insert_resource(link)
         .insert_resource(buses::BusStyle {

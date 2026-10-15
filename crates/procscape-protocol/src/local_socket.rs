@@ -66,6 +66,9 @@ pub struct Bound {
     pub listener: UnixListener,
     path: PathBuf,
     _lock: File,
+    /// For [`bind_for`]: the directory and the socket's name in it, so the socket is
+    /// removed through the directory it was made in, never by a path the user can redirect.
+    within: Option<(std::os::fd::OwnedFd, std::ffi::OsString)>,
 }
 
 impl Bound {
@@ -78,7 +81,14 @@ impl Bound {
 
 impl Drop for Bound {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        match &self.within {
+            Some((dir, name)) => {
+                let _ = rustix::fs::unlinkat(dir, name.as_os_str(), rustix::fs::AtFlags::empty());
+            }
+            None => {
+                let _ = fs::remove_file(&self.path);
+            }
+        }
     }
 }
 
@@ -129,6 +139,7 @@ pub fn bind(path: &Path) -> io::Result<Bound> {
         listener,
         path: path.to_path_buf(),
         _lock: lock,
+        within: None,
     })
 }
 
@@ -178,26 +189,19 @@ pub fn bind_for(path: &Path, uid: u32, gid: u32) -> io::Result<Bound> {
         Mode::empty(),
     )
     .map_err(|e| refused(format!("{}: {e}", dir.display())))?;
+    if FileType::from_raw_mode(rustix::fs::fstat(&dirfd)?.st_mode) != FileType::Directory {
+        return Err(refused(format!("{} is not a directory", dir.display())));
+    }
     rustix::fs::fchown(&dirfd, Some(owner), Some(group))?;
     let meta = rustix::fs::fstat(&dirfd)?;
-    if FileType::from_raw_mode(meta.st_mode) != FileType::Directory
-        || meta.st_uid != uid
-        || meta.st_mode & 0o077 != 0
-    {
+    if meta.st_uid != uid || meta.st_mode & 0o077 != 0 {
         return Err(refused(format!(
             "{} must be a directory owned by uid {uid} with mode 0700",
             dir.display()
         )));
     }
 
-    let mut lock_name = name.to_owned();
-    lock_name.push(".lock");
-    let lock = rustix::fs::openat(
-        &dirfd,
-        lock_name.as_os_str(),
-        OFlags::CREATE | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::RUSR | Mode::WUSR,
-    )?;
+    let lock = lock_for(&dirfd, name, path, uid)?;
     rustix::fs::fchown(&lock, Some(owner), Some(group))?;
     rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
         |_| {
@@ -231,7 +235,9 @@ pub fn bind_for(path: &Path, uid: u32, gid: u32) -> io::Result<Bound> {
         OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )?;
-    if FileType::from_raw_mode(rustix::fs::fstat(&socket)?.st_mode) != FileType::Socket {
+    let st = rustix::fs::fstat(&socket)?;
+    // A second name for the socket would be a way to it the directory's mode does not guard.
+    if FileType::from_raw_mode(st.st_mode) != FileType::Socket || st.st_nlink != 1 {
         return Err(refused(format!("{} was replaced", path.display())));
     }
     rustix::fs::chmod(through(&socket), Mode::RUSR | Mode::WUSR)?;
@@ -247,7 +253,50 @@ pub fn bind_for(path: &Path, uid: u32, gid: u32) -> io::Result<Bound> {
         listener,
         path: path.to_path_buf(),
         _lock: File::from(lock),
+        within: Some((dirfd, name.to_owned())),
     })
+}
+
+/// Opens the lock beside the socket `name` in `dirfd` for [`bind_for`]: made fresh with
+/// `O_EXCL`, or, left by an earlier run, opened without following a link and without
+/// blocking on a FIFO, and accepted only as a regular file with one name, owned by `uid` or
+/// by this process, so changing its owner cannot reach any other file.
+fn lock_for(
+    dirfd: &std::os::fd::OwnedFd,
+    name: &std::ffi::OsStr,
+    path: &Path,
+    uid: u32,
+) -> io::Result<std::os::fd::OwnedFd> {
+    use rustix::fs::{FileType, Mode, OFlags};
+    let mut lock_name = name.to_owned();
+    lock_name.push(".lock");
+    let flags = OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let lock = match rustix::fs::openat(
+        dirfd,
+        lock_name.as_os_str(),
+        flags | OFlags::CREATE | OFlags::EXCL,
+        Mode::RUSR | Mode::WUSR,
+    ) {
+        Err(rustix::io::Errno::EXIST) => {
+            rustix::fs::openat(dirfd, lock_name.as_os_str(), flags, Mode::empty())?
+        }
+        other => other?,
+    };
+    let st = rustix::fs::fstat(&lock)?;
+    let own = rustix::process::geteuid().as_raw();
+    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile
+        || st.st_nlink != 1
+        || (st.st_uid != uid && st.st_uid != own)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{}.lock must be a regular file with one name, owned by uid {uid}",
+                path.display()
+            ),
+        ));
+    }
+    Ok(lock)
 }
 
 /// The process id, user id and group id of the process at the other end, as the kernel
@@ -416,6 +465,65 @@ mod tests {
         assert!(!target.join("s.sock").exists());
         fs::remove_file(&dir).unwrap();
         fs::remove_dir_all(target).unwrap();
+    }
+
+    #[test]
+    fn should_refuse_a_lock_that_is_a_second_name_or_a_fifo() {
+        let dir = scratch();
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let (uid, gid) = own_ids();
+        // A hard link to another file at the lock's name: changing the lock's owner would
+        // change that file's.
+        let other = dir.join("other");
+        fs::write(&other, b"x").unwrap();
+        fs::hard_link(&other, dir.join("s.sock.lock")).unwrap();
+        let err = bind_for(&dir.join("s.sock"), uid, gid).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+        // A FIFO there: opened without blocking, and refused.
+        fs::remove_file(dir.join("s.sock.lock")).unwrap();
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            dir.join("s.sock.lock"),
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            0,
+        )
+        .unwrap();
+        let err = bind_for(&dir.join("s.sock"), uid, gid).err().unwrap();
+        assert!(
+            matches!(
+                err.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound | io::ErrorKind::Other
+            ) || err.raw_os_error() == Some(6),
+            "{err:?}"
+        );
+        // A lock left by an earlier run is reused.
+        fs::remove_file(dir.join("s.sock.lock")).unwrap();
+        drop(bind_for(&dir.join("s.sock"), uid, gid).unwrap());
+        assert!(dir.join("s.sock.lock").exists());
+        drop(bind_for(&dir.join("s.sock"), uid, gid).unwrap());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn should_unlink_the_socket_through_its_directory() {
+        let dir = scratch();
+        let path = dir.join("s.sock");
+        let (uid, gid) = own_ids();
+        let bound = bind_for(&path, uid, gid).unwrap();
+        // The directory is renamed and another put in its place with a file at the
+        // socket's name: dropping removes the real socket, not that file.
+        let moved = dir.with_extension("moved");
+        let _ = fs::remove_dir_all(&moved);
+        fs::rename(&dir, &moved).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&path, b"keep").unwrap();
+        drop(bound);
+        assert!(path.exists(), "the file at the old path is untouched");
+        assert!(!moved.join("s.sock").exists(), "the socket itself is gone");
+        fs::remove_dir_all(dir).unwrap();
+        fs::remove_dir_all(moved).unwrap();
     }
 
     #[test]

@@ -3,22 +3,32 @@
 //!
 //! It runs single-threaded, so the per-thread id calls below change the whole process. In
 //! order, it:
-//! 1. drops to the invoking user's groups, gid and uid (`setgroups`, `setresgid`,
+//! 1. leaves the collector's session and terminal (`setsid`) and moves to `/`, so the
+//!    viewer can neither read the operator's terminal nor push input into it; its standard
+//!    output and error are a pipe the collector reads (see [`super::spawn`]);
+//! 2. drops to the invoking user's groups, gid and uid (`setgroups`, `setresgid`,
 //!    `setresuid`), sets `PR_SET_NO_NEW_PRIVS`, clears the ambient set and empties the
 //!    inheritable, permitted and effective sets;
-//! 2. reads its own `/proc/self/status` back and refuses to go on if any uid or gid is 0 or
+//! 3. reads its own `/proc/self/status` back and refuses to go on if any uid or gid is 0 or
 //!    not the user's, any group is 0, any capability remains, or `NoNewPrivs` is not set;
-//! 3. with `--check-self`, refuses a collector binary the user can write;
-//! 4. refuses a viewer that is not a root-owned executable the user cannot write, judged by
+//! 4. with `--check-self`, refuses a collector binary the user can write;
+//! 5. refuses a viewer that is not a root-owned executable the user cannot write, judged by
 //!    the kernel with `faccessat(W_OK, AT_EACCESS)` on the file and every directory above
-//!    it, which counts the user's groups and ACLs;
-//! 5. refuses where the Vulkan loader cannot be pinned and the user has implicit layers;
-//! 6. moves the pair's end to descriptor 3, puts `/dev/null` on standard input, closes
+//!    it, which counts the user's groups and ACLs, along the path as given and as resolved;
+//!    every directory of the resolved path must be root's, and every component on a local
+//!    filesystem it knows, never FUSE, which a user can mount over a directory of their own;
+//! 6. refuses where the user has a Vulkan loader settings file, or the loader cannot be
+//!    pinned and the user has implicit layers;
+//! 7. moves the pair's end to descriptor 3, puts `/dev/null` on standard input, closes
 //!    every descriptor from 4 up (`close_range`) and execs the viewer with
 //!    `--collector-fd 3` in the allowlisted environment it was started with.
 //!
-//! Without `--viewer` it stops after step 3: the check a privileged collector makes of its
+//! Without `--viewer` it stops after step 4: the check a privileged collector makes of its
 //! own binary before serving the fallback socket.
+//!
+//! Signal dispositions: the exec resets every handled signal, and the standard library
+//! resets the signal mask and `SIGPIPE`; a signal the collector's invoker left ignored stays
+//! ignored, as resetting it would take a third unsafe site (ADR-402, Revisions).
 
 use std::{
     ffi::OsString,
@@ -110,6 +120,8 @@ fn run(args: &[OsString]) -> Result<(), String> {
         if rustix::fs::FileType::from_raw_mode(st.st_mode) != rustix::fs::FileType::Socket {
             return Err("standard input is not the collector's socket pair".into());
         }
+        rustix::process::setsid().map_err(|e| format!("cannot leave the terminal: {e}"))?;
+        std::env::set_current_dir("/").map_err(|e| format!("cannot move to /: {e}"))?;
     }
     drop_privilege(&args).map_err(|e| format!("cannot drop privilege: {e}"))?;
     let status = std::fs::read_to_string("/proc/self/status")
@@ -130,6 +142,7 @@ fn run(args: &[OsString]) -> Result<(), String> {
     })?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     vulkan_pinnable(home.as_deref())?;
+    no_loader_settings(home.as_deref())?;
 
     let _pair = descriptors()?;
     let err = Command::new(&viewer).arg("--collector-fd").arg("3").exec();
@@ -220,14 +233,77 @@ pub fn writable_component(path: &Path) -> Result<Option<PathBuf>, String> {
     Ok(None)
 }
 
-/// The resolved path of an installed binary: absolute, a regular executable file owned by
-/// root that no group or other user can write, with no component this process can write.
+/// Local filesystems whose files' owners and modes mean what they say. FUSE is refused: a
+/// user can mount it over a directory of their own, and its files are whatever its server
+/// says, root-owned included. So is any type not named here, network filesystems among them.
+const LOCAL_FILESYSTEMS: &[(u64, &str)] = &[
+    (0xEF53, "ext2/3/4"),
+    (0x9123_683E, "btrfs"),
+    (0x5846_5342, "xfs"),
+    (0x0102_1994, "tmpfs"),
+    (0x794C_7630, "overlayfs"),
+    (0x7371_7368, "squashfs"),
+    (0xF2F5_2010, "f2fs"),
+    (0x2FC1_2FC1, "zfs"),
+    (0xCA45_1A4E, "bcachefs"),
+    (0xE0F5_E1E2, "erofs"),
+    (0x8584_58F6, "ramfs"),
+];
+/// `FUSE_SUPER_MAGIC`.
+const FUSE: u64 = 0x6573_5546;
+
+/// Refuses a filesystem `magic` that is FUSE or not known to be local.
+fn local_filesystem(magic: u64, path: &Path) -> Result<(), String> {
+    if magic == FUSE {
+        return Err(format!(
+            "{} is on a FUSE filesystem, which a user can mount",
+            path.display()
+        ));
+    }
+    if LOCAL_FILESYSTEMS.iter().any(|(m, _)| *m == magic) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} is on a filesystem of unknown type {magic:#x}",
+            path.display()
+        ))
+    }
+}
+
+/// The resolved path of an installed binary: absolute; along the path as given and as
+/// resolved, nothing this process can write; every directory of the resolved path root's,
+/// and every component on a local filesystem; the file a regular executable owned by root
+/// that no group or other user can write.
 fn installed(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err(format!("{} is not an absolute path", path.display()));
     }
-    // Resolved first, so the chain checked is the one exec follows.
+    // The path as given: a link in a directory the user can write could be repointed.
+    if let Some(open) = writable_component(path)? {
+        return Err(format!(
+            "{} is writable by the invoking user, so {} could be repointed",
+            open.display(),
+            path.display()
+        ));
+    }
+    // Resolved, so the chain checked is the one exec follows.
     let real = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    for component in real.ancestors() {
+        let fs =
+            rustix::fs::statfs(component).map_err(|e| format!("{}: {e}", component.display()))?;
+        local_filesystem(u64::try_from(fs.f_type).unwrap_or(0), component)?;
+        if component != real {
+            let dir = std::fs::metadata(component)
+                .map_err(|e| format!("{}: {e}", component.display()))?;
+            // A directory the user owns, even unwritable, is one fusermount lets them mount on.
+            if dir.uid() != 0 || dir.mode() & 0o022 != 0 {
+                return Err(format!(
+                    "{} must be root's and writable by no group or other user",
+                    component.display()
+                ));
+            }
+        }
+    }
     let meta = std::fs::metadata(&real).map_err(|e| format!("{}: {e}", real.display()))?;
     if !meta.file_type().is_file() || meta.mode() & 0o111 == 0 {
         return Err(format!("{} is not an executable file", real.display()));
@@ -303,6 +379,30 @@ fn vulkan_pinnable(home: Option<&Path>) -> Result<(), String> {
         "the installed Vulkan loader cannot be pinned to the system's implicit layers, and the user has their own ({}); remove them or update the loader",
         layers[0].display()
     ))
+}
+
+/// The Vulkan loader's settings files under the user's home, which can enable layers and
+/// redirect drivers; the viewer is also started with `XDG_CONFIG_HOME` and `XDG_DATA_HOME`
+/// pointed at the system's directories, so a file made after this check is never read.
+const LOADER_SETTINGS: [&str; 2] = [
+    ".config/vulkan/loader_settings.d/vk_loader_settings.json",
+    ".local/share/vulkan/loader_settings.d/vk_loader_settings.json",
+];
+
+/// Refuses when the user has a Vulkan loader settings file.
+fn no_loader_settings(home: Option<&Path>) -> Result<(), String> {
+    let Some(home) = home else { return Ok(()) };
+    match LOADER_SETTINGS
+        .iter()
+        .map(|f| home.join(f))
+        .find(|p| std::fs::symlink_metadata(p).is_ok())
+    {
+        Some(found) => Err(format!(
+            "the user has a Vulkan loader settings file ({}), which can load layers into the viewer; remove it",
+            found.display()
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Moves the pair's end from standard input to descriptor 3, without close-on-exec, puts
@@ -473,9 +573,9 @@ mod tests {
             "{} is above the tree",
             open.display()
         );
-        // And the installed-binary check refuses the tree for both reasons.
+        // And the installed-binary check refuses the tree, writable above the file.
         let err = installed(&file).unwrap_err();
-        assert!(err.contains("owned by root"), "{err}");
+        assert!(err.contains("writable by the invoking user"), "{err}");
 
         for p in [&base, &base.join("a"), &dir] {
             mode(p, 0o755);
@@ -496,6 +596,53 @@ mod tests {
         assert_eq!(writable_component(&real).unwrap(), None);
         assert!(installed(Path::new("usr/bin/true")).is_err(), "relative");
         assert!(installed(Path::new("/nonexistent/procscape")).is_err());
+    }
+
+    #[test]
+    fn peer_launch_child_should_refuse_fuse_and_unknown_filesystems() {
+        let p = Path::new("/mnt/view");
+        let err = local_filesystem(FUSE, p).unwrap_err();
+        assert!(err.contains("FUSE"), "{err}");
+        let err = local_filesystem(0x6969, p).unwrap_err();
+        assert!(err.contains("unknown type 0x6969"), "NFS: {err}");
+        local_filesystem(0x9123_683E, p).unwrap();
+        local_filesystem(0xEF53, p).unwrap();
+        // This host's own root, as a positive control.
+        let root = rustix::fs::statfs("/").unwrap();
+        local_filesystem(u64::try_from(root.f_type).unwrap(), Path::new("/")).unwrap();
+    }
+
+    #[test]
+    fn peer_launch_child_should_refuse_a_root_binary_reached_through_a_user_link() {
+        let dir = std::env::temp_dir().join(format!("procscape-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = dir.join("procscape");
+        let target = ["/usr/bin/true", "/bin/true"]
+            .into_iter()
+            .map(Path::new)
+            .find(|p| p.exists())
+            .unwrap();
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        let err = installed(&link).unwrap_err();
+        assert!(err.contains("repointed"), "{err}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn peer_launch_child_should_refuse_a_loader_settings_file() {
+        let home = std::env::temp_dir().join(format!("procscape-lset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        no_loader_settings(Some(&home)).unwrap();
+        for file in LOADER_SETTINGS {
+            let path = home.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"{}").unwrap();
+            let err = no_loader_settings(Some(&home)).unwrap_err();
+            assert!(err.contains("loader settings"), "{err}");
+            std::fs::remove_file(&path).unwrap();
+        }
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

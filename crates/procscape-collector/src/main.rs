@@ -19,6 +19,7 @@ mod scan;
 mod server;
 mod sockdiag;
 mod state;
+mod terminal;
 
 use std::{
     ffi::OsString,
@@ -241,6 +242,12 @@ fn dump_process(state: &State, pid: u32) {
 fn peers(cli: &Cli, privileged: bool) -> Result<(Peers, Option<std::process::Child>), String> {
     if let Some(viewer) = &cli.viewer {
         let launched = launch::spawn(viewer, privileged)?;
+        // Threads may start now that the viewer has.
+        let output = launched.output;
+        std::thread::Builder::new()
+            .name("viewer-output".into())
+            .spawn(move || launch::forward(output))
+            .map_err(|e| e.to_string())?;
         eprintln!(
             "procscape-collector: serving the viewer it started ({}){}",
             viewer.display(),
@@ -336,7 +343,7 @@ fn main() -> ExitCode {
         peers,
         interval,
         State::new(cli.threads, cli.conceal).scan_every(scan_every),
-        cli.conceal,
+        (cli.conceal, privileged),
         cli.verbose,
     );
     if let Err(e) = served {

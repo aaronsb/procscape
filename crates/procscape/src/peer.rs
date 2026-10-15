@@ -119,8 +119,6 @@ impl DevGate {
     }
 }
 
-/// `comm` of `procscape-collector`, which the kernel cuts to 15 bytes.
-const COLLECTOR_COMM: &str = "procscape-colle";
 /// `CAP_SYS_PTRACE`'s bit in a status file's capability masks.
 const CAP_SYS_PTRACE: u64 = 1 << 19;
 
@@ -134,10 +132,6 @@ pub struct Server<'a> {
     pub own_uid: u32,
     /// `/proc/<pid>/status`.
     pub status: &'a str,
-    /// `/proc/<pid>/comm`, without its newline.
-    pub comm: &'a str,
-    /// Whether this viewer could read `/proc/<pid>/exe`.
-    pub exe_readable: bool,
 }
 
 fn status_ids(status: &str, name: &str) -> Option<Vec<u32>> {
@@ -153,16 +147,18 @@ fn status_ids(status: &str, name: &str) -> Option<Vec<u32>> {
 /// viewer asks the operator for a code:
 /// - its `SO_PEERCRED` pid is the pid its `Hello` named;
 /// - its `SO_PEERCRED` uid is this viewer's (the `setpriv` launch) or 0 (the `sudo` launch),
-///   and all four of its uids now are that uid and all four gids one gid, which a program
-///   that listened as the user and then ran a setuid binary to borrow its capabilities
-///   cannot show;
+///   and all four of its uids now are that uid and all four gids one gid;
 /// - it holds `CAP_SYS_PTRACE` in its effective set;
-/// - its name is `procscape-collector`'s, and it is non-dumpable, as the collector makes
-///   itself, so this viewer cannot read its `/proc/<pid>/exe`.
+/// - when it runs as this viewer's uid, it also holds `CAP_SYS_PTRACE` in its ambient set,
+///   as the `setpriv` launch grants it. A program that listened as the user and then
+///   borrowed capabilities by exec'ing a setuid or file-capability binary has an empty
+///   ambient set: the kernel clears it on such an exec. A uid of 0 needs no such proof: an
+///   unprivileged program cannot listen as root.
 ///
 /// The record asked for `/proc/<pid>/exe` to be a root-owned `procscape-collector`. That
 /// link is closed to an unprivileged viewer for every non-dumpable process, the genuine
-/// collector included, so the ids, the name and non-dumpability stand in for it.
+/// collector included, so the check cannot be made. The process name, which any program
+/// can set, carries no weight and is not checked.
 ///
 /// # Errors
 /// A message naming the first check that failed.
@@ -187,23 +183,21 @@ pub fn check_server(server: &Server<'_>) -> Result<(), String> {
     if gids.len() != 4 || gids.iter().any(|&g| g != gids[0]) {
         return Err(format!("the server runs with mixed gids {gids:?}"));
     }
-    let eff = server
-        .status
-        .lines()
-        .find_map(|l| l.strip_prefix("CapEff:"))
-        .and_then(|v| u64::from_str_radix(v.trim(), 16).ok())
-        .ok_or("the server's status does not parse")?;
-    if eff & CAP_SYS_PTRACE == 0 {
+    let caps = |name: &str| {
+        server
+            .status
+            .lines()
+            .find_map(|l| l.strip_prefix(name)?.strip_prefix(':'))
+            .and_then(|v| u64::from_str_radix(v.trim(), 16).ok())
+            .ok_or("the server's status does not parse")
+    };
+    if caps("CapEff")? & CAP_SYS_PTRACE == 0 {
         return Err("the server holds no CAP_SYS_PTRACE: it is not a privileged collector".into());
     }
-    if server.comm != COLLECTOR_COMM {
-        return Err(format!(
-            "the server is {:?}, not procscape-collector",
-            server.comm
-        ));
-    }
-    if server.exe_readable {
-        return Err("the server is dumpable, which a privileged collector never is".into());
+    if uid != 0 && caps("CapAmb")? & CAP_SYS_PTRACE == 0 {
+        return Err(
+            "the server holds CAP_SYS_PTRACE but not as an ambient capability, as a program that borrowed it through a setuid or file-capability exec would".into(),
+        );
     }
     Ok(())
 }
@@ -217,15 +211,11 @@ pub fn verify_server(stream: &UnixStream, hello_pid: u32) -> Result<(), String> 
     let pid = cred.0;
     let status = std::fs::read_to_string(format!("/proc/{pid}/status"))
         .map_err(|e| format!("cannot read the server's status: {e}"))?;
-    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm"))
-        .map_err(|e| format!("cannot read the server's name: {e}"))?;
     check_server(&Server {
         cred,
         hello_pid,
         own_uid: rustix::process::getuid().as_raw(),
         status: &status,
-        comm: comm.trim_end_matches('\n'),
-        exe_readable: std::fs::read_link(format!("/proc/{pid}/exe")).is_ok(),
     })
 }
 
@@ -243,6 +233,52 @@ pub fn x11(var: impl Fn(&str) -> Option<String>) -> bool {
 #[must_use]
 pub fn x11_session() -> bool {
     x11(|k| std::env::var(k).ok())
+}
+
+/// The display system the viewer's window actually uses, as winit chose it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    /// An X server, `XWayland` included: any client can read this window and its input.
+    X11,
+    /// A Wayland compositor.
+    Wayland,
+    /// Offscreen, with no window.
+    Headless,
+    /// Something else.
+    Other,
+}
+
+impl Backend {
+    /// The backend a window's display handle names, from its `Debug` form
+    /// (`Xlib(...)`, `Xcb(...)`, `Wayland(...)`), as Bevy does not re-export its type.
+    #[must_use]
+    pub fn of_display_handle(debug: &str) -> Self {
+        if debug.starts_with("Xlib") || debug.starts_with("Xcb") {
+            Self::X11
+        } else if debug.starts_with("Wayland") {
+            Self::Wayland
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// The pid tracing this process, from `/proc/self/status`; 0 when none.
+///
+/// # Errors
+/// Fails when the status cannot be read or has no `TracerPid`.
+pub fn tracer() -> Result<u32, String> {
+    let status = std::fs::read_to_string("/proc/self/status").map_err(|e| e.to_string())?;
+    tracer_of(&status).ok_or_else(|| "this process's status has no TracerPid".into())
+}
+
+/// The `TracerPid` of a status file.
+#[must_use]
+pub fn tracer_of(status: &str) -> Option<u32> {
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("TracerPid:"))
+        .and_then(|v| v.trim().parse().ok())
 }
 
 /// The code's alphabet, as the collector prints it.

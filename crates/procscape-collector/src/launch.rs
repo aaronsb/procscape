@@ -205,8 +205,10 @@ pub struct EnvInputs<'a> {
 /// pass; `HOME` and `USER` come from the user's entry; `XDG_RUNTIME_DIR` is the checked
 /// directory; the display passes when the launch preserved it, `XAUTHORITY` only when
 /// private to the user; the GPU selectors pass. The Vulkan loader is pinned to the system's
-/// manifests. Everything else, every other `VK_*`, `MESA_*`, `WGPU_*`, `LD_*`,
-/// `XDG_DATA_*` and `XDG_CONFIG_*` included, is dropped.
+/// manifests, and `XDG_CONFIG_HOME` and `XDG_DATA_HOME` to the system's directories, so no
+/// loader settings, layer or driver manifest in the user's home is read, one written after
+/// the launch child's checks included. Everything else, every other `VK_*`, `MESA_*`,
+/// `WGPU_*`, `LD_*`, `XDG_DATA_*` and `XDG_CONFIG_*` included, is dropped.
 #[must_use]
 pub fn viewer_env(inputs: &EnvInputs<'_>) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = inputs
@@ -239,6 +241,8 @@ pub fn viewer_env(inputs: &EnvInputs<'_>) -> Vec<(String, String)> {
         "VK_IMPLICIT_LAYER_PATH".into(),
         IMPLICIT_LAYER_DIRS.join(":"),
     ));
+    out.push(("XDG_CONFIG_HOME".into(), "/etc/xdg".into()));
+    out.push(("XDG_DATA_HOME".into(), "/usr/share".into()));
     out.sort();
     out.dedup_by(|a, b| a.0 == b.0);
     out
@@ -250,6 +254,31 @@ pub struct Launched {
     pub stream: UnixStream,
     /// The viewer (first the launch child, which execs it in place).
     pub child: Child,
+    /// The viewer's standard output and error, which never reach the operator's terminal
+    /// directly; [`forward`] copies them to the collector's standard error.
+    pub output: std::io::PipeReader,
+}
+
+/// Copies the viewer's output to standard error line by line, `viewer: ` before each and
+/// every control character but tab replaced, until the viewer closes it.
+pub fn forward(output: std::io::PipeReader) {
+    use std::io::{BufRead, Write};
+    let mut lines = std::io::BufReader::new(output);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match lines.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {
+                let shown: String = String::from_utf8_lossy(&line)
+                    .trim_end_matches('\n')
+                    .chars()
+                    .map(|c| if c.is_control() && c != '\t' { '?' } else { c })
+                    .collect();
+                let _ = writeln!(std::io::stderr(), "viewer: {shown}");
+            }
+        }
+    }
 }
 
 /// The real ids and groups of this process.
@@ -340,16 +369,26 @@ pub fn spawn(viewer: &Path, privileged: bool) -> Result<Launched, String> {
     if privileged {
         command.arg("--check-self");
     }
+    // The viewer's output goes to a pipe, never to the operator's terminal, which it could
+    // otherwise read or push input into.
+    let (output, writer) =
+        std::io::pipe().map_err(|e| format!("cannot make the viewer's output pipe: {e}"))?;
+    let error = writer
+        .try_clone()
+        .map_err(|e| format!("cannot make the viewer's output pipe: {e}"))?;
     // The child's standard input is the pair's end, which it moves to descriptor 3.
     let child = command
         .env_clear()
         .envs(env)
         .stdin(Stdio::from(theirs))
+        .stdout(Stdio::from(writer))
+        .stderr(Stdio::from(error))
         .spawn()
         .map_err(|e| format!("cannot start the launch child: {e}"))?;
     Ok(Launched {
         stream: UnixStream::from(ours),
         child,
+        output,
     })
 }
 
@@ -526,6 +565,8 @@ mod tests {
             ("WGPU_BACKEND", "vulkan"),
             ("WGPU_POWER_PREF", "high"),
             ("XAUTHORITY", "/home/aaron/.Xauthority"),
+            ("XDG_CONFIG_HOME", "/etc/xdg"),
+            ("XDG_DATA_HOME", "/usr/share"),
             ("XDG_RUNTIME_DIR", "/run/user/1000"),
             ("__GLX_VENDOR_LIBRARY_NAME", "nvidia"),
             ("__NV_PRIME_RENDER_OFFLOAD", "1"),
@@ -556,7 +597,9 @@ mod tests {
                 "USER",
                 "VK_DRIVER_FILES",
                 "VK_ICD_FILENAMES",
-                "VK_IMPLICIT_LAYER_PATH"
+                "VK_IMPLICIT_LAYER_PATH",
+                "XDG_CONFIG_HOME",
+                "XDG_DATA_HOME"
             ]
         );
         assert!(

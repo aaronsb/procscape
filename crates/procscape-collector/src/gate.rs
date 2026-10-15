@@ -9,8 +9,10 @@
 //! codes in all stop admission until the collector restarts.
 //!
 //! A program of the user that can drive the collector's terminal could type `code` and
-//! read the reply, so the fallback is refused when the collector's ancestry includes a
-//! terminal multiplexer or a terminal with remote control that it can recognize.
+//! read the reply, so the fallback is refused unless the terminal is one only the operator
+//! types into ([`crate::terminal`]): the process holding its other side, past any privilege
+//! relay, must be a plain terminal emulator, and neither it nor the login session may be X11.
+//! Known multiplexers anywhere in the collector's ancestry are refused as well.
 
 use std::{
     io::{self, BufRead, IsTerminal, Write},
@@ -181,7 +183,16 @@ fn same(a: [u8; CODE_LEN], b: [u8; CODE_LEN]) -> bool {
 /// Eight symbols of 5 bits each from 40 random bits.
 fn fresh_code() -> io::Result<[u8; CODE_LEN]> {
     let mut bits = [0u8; 5];
-    rustix::rand::getrandom(&mut bits, rustix::rand::GetRandomFlags::empty())?;
+    let mut filled = 0;
+    // getrandom may return fewer bytes than asked for; every byte must be random.
+    while filled < bits.len() {
+        let got =
+            rustix::rand::getrandom(&mut bits[filled..], rustix::rand::GetRandomFlags::empty())?;
+        if got == 0 {
+            return Err(io::Error::other("getrandom returned no bytes"));
+        }
+        filled += got;
+    }
     Ok(encode(bits))
 }
 
@@ -190,10 +201,12 @@ fn encode(bits: [u8; 5]) -> [u8; CODE_LEN] {
     std::array::from_fn(|i| ALPHABET[((n >> (35 - 5 * i)) & 31) as usize])
 }
 
-/// Terminals and multiplexers through which another program of the user can type into the
-/// collector's terminal and read it back: tmux, screen, `WezTerm` (GUI and mux server) and
-/// kitty. Matched against an ancestor's executable name and its `comm`, which the kernel cuts
-/// to 15 bytes; screen's executable is often versioned (`screen-4.9.1`).
+/// Terminals, multiplexers and editors through which another program of the user can type
+/// into the collector's terminal and read it back: tmux, screen, `WezTerm` (GUI and mux
+/// server), kitty, zellij, abduco, dtach and VS Code. Matched against an ancestor's
+/// executable name and its `comm`, which the kernel cuts to 15 bytes; screen's executable is
+/// often versioned (`screen-4.9.1`). A second line of defence: [`refusal`] also walks the
+/// terminal itself, which catches these behind relays and anything not named here.
 #[must_use]
 pub fn multiplexer(name: &str) -> Option<&'static str> {
     let lower = name.to_ascii_lowercase();
@@ -207,6 +220,14 @@ pub fn multiplexer(name: &str) -> Option<&'static str> {
         Some("wezterm-mux-server")
     } else if lower == "kitty" {
         Some("kitty")
+    } else if lower == "zellij" {
+        Some("zellij")
+    } else if lower == "abduco" {
+        Some("abduco")
+    } else if lower == "dtach" {
+        Some("dtach")
+    } else if matches!(lower.as_str(), "code" | "code-oss" | "codium") {
+        Some("VS Code")
     } else {
         None
     }
@@ -256,27 +277,52 @@ pub fn ancestry() -> io::Result<Vec<String>> {
     ))
 }
 
-/// Why the fallback must be refused in this process's terminal, if it must.
+/// Why the fallback must be refused in this process's terminal, if it must: standard input
+/// and output are not one terminal; a known multiplexer is among its ancestors; the
+/// terminal's other side is held by anything but a plain terminal emulator, past privilege
+/// relays; or the terminal or the login session is X11.
 #[must_use]
 pub fn refusal() -> Option<String> {
     let advice = "start the collector with --viewer <absolute path to the installed viewer>, which prints no code";
-    let under = match ancestry() {
-        Err(e) => Some(format!(
-            "cannot read this process's ancestry ({e}); {advice}"
-        )),
-        Ok(names) => multiplexer_among(names.iter().map(String::as_str)).map(|m| {
-            format!(
-                "running under {m}, which lets other programs type into this terminal and read it; {advice}"
-            )
-        }),
+    why_not().map(|why| format!("{why}; {advice}"))
+}
+
+fn why_not() -> Option<String> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Some(
+            "the code is printed on a terminal, and standard input or output is not one".into(),
+        );
+    }
+    match ancestry() {
+        Err(e) => return Some(format!("cannot read this process's ancestry ({e})")),
+        Ok(names) => {
+            if let Some(m) = multiplexer_among(names.iter().map(String::as_str)) {
+                return Some(format!(
+                    "running under {m}, which lets other programs type into this terminal and read it"
+                ));
+            }
+        }
+    }
+    let own = match crate::terminal::own_tty() {
+        Ok(own) => own,
+        Err(e) => return Some(e),
     };
-    under.or_else(|| {
-        (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal()).then(|| {
-            format!(
-                "the code is printed on a terminal, and standard input or output is not one; {advice}"
-            )
-        })
-    })
+    let terminal = match crate::terminal::judge(&own, &crate::terminal::ProcTable::read()) {
+        Ok(terminal) => terminal,
+        Err(e) => return Some(e),
+    };
+    if terminal.x11 {
+        return Some(format!(
+            "{} is an X client, and under X11 any client can read what is typed into it",
+            terminal.name
+        ));
+    }
+    if crate::terminal::session_type().as_deref() == Some("x11") {
+        return Some(
+            "the login session is X11, where any client can read keystrokes and windows".into(),
+        );
+    }
+    None
 }
 
 /// Reads the operator's commands from standard input: `code` prints a fresh code to the
@@ -439,6 +485,9 @@ mod tests {
         ] {
             assert!(multiplexer(name).is_some(), "{name}");
         }
+        for name in ["zellij", "abduco", "dtach", "code", "code-oss", "codium"] {
+            assert!(multiplexer(name).is_some(), "{name}");
+        }
         for name in [
             "bash",
             "zsh",
@@ -449,6 +498,7 @@ mod tests {
             "gnome-terminal-",
             "kitty-helper",
             "tmuxinator",
+            "codex",
         ] {
             assert!(multiplexer(name).is_none(), "{name}");
         }

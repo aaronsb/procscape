@@ -151,6 +151,7 @@ fn should_tell_the_link_each_time_the_selection_changes() {
             details: DetailsSlot::default(),
             commands: tx,
             dev_gate: Arc::new(crate::peer::DevGate::open()),
+            display: Arc::default(),
         })
         .add_message::<SelectRequest>()
         .add_plugins(DetailsPlugin);
@@ -225,6 +226,7 @@ fn should_tell_the_link_when_the_selected_tower_goes() {
             details: DetailsSlot::default(),
             commands: tx,
             dev_gate: Arc::new(crate::peer::DevGate::open()),
+            display: Arc::default(),
         });
     let id = ProcessId {
         pid: 9,
