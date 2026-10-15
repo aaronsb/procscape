@@ -40,7 +40,7 @@ observable:
 agent:
   name: claude
   model: claude-opus-5-5
-status: proposed
+status: accepted
 date: 2026-10-14
 deciders:
   - aaronsb
@@ -59,6 +59,9 @@ considered:
     said: "I like rise to the sky. but keeping edge gateway for local device network items is a valuable convention to. a container network ( docker /podman) or kvm infrastructure (hosts, networks) need representation that doesn't ascend to the sky"
     via: "multiple-choice prompt, 2026-10-15, question: If off-host connections can rise to the sky, should ADR-303's edge gateway change? (option text agent-written)"
     covers: [gateway]
+  - operator: aaronsb
+    said: "advisor may answer and I accept adr 303."
+    via: written, multiple-choice prompt while setting the overnight goal, 2026-10-15
 ---
 
 # ADR-303: Sockets without a peer end in terminals shaped by their class
