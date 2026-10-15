@@ -18,6 +18,7 @@ mod labels;
 mod legend;
 mod link;
 mod palette;
+mod peer;
 mod routes;
 mod scene;
 mod select;
@@ -53,6 +54,12 @@ struct Cli {
     /// Show a synthetic field of 1,040 towers instead of connecting to the collector.
     #[arg(long)]
     demo: bool,
+
+    /// Serve as the viewer a privileged collector started with `--viewer`: N is the socket
+    /// pair it passed. Such a viewer links over it once, never opens its dev socket, and
+    /// exits the collector when it exits (ADR-402).
+    #[arg(long, value_name = "N", conflicts_with = "demo")]
+    collector_fd: Option<i32>,
 
     /// Draw buses of one kind and category as one ruled trunk once this many share a port
     /// or a stretch of tray (at least 2).
@@ -98,7 +105,23 @@ fn parse_size(s: &str) -> Result<UVec2, String> {
 pub struct ViewTarget(pub RenderTarget);
 
 fn main() -> AppExit {
+    // First (ADR-402): non-dumpable, so no process of this user can ptrace the viewer or
+    // take its descriptors, the collector's socket pair among them.
+    if let Err(e) =
+        rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
+    {
+        eprintln!("procscape: cannot mark the process non-dumpable: {e}");
+        return AppExit::error();
+    }
     let cli = Cli::parse();
+    // Next, as soon as it is read: the socket pair, close-on-exec.
+    let launched = match cli.collector_fd.map(peer::adopt).transpose() {
+        Ok(launched) => launched,
+        Err(e) => {
+            eprintln!("procscape: {e}");
+            return AppExit::error();
+        }
+    };
 
     #[cfg(feature = "dev")]
     if let Some(Command::Dev { words }) = &cli.command {
@@ -131,7 +154,13 @@ fn main() -> AppExit {
         app.insert_resource(ViewTarget(RenderTarget::Window(WindowRef::Primary)));
     }
 
-    let (feed, link) = link::start(cli.demo);
+    let (feed, link) = link::start(cli.demo, launched);
+    // Offscreen there is no window to say which display system it uses.
+    if cli.headless.is_some()
+        && let Ok(mut display) = link.display.lock()
+    {
+        *display = Some(peer::Backend::Headless);
+    }
     app.insert_resource(towers::Feed(std::sync::Mutex::new(feed)))
         .insert_resource(link)
         .insert_resource(buses::BusStyle {
@@ -158,7 +187,7 @@ fn main() -> AppExit {
             ),
         ));
     if !cli.demo {
-        app.add_systems(Update, (link::show_status, link::rearrange_on_key));
+        app.add_plugins(link::LinkStatusPlugin);
     }
 
     #[cfg(feature = "dev")]

@@ -4,10 +4,18 @@
 //! connected viewer. A viewer gets `Hello` and a snapshot on connect and a fresh snapshot
 //! when it asks to resync. A viewer that falls a whole queue behind is disconnected; it
 //! reconnects and starts again from a snapshot.
+//!
+//! Who is served follows the run's privilege (ADR-402, [`Peers`]). An unprivileged run serves
+//! any process of its user that connects. A privileged run serves only its restricted peer:
+//! the viewer it started over a socket pair, after which the collector returns once that
+//! viewer is gone; or, started without one, the one connection that presents the code the
+//! operator asked for ([`crate::gate`]). Until then a connection receives `Hello` and nothing
+//! of the view. The launched viewer gets nothing past `Hello` either until it says it is
+//! ready ([`ClientFrame::Ready`]), which it does only once it is non-dumpable and untraced.
 
 use std::{
     collections::{HashMap, HashSet},
-    io::{self, BufReader, Write},
+    io::{self, BufReader, Read, Write},
     os::unix::net::UnixStream,
     sync::{
         Arc, Mutex,
@@ -18,12 +26,43 @@ use std::{
 };
 
 use procscape_protocol::{
-    ClientFrame, PROTOCOL_VERSION, ServerFrame,
+    ClientFrame, PROTOCOL_VERSION, PeerRule, Refusal, ServerFrame,
     framing::{self, MAX_CLIENT_FRAME},
     local_socket::{self, Bound},
 };
 
-use crate::state::State;
+use crate::{
+    gate::{Gate, Hold, Verdict},
+    state::State,
+};
+
+/// Who the collector serves (ADR-402).
+pub enum Peers {
+    /// Unprivileged: any process of this user that connects to the socket.
+    Open(Bound),
+    /// Privileged: the viewer this collector started, at the other end of a socket pair.
+    Launched(UnixStream),
+    /// Privileged, started without `--viewer`: one connection of user `uid`, admitted by
+    /// the code the operator asked for.
+    Code {
+        /// The socket.
+        bound: Bound,
+        /// The only user whose connections are held.
+        uid: u32,
+        /// The admission state the operator's terminal issues codes into.
+        gate: Arc<Mutex<Gate>>,
+    },
+}
+
+impl Peers {
+    fn rule(&self) -> PeerRule {
+        match self {
+            Self::Open(_) => PeerRule::Open,
+            Self::Launched(_) => PeerRule::Launched,
+            Self::Code { .. } => PeerRule::CodeRequired,
+        }
+    }
+}
 
 /// Frames queued per viewer before it counts as too slow.
 const QUEUE: usize = 8;
@@ -35,17 +74,24 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 type Frame = Arc<[u8]>;
 
 enum Event {
+    /// A connection to greet with `Hello` and serve.
     Connected(UnixStream),
+    /// A connection the gate admitted: it has had `Hello` and its `Admitted` answer.
+    Admitted(UnixStream),
     /// The viewer has requests waiting in its [`Pending`].
     Request(u64),
     Gone(u64),
 }
 
-/// A viewer's requests, merged so a flood costs one queued event, never memory.
+/// A viewer's requests, merged so a flood costs one queued event, never memory. Each flag is
+/// one kind of request, set until taken.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 struct Pending {
     signalled: bool,
     resync: bool,
+    /// The launched viewer said it is ready for the view.
+    ready: bool,
     /// Whether a focus request arrived; `focus` then holds the latest one.
     focus_requested: bool,
     focus: Option<procscape_protocol::ProcessId>,
@@ -57,11 +103,21 @@ struct Viewer {
     focus: Option<procscape_protocol::ProcessId>,
     /// Kept to shut the socket down on eviction, which ends both of its threads.
     stream: UnixStream,
+    /// The gate that admitted this viewer, told when it goes so another may be admitted.
+    gate: Option<Arc<Mutex<Gate>>>,
+    /// Whether the view may go to it: false for the launched viewer until it says it is
+    /// ready, so nothing of the view reaches it while it may still be traced.
+    ready: bool,
 }
 
 impl Drop for Viewer {
     fn drop(&mut self) {
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        if let Some(gate) = &self.gate
+            && let Ok(mut gate) = gate.lock()
+        {
+            gate.viewer_gone();
+        }
     }
 }
 
@@ -88,6 +144,148 @@ fn accept_loop(bound: &Bound, events: &Sender<Event>) {
     }
 }
 
+/// Accepts connections of user `uid` to a privileged collector's socket and holds each at
+/// the gate on its own thread, until it is admitted or closed. A connection past the gate's
+/// unadmitted slots is closed at once.
+fn gated_accept_loop(
+    bound: &Bound,
+    uid: u32,
+    gate: &Arc<Mutex<Gate>>,
+    hello: &Frame,
+    events: &Sender<Event>,
+) {
+    for stream in bound.listener.incoming() {
+        let Ok(stream) = stream else {
+            thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        if !local_socket::peer_is_user(&stream, uid) {
+            continue;
+        }
+        let Ok(place) = gate.lock().map(|mut g| g.hold()) else {
+            return;
+        };
+        if place == Hold::Full {
+            continue;
+        }
+        let (shared, hello, events) = (Arc::clone(gate), Arc::clone(hello), events.clone());
+        let spawned = thread::Builder::new()
+            .name("gate".into())
+            .spawn(move || admit(stream, place, &shared, &hello, &events));
+        if spawned.is_err()
+            && let Ok(mut g) = gate.lock()
+        {
+            g.release();
+        }
+    }
+}
+
+/// Holds one connection at the gate: sends `Hello`, then reads codes until one admits it,
+/// a refusal ends it, or its time runs out. An admitted connection goes to the state thread;
+/// any other is shut down and its place given back.
+fn admit(
+    stream: UnixStream,
+    hold: Hold,
+    gate: &Mutex<Gate>,
+    hello: &Frame,
+    events: &Sender<Event>,
+) {
+    if let Ok(true) = gate_loop(&stream, hold, gate, hello) {
+        let _ = events.send(Event::Admitted(stream));
+        return;
+    }
+    if let Ok(mut g) = gate.lock() {
+        g.release();
+    }
+    let _ = stream.shutdown(std::net::Shutdown::Both);
+}
+
+/// Reads from a connection with every read bounded by one deadline, so a connection that
+/// trickles its frame byte by byte cannot outlast it.
+struct Until<'a> {
+    stream: &'a UnixStream,
+    deadline: Instant,
+}
+
+impl Read for Until<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        (&*self.stream).read(buf)
+    }
+}
+
+/// Whether the connection presented a code that admitted it, within the gate's time for a
+/// connection, counted from its accept.
+fn gate_loop(
+    stream: &UnixStream,
+    hold: Hold,
+    gate: &Mutex<Gate>,
+    hello: &Frame,
+) -> io::Result<bool> {
+    let answer = |ok: bool, attempts_left: u8, refusal| {
+        let mut buf = Vec::new();
+        framing::write_frame(
+            &mut &*stream,
+            &ServerFrame::Admitted {
+                ok,
+                attempts_left,
+                refusal,
+            },
+            &mut buf,
+        )
+    };
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    (&*stream).write_all(hello)?;
+    if hold == Hold::Busy {
+        answer(false, 0, Some(Refusal::Busy))?;
+        return Ok(false);
+    }
+    let limits = gate
+        .lock()
+        .map_err(|_| io::Error::other("gate poisoned"))?
+        .limits();
+    let mut until = Until {
+        stream,
+        deadline: Instant::now() + limits.pre_code,
+    };
+    let mut left = limits.per_connection;
+    let mut buf = Vec::new();
+    loop {
+        // Unbuffered, so nothing the viewer sends after its code is taken from the reader
+        // that serves it once admitted.
+        let ClientFrame::Code(code) = framing::read_frame(&mut until, &mut buf, MAX_CLIENT_FRAME)?
+        else {
+            return Ok(false);
+        };
+        let verdict = gate
+            .lock()
+            .map_err(|_| io::Error::other("gate poisoned"))?
+            .present(code, Instant::now());
+        match verdict {
+            Verdict::Admitted => {
+                stream.set_read_timeout(None)?;
+                answer(true, left, None)?;
+                return Ok(true);
+            }
+            Verdict::Refused(Refusal::Wrong) => {
+                left = left.saturating_sub(1);
+                answer(false, left, Some(Refusal::Wrong))?;
+                if left == 0 {
+                    return Ok(false);
+                }
+            }
+            Verdict::Refused(refusal) => {
+                answer(false, 0, Some(refusal))?;
+                return Ok(false);
+            }
+        }
+    }
+}
+
 /// Reads requests from one viewer until it disconnects, merging them into `pending` and
 /// signalling the state thread at most once until it has taken them.
 fn read_loop(id: u64, stream: UnixStream, pending: &Mutex<Pending>, events: &Sender<Event>) {
@@ -101,6 +299,9 @@ fn read_loop(id: u64, stream: UnixStream, pending: &Mutex<Pending>, events: &Sen
                 p.focus_requested = true;
                 p.focus = target;
             }
+            ClientFrame::Ready => p.ready = true,
+            // Already admitted, or never asked to be: nothing to do.
+            ClientFrame::Code(_) => {}
         }
         let signal = !p.signalled;
         p.signalled = true;
@@ -132,6 +333,17 @@ struct Server {
     snapshot: Option<(u64, Frame)>,
     events_tx: Sender<Event>,
     verbose: bool,
+    /// The gate of a privileged collector started without `--viewer`.
+    gate: Option<Arc<Mutex<Gate>>>,
+    /// Whether the one viewer is the launched one, which must say it is ready.
+    launched: bool,
+}
+
+/// What a viewer's merged requests ask for.
+struct Taken {
+    resync: bool,
+    /// The launched viewer became ready just now.
+    ready: bool,
 }
 
 impl Server {
@@ -150,15 +362,22 @@ impl Server {
         Ok(frame)
     }
 
-    fn connect(&mut self, stream: UnixStream) -> io::Result<()> {
+    /// Serves a new viewer: `Hello` unless the gate already sent it, then a snapshot, which
+    /// the launched viewer gets only once it says it is ready. Returns whether it is served.
+    fn connect(&mut self, stream: UnixStream, greeted: bool) -> io::Result<bool> {
         if self.viewers.len() >= MAX_VIEWERS {
-            return Ok(());
+            return Ok(false);
         }
         let id = self.next_id;
         self.next_id += 1;
         let (queue, rx) = mpsc::sync_channel(QUEUE);
-        let _ = queue.try_send(Arc::clone(&self.hello));
-        let _ = queue.try_send(self.snapshot()?);
+        if !greeted {
+            let _ = queue.try_send(Arc::clone(&self.hello));
+        }
+        let ready = !self.launched;
+        if ready {
+            let _ = queue.try_send(self.snapshot()?);
+        }
         stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
         let reader = stream.try_clone()?;
         let writer = stream.try_clone()?;
@@ -178,32 +397,42 @@ impl Server {
                 pending,
                 focus: None,
                 stream,
+                gate: if greeted { self.gate.clone() } else { None },
+                ready,
             },
         );
         if self.verbose {
             eprintln!("viewer {id} connected at seq {}", self.state.seq());
         }
-        Ok(())
+        Ok(true)
     }
 
+    /// Sends a frame of the view to a viewer that may have it.
     fn send(&mut self, id: u64, frame: &Frame) {
         if let Some(v) = self.viewers.get(&id)
+            && v.ready
             && v.queue.try_send(Arc::clone(frame)).is_err()
         {
             self.viewers.remove(&id);
         }
     }
 
-    /// Takes a viewer's merged requests; returns whether it asked to resync.
-    fn take_requests(&mut self, id: u64) -> bool {
+    /// Takes a viewer's merged requests.
+    fn take_requests(&mut self, id: u64) -> Taken {
+        let none = Taken {
+            resync: false,
+            ready: false,
+        };
         let Some(viewer) = self.viewers.get_mut(&id) else {
-            return false;
+            return none;
         };
         let Ok(mut p) = viewer.pending.lock() else {
-            return false;
+            return none;
         };
         let taken = std::mem::take(&mut *p);
         drop(p);
+        let became_ready = taken.ready && !viewer.ready;
+        viewer.ready |= taken.ready;
         // The focus tier arrives with milestone 7; until then a change of focus is noted only.
         if taken.focus_requested && taken.focus != viewer.focus {
             let target = taken.focus;
@@ -212,7 +441,10 @@ impl Server {
                 eprintln!("viewer {id} focus {target:?} (focus tier not built yet)");
             }
         }
-        taken.resync
+        Taken {
+            resync: taken.resync,
+            ready: became_ready,
+        }
     }
 
     fn tick(&mut self) -> io::Result<()> {
@@ -226,11 +458,13 @@ impl Server {
         } else {
             encode(&ServerFrame::Delta(delta), &mut self.scratch)?
         };
-        self.viewers
-            .retain(|_, v| match v.queue.try_send(Arc::clone(&frame)) {
-                Ok(()) => true,
-                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
-            });
+        self.viewers.retain(|_, v| {
+            !v.ready
+                || match v.queue.try_send(Arc::clone(&frame)) {
+                    Ok(()) => true,
+                    Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
+                }
+        });
         if self.verbose {
             let r = &self.state.report;
             if let Some(scan) = &r.scan {
@@ -251,6 +485,22 @@ impl Server {
     }
 }
 
+/// Serves a connection the gate admitted. One admitted but never served frees the gate, or
+/// no other viewer could ever be admitted.
+fn serve_admitted(server: &mut Server, stream: UnixStream) {
+    if server.verbose {
+        eprintln!("a viewer presented the code and is admitted");
+    }
+    let outcome = server.connect(stream, true);
+    if !matches!(outcome, Ok(true))
+        && let Some(gate) = &server.gate
+        && let Ok(mut gate) = gate.lock()
+    {
+        gate.viewer_gone();
+    }
+    log_error("connect", outcome.map(drop));
+}
+
 /// Logs a failure that should not stop the collector.
 fn log_error(what: &str, result: io::Result<()>) {
     if let Err(e) = result {
@@ -258,34 +508,51 @@ fn log_error(what: &str, result: io::Result<()>) {
     }
 }
 
-/// Runs the collector: advance `state` every `interval` and serve viewers. Returns only if
-/// the accept thread cannot start or exits.
+/// Runs the collector: advance `state` every `interval` and serve `peers`, telling each
+/// whether the run is `privileged`. Returns once the launched viewer is gone, or if the
+/// accept thread cannot start or exits.
 ///
 /// # Errors
 /// Fails if the accept thread cannot be started or the hello frame cannot be encoded.
 pub fn run(
-    bound: Bound,
+    peers: Peers,
     interval: Duration,
     state: State,
-    conceal: bool,
+    (conceal, privileged): (bool, bool),
     verbose: bool,
 ) -> io::Result<()> {
     let (events_tx, events) = mpsc::channel();
-    {
-        let events_tx = events_tx.clone();
-        thread::Builder::new()
-            .name("accept".into())
-            .spawn(move || accept_loop(&bound, &events_tx))?;
-    }
     let mut scratch = Vec::new();
     let hello = encode(
         &ServerFrame::Hello {
             version: PROTOCOL_VERSION,
             collector_pid: std::process::id(),
             raw_addresses: !conceal,
+            peer: peers.rule(),
+            privileged,
         },
         &mut scratch,
     )?;
+    let launched = matches!(peers, Peers::Launched(_));
+    let mut admitting = None;
+    match peers {
+        Peers::Open(bound) => {
+            let events_tx = events_tx.clone();
+            thread::Builder::new()
+                .name("accept".into())
+                .spawn(move || accept_loop(&bound, &events_tx))?;
+        }
+        Peers::Code { bound, uid, gate } => {
+            admitting = Some(Arc::clone(&gate));
+            let (events_tx, hello) = (events_tx.clone(), Arc::clone(&hello));
+            thread::Builder::new()
+                .name("accept".into())
+                .spawn(move || gated_accept_loop(&bound, uid, &gate, &hello, &events_tx))?;
+        }
+        Peers::Launched(stream) => events_tx
+            .send(Event::Connected(stream))
+            .map_err(|_| io::Error::other("event channel closed"))?,
+    }
     let mut server = Server {
         state,
         viewers: HashMap::new(),
@@ -295,6 +562,8 @@ pub fn run(
         snapshot: None,
         events_tx,
         verbose,
+        gate: admitting,
+        launched,
     };
 
     server.state.tick();
@@ -310,9 +579,13 @@ pub fn run(
             }
         }
         match events.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
-            Ok(Event::Connected(stream)) => log_error("connect", server.connect(stream)),
+            Ok(Event::Connected(stream)) => {
+                log_error("connect", server.connect(stream, false).map(drop));
+            }
+            Ok(Event::Admitted(stream)) => serve_admitted(&mut server, stream),
             Ok(Event::Request(id)) => {
-                if server.take_requests(id) {
+                let taken = server.take_requests(id);
+                if taken.resync || taken.ready {
                     resyncs.insert(id);
                 }
             }
@@ -324,6 +597,10 @@ pub fn run(
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+        // The launched viewer cannot come back: once it is gone, so is the collector.
+        if launched && server.viewers.is_empty() {
+            return Ok(());
         }
         // Resyncs requested since the last pass share one encoded snapshot.
         if !resyncs.is_empty() {
@@ -343,186 +620,4 @@ pub fn run(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use procscape_protocol::framing::{MAX_FRAME, read_frame, write_frame};
-
-    /// How long any one test may wait on the collector before it fails, so a loaded host
-    /// slows these tests down without ever hanging them.
-    const DEADLINE: Duration = Duration::from_mins(2);
-
-    /// The collector's private directory, removed however the test ends.
-    struct Dir(std::path::PathBuf);
-
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    /// The next frame, failing once `deadline` passes.
-    fn next(stream: &mut UnixStream, buf: &mut Vec<u8>, deadline: Instant) -> ServerFrame {
-        let left = deadline.saturating_duration_since(Instant::now());
-        assert!(
-            !left.is_zero(),
-            "the collector sent nothing before the deadline"
-        );
-        stream.set_read_timeout(Some(left)).unwrap();
-        read_frame(stream, buf, MAX_FRAME).expect("a frame before the deadline")
-    }
-
-    /// Starts a collector on a private socket ticking every 200 ms. It scans relations on
-    /// its first tick only: these tests exercise the serving loop, not the scan.
-    fn start(name: &str) -> (Dir, std::path::PathBuf) {
-        let dir =
-            std::env::temp_dir().join(format!("procscape-server-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("collector.sock");
-        let bound = local_socket::bind(&path).unwrap();
-        thread::spawn(move || {
-            run(
-                bound,
-                Duration::from_millis(200),
-                State::new(2, false).scan_every(u32::MAX),
-                false,
-                false,
-            )
-        });
-        (Dir(dir), path)
-    }
-
-    /// Reads `stream` until it has seen deltas up to sequence `seq`, following any
-    /// snapshot the collector sends (one follows a compaction of its path table).
-    fn wait_for_seq(stream: &mut UnixStream, buf: &mut Vec<u8>, seq: u64, deadline: Instant) {
-        loop {
-            match next(stream, buf, deadline) {
-                ServerFrame::Delta(d) if d.seq >= seq => return,
-                ServerFrame::Snapshot(s) if s.seq >= seq => return,
-                _ => {}
-            }
-        }
-    }
-
-    /// The sequence of the snapshot a new viewer starts from.
-    fn connect_at(
-        path: &std::path::Path,
-        buf: &mut Vec<u8>,
-        deadline: Instant,
-    ) -> (UnixStream, u64) {
-        let mut stream = local_socket::connect(path).unwrap();
-        assert!(matches!(
-            next(&mut stream, buf, deadline),
-            ServerFrame::Hello { .. }
-        ));
-        let ServerFrame::Snapshot(snapshot) = next(&mut stream, buf, deadline) else {
-            panic!("a snapshot follows hello");
-        };
-        (stream, snapshot.seq)
-    }
-
-    #[test]
-    fn should_keep_ticking_while_a_viewer_floods_requests() {
-        let deadline = Instant::now() + DEADLINE;
-        let (_dir, path) = start("flood");
-        let mut buf = Vec::new();
-        let (mut stream, mut seq) = connect_at(&path, &mut buf, deadline);
-        let mut flood = stream.try_clone().unwrap();
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let flooding = Arc::clone(&stop);
-        thread::spawn(move || {
-            let mut buf = Vec::new();
-            while !flooding.load(std::sync::atomic::Ordering::Relaxed) {
-                if write_frame(&mut flood, &ClientFrame::Focus(None), &mut buf).is_err() {
-                    return;
-                }
-            }
-        });
-        // Every tick the collector makes while the flood runs reaches this viewer as the
-        // next delta: the flood postpones none of them, however slow the host.
-        let mut deltas = 0;
-        while deltas < 6 {
-            match next(&mut stream, &mut buf, deadline) {
-                ServerFrame::Delta(d) => {
-                    assert_eq!(d.base, seq, "a tick was skipped or a delta lost");
-                    (seq, deltas) = (d.seq, deltas + 1);
-                }
-                ServerFrame::Snapshot(s) => seq = s.seq,
-                other => panic!("unexpected {other:?}"),
-            }
-        }
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    #[test]
-    fn should_disconnect_a_viewer_that_stops_reading() {
-        let deadline = Instant::now() + DEADLINE;
-        let (_dir, path) = start("stall");
-        let mut buf = Vec::new();
-        // This viewer reads nothing. A snapshot of the whole system fills the socket's
-        // buffers, so its writer blocks and its queue fills one frame a tick.
-        let mut stalled = local_socket::connect(&path).unwrap();
-        // A second viewer counts the collector's ticks: once more have passed than the
-        // queue holds, the stalled viewer has been evicted, however long that took.
-        let (mut observer, seq) = connect_at(&path, &mut buf, deadline);
-        wait_for_seq(&mut observer, &mut buf, seq + QUEUE as u64 + 2, deadline);
-        // Drain: the stream must end.
-        let mut chunk = vec![0; 1 << 16];
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            assert!(!left.is_zero(), "the stalled viewer was never disconnected");
-            stalled.set_read_timeout(Some(left)).unwrap();
-            match std::io::Read::read(&mut stalled, &mut chunk) {
-                Ok(0) => break,
-                Ok(_) => {}
-                Err(e) => panic!("expected end of stream, got {e}"),
-            }
-        }
-    }
-
-    #[test]
-    fn should_greet_snapshot_stream_deltas_and_resync() {
-        let deadline = Instant::now() + DEADLINE;
-        let (_dir, path) = start("protocol");
-        let mut stream = local_socket::connect(&path).unwrap();
-        let mut buf = Vec::new();
-
-        let ServerFrame::Hello { version, .. } = next(&mut stream, &mut buf, deadline) else {
-            panic!("first frame must be Hello");
-        };
-        assert_eq!(version, PROTOCOL_VERSION);
-        let ServerFrame::Snapshot(snapshot) = next(&mut stream, &mut buf, deadline) else {
-            panic!("second frame must be a snapshot");
-        };
-        assert!(
-            snapshot
-                .processes
-                .iter()
-                .any(|p| p.info.id.pid == std::process::id())
-        );
-
-        // Deltas chain from the snapshot's sequence; a snapshot the collector sends after
-        // compacting its path table restarts the chain.
-        let mut seq = snapshot.seq;
-        let mut deltas = 0;
-        while deltas < 2 {
-            match next(&mut stream, &mut buf, deadline) {
-                ServerFrame::Delta(delta) => {
-                    assert_eq!(delta.base, seq);
-                    (seq, deltas) = (delta.seq, deltas + 1);
-                }
-                ServerFrame::Snapshot(s) => seq = s.seq,
-                other => panic!("unexpected {other:?}"),
-            }
-        }
-
-        write_frame(&mut stream, &ClientFrame::Resync, &mut Vec::new()).unwrap();
-        let resync = loop {
-            match next(&mut stream, &mut buf, deadline) {
-                ServerFrame::Snapshot(s) => break s,
-                ServerFrame::Delta(d) => seq = d.seq,
-                other => panic!("unexpected {other:?}"),
-            }
-        };
-        assert_eq!(resync.seq, seq, "a resync snapshot is the current state");
-    }
-}
+mod tests;

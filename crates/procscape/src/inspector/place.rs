@@ -140,12 +140,20 @@ fn room(object: Rect, size: Vec2, inner: Rect, on: Side) -> f32 {
 
 /// Where a floating panel of `size` stands for `spot` in `view`, and on which side. A side
 /// must keep the panel off the object; where no side does, as when the object fills the
-/// view, off the anchor; where none does even that, any side will do. `held`, the side it
-/// stood on last, is kept while it passes that same test, so a close object nudged a few
-/// pixels does not swing the panel across it; otherwise the side with the most room that
-/// passes is taken. Always inside the window.
+/// view, off the anchor; where none does even that, any side will do. Of the sides that
+/// pass, one that also keeps off every panel already placed, `others`, is preferred. `held`,
+/// the side it stood on last, is kept while it passes those same tests, so a close object
+/// nudged a few pixels does not swing the panel across it; otherwise the side with the most
+/// room that passes is taken. Always inside the window.
 #[must_use]
-pub fn place(spot: Spot, size: Vec2, view: Rect, land: f32, held: Option<Side>) -> (Rect, Side) {
+pub fn place(
+    spot: Spot,
+    size: Vec2,
+    view: Rect,
+    land: f32,
+    held: Option<Side>,
+    others: &[Rect],
+) -> (Rect, Side) {
     let inner = view.inflate(-EDGE_PX);
     let at = |side: Side| inside(beside(spot, size, side, land), inner);
     let clear = |rect: Rect, of: Rect| rect.intersect(of.inflate(CLEAR_PX)).is_empty();
@@ -155,27 +163,44 @@ pub fn place(spot: Spot, size: Vec2, view: Rect, land: f32, held: Option<Side>) 
         .into_iter()
         .find(|&keep| Side::ALL.into_iter().any(|side| clear(at(side), keep)));
     let passes = |side: Side| keep.is_none_or(|keep| clear(at(side), keep));
-    if let Some(side) = held
-        && passes(side)
-    {
-        return (at(side), side);
-    }
+    let apart = |side: Side| passes(side) && others.iter().all(|&o| clear(at(side), o));
     let mut sides = Side::ALL;
     let space = |side: &Side| room(spot.object, size, inner, *side);
     sides.sort_by(|a, b| space(b).total_cmp(&space(a)));
-    let chosen = sides
-        .into_iter()
-        .find(|&side| passes(side))
+    let held_passes = |test: &dyn Fn(Side) -> bool| held.filter(|&side| test(side));
+    let chosen = held_passes(&apart)
+        .or_else(|| sides.into_iter().find(|&side| apart(side)))
+        .or_else(|| held_passes(&passes))
+        .or_else(|| sides.into_iter().find(|&side| passes(side)))
         .unwrap_or(sides[0]);
     (at(chosen), chosen)
 }
 
-/// Where a docked panel of `size` stands in `view`: at its top right, as the details panel
-/// stood before it floated.
+/// Where docked panels of `sizes` stand in `view`, in one column at its top right in their
+/// order, as the details panel stood before it floated, [`EDGE_PX`] apart; and the most height
+/// each may take, its contents scrolling past it. Every panel but the last takes at most an
+/// even share of the window, and the last whatever is left below those above it, so the
+/// column never runs past the window's bottom.
 #[must_use]
-pub fn docked(size: Vec2, view: Rect) -> Rect {
-    let min = Vec2::new(view.max.x - EDGE_PX - size.x, view.min.y + EDGE_PX);
-    Rect::from_corners(min, min + size)
+pub fn dock_column(sizes: &[Vec2], view: Rect) -> Vec<(Rect, f32)> {
+    #[allow(clippy::cast_precision_loss)]
+    let n = sizes.len() as f32;
+    let share = (view.height() - (n + 1.0) * EDGE_PX) / n.max(1.0);
+    let mut top = view.min.y + EDGE_PX;
+    let mut column = Vec::with_capacity(sizes.len());
+    for (i, &size) in sizes.iter().enumerate() {
+        let left = view.max.y - EDGE_PX - top;
+        let tallest = if i + 1 < sizes.len() {
+            left.min(share)
+        } else {
+            left
+        };
+        let min = Vec2::new(view.max.x - EDGE_PX - size.x, top);
+        let rect = Rect::from_corners(min, min + Vec2::new(size.x, size.y.min(tallest)));
+        column.push((rect, tallest));
+        top = rect.max.y + EDGE_PX;
+    }
+    column
 }
 
 /// Where the hairline meets `rect`. When the anchor lies beside it, on its side toward the

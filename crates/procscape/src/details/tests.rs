@@ -150,6 +150,8 @@ fn should_tell_the_link_each_time_the_selection_changes() {
             status: Arc::new(Mutex::new(LinkStatus::Starting)),
             details: DetailsSlot::default(),
             commands: tx,
+            dev_gate: Arc::new(crate::peer::DevGate::open()),
+            display: Arc::default(),
         })
         .add_message::<SelectRequest>()
         .add_plugins(DetailsPlugin);
@@ -206,6 +208,16 @@ fn should_tell_the_link_when_the_selected_tower_goes() {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, SelectPlugin, DetailsPlugin))
         .init_resource::<Assets<GizmoAsset>>()
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<crate::buses::lines::BusLines>()
+        .init_resource::<crate::buses::Routed>()
+        .insert_resource(crate::faceted::Faceted {
+            cube: Handle::default(),
+            solid: Handle::default(),
+            lid: Handle::default(),
+            join: Handle::default(),
+            slab: Handle::default(),
+        })
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<ButtonInput<MouseButton>>()
         .init_resource::<EguiWantsInput>()
@@ -213,6 +225,8 @@ fn should_tell_the_link_when_the_selected_tower_goes() {
             status: Arc::new(Mutex::new(LinkStatus::Starting)),
             details: DetailsSlot::default(),
             commands: tx,
+            dev_gate: Arc::new(crate::peer::DevGate::open()),
+            display: Arc::default(),
         });
     let id = ProcessId {
         pid: 9,

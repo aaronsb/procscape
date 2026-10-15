@@ -12,6 +12,7 @@ fmt: ## Format all crates
 
 lint: ## Check formatting and run clippy
 	cargo fmt --all --check
+	scripts/check-unsafe
 	cargo clippy --workspace --all-targets -- -D warnings
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
 

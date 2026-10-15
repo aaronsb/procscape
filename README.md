@@ -31,7 +31,16 @@ make preview                              # viewer in a window, connected to the
 cargo run -p procscape-collector -- --dump --pid $$   # measured summary and one classified map
 ```
 
-Unprivileged, the collector reads only your own processes' memory maps; other users' processes appear with their maps marked unreadable. It needs `cap_sys_ptrace` and `cap_dac_read_search` to read them all (SPEC §2). A privileged collector then sends every user's absolute addresses to any process of yours that connects; `--conceal` hides other users' layouts (ADR-400). The window title shows the link state and how many towers sit outside their block; `R` rearranges. `procscape --demo` lays out a synthetic machine of 1,040 processes instead.
+Unprivileged, the collector reads only your own processes' memory maps; other users' processes appear with their maps marked unreadable. It needs `cap_sys_ptrace` and `cap_dac_read_search` to read them all (SPEC §2). A privileged collector serves its view, every user's absolute addresses included, only to the viewer it was started for, running as you (ADR-402). Install the viewer root-owned first, then let the collector start it:
+
+```sh
+sudo install -m 711 target/release/procscape /usr/local/bin/procscape
+sudo --preserve-env=WAYLAND_DISPLAY,DISPLAY,XAUTHORITY procscape-collector --viewer /usr/local/bin/procscape
+```
+
+Mode `0711` keeps the binary unreadable to you, so the kernel starts the viewer non-dumpable from its first instruction. The collector must be installed the same way, root-owned outside your home, on a local filesystem.
+
+A privileged collector started without `--viewer` serves one viewer started separately, admitted by a code it prints when you type `code` on its terminal. It refuses that unless its terminal is a known desktop terminal emulator or the console: not tmux, screen, zellij, an editor's terminal, an ssh session, kitty or WezTerm, and not under X11. That is best effort: desktop terminals still let other programs of yours read their text (accessibility, IPC, D-Bus), so `--viewer`, which prints no code, is the safe launch. A privileged run serves no dev socket. `--conceal` hides other users' layouts (ADR-400). The window title shows the link state and how many towers sit outside their block; `R` rearranges. `procscape --demo` lays out a synthetic machine of 1,040 processes instead.
 
 ## Preview and capture
 

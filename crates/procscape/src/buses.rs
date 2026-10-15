@@ -2,7 +2,8 @@
 //! one band with rounded bends, and draws the bands of each kind and category as one mesh of
 //! the shared faceted material, with the trays' rails as thin boxes. A relation inferred
 //! rather than confirmed (ADR-200's candidate) is drawn like any other but without direction
-//! marks, since nothing confirmed which ends hold it.
+//! marks, since nothing confirmed which ends hold it. Each pass also leaves every bus's
+//! centreline as drawn ([`lines`]), for picking a bus and for its inspector.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -25,6 +26,9 @@ use crate::{
     towers::{FeedApplied, Tower},
 };
 
+pub mod lines;
+use lines::BusLines;
+
 /// Margin of a tower's selection box around its widest box; a bus ends on that box.
 pub const BOX_MARGIN: f32 = 0.3;
 /// How far a bus's color is drawn toward the floor, so buses stay quiet under the towers.
@@ -45,7 +49,7 @@ pub struct RouteStats {
     pub relations: usize,
     /// Relations routed: both ends stand.
     pub routed: usize,
-    /// How long the pass took, in milliseconds, sweeping included.
+    /// How long the pass took, in milliseconds, sweeping and the lines for picking included.
     pub ms: f32,
     /// Passes run since the viewer started.
     pub passes: u64,
@@ -83,6 +87,7 @@ impl Plugin for BusPlugin {
             .init_resource::<Routed>()
             .init_resource::<RouteStats>()
             .init_resource::<BusStyle>()
+            .init_resource::<BusLines>()
             .add_systems(Update, follow.in_set(BusesRouted).after(FeedApplied));
     }
 }
@@ -133,7 +138,7 @@ pub fn pattern(kind: Kind) -> Pattern {
 
 /// Appends `strand`'s band to `data`. A one-way relation's is swept from its `a` end, so its
 /// distance along rises the way the data runs; any other's from the route's start.
-fn sweep_strand(data: &mut MeshData, strand: &Strand) {
+pub(crate) fn sweep_strand(data: &mut MeshData, strand: &Strand) {
     debug_assert_eq!(strand.counts.len() + 1, strand.points.len());
     if !strand.reversed || arrows(strand.group.0) != Arrows::OneWay {
         data.sweep(&strand.points, &strand.counts, &strand.radii);
@@ -190,6 +195,7 @@ fn follow(
     changed: Query<&Tower, Changed<Tower>>,
     existing: Query<Entity, With<Bus>>,
     mut routed: ResMut<Routed>,
+    mut lines: ResMut<BusLines>,
     mut stats: ResMut<RouteStats>,
 ) {
     if !relations.is_changed()
@@ -252,6 +258,7 @@ fn follow(
             Transform::from_translation(rail.centre).with_scale(rail.size),
         ));
     }
+    lines.0 = lines::build(&routing, &relations.0);
     *stats = RouteStats {
         relations: relations.0.len(),
         routed: routing.strands.len(),
@@ -647,6 +654,79 @@ mod tests {
                 hits.is_empty(),
                 "trunk_at {trunk_at}: {} overlaps, e.g. {shown:#?}",
                 hits.len()
+            );
+        }
+    }
+
+    /// Two towers wide enough that the column tray beside each lies between a port's drop
+    /// and its face, joined by a bus of each kind that draws a different pattern. A band
+    /// whose lane lies nearer the face than the drop leaves its port, drops, and runs back
+    /// under the stub along the floor, as where a merged tray lands beside a live tower.
+    fn doubling_back() -> (
+        HashMap<procscape_protocol::ProcessId, Endpoint>,
+        Vec<Relation>,
+    ) {
+        let id = |pid| procscape_protocol::ProcessId {
+            pid,
+            start_ticks: u64::from(pid),
+        };
+        let end = |x: f32, z: f32| Endpoint {
+            at: Vec3::new(x, 0.0, z),
+            floor: 0,
+            half: 4.6,
+            top: 8.3,
+            category: 0,
+        };
+        let towers = HashMap::from([(id(1), end(0.0, 0.0)), (id(2), end(28.8, 39.0))]);
+        let relations = [Kind::Unix, Kind::Pipe, Kind::Shared]
+            .into_iter()
+            .map(|kind| Relation {
+                a: id(1),
+                b: id(2),
+                kind,
+                candidate: false,
+            })
+            .collect();
+        (towers, relations)
+    }
+
+    /// Whether the band heads one way along the floor into a climb and the other way out of
+    /// it.
+    fn doubles_back(points: &[Vec3]) -> bool {
+        points.windows(4).any(|w| {
+            let (before, climb, after) = (w[1] - w[0], w[2] - w[1], w[3] - w[2]);
+            climb.x.abs() + climb.z.abs() < 1e-3
+                && climb.y.abs() > 1e-3
+                && before.y.abs() < 1e-3
+                && after.y.abs() < 1e-3
+                && before.dot(after) < 0.0
+        })
+    }
+
+    #[test]
+    fn should_keep_every_band_face_up_where_it_doubles_back_at_a_port() {
+        let (towers, relations) = doubling_back();
+        let routing = routes::route(&towers, &relations, TRUNK_AT);
+        let doubled: Vec<Group> = routing
+            .strands
+            .iter()
+            .filter(|s| doubles_back(&s.points))
+            .map(|s| s.group)
+            .collect();
+        assert!(
+            !doubled.is_empty(),
+            "the fixture no longer doubles a band back at a port, so it tests nothing"
+        );
+        for strand in &routing.strands {
+            let mut data = MeshData::default();
+            sweep_strand(&mut data, strand);
+            let inward = sweep::backwards(&data);
+            assert!(
+                inward.is_empty(),
+                "{:?} turns {} triangles inward: {:?}",
+                strand.group,
+                inward.len(),
+                strand.points
             );
         }
     }

@@ -4,7 +4,7 @@
 //! floor of a block above the ground, as the layout reports it, gets a thin slab under its
 //! towers' cells.
 
-use bevy::{mesh::MeshTag, prelude::*};
+use bevy::{light::NotShadowCaster, mesh::MeshTag, prelude::*};
 use procscape_layout::{CELL, FLOOR_HEIGHT, UpperFloor};
 
 use crate::{
@@ -70,6 +70,9 @@ fn follow_floors(
             MeshMaterial3d(faceted.slab.clone()),
             MeshTag::new(faceted::tag_value([r, g, b], 0)),
             transform(floor),
+            // A translucent slab would otherwise throw a fully opaque shadow, since the
+            // shadow pass ignores alpha blending (#83).
+            NotShadowCaster,
         ));
     }
 }
@@ -78,6 +81,32 @@ fn follow_floors(
 mod tests {
     use super::*;
     use procscape_layout::Point;
+
+    /// A slab is translucent, so it casts no shadow: the shadow pass would draw it solid.
+    #[test]
+    fn should_spawn_slabs_that_cast_no_shadow() {
+        let mut app = App::new();
+        app.insert_resource(UpperFloors(vec![UpperFloor {
+            floor: 1,
+            lo: Point { x: 0.0, y: 0.0 },
+            hi: Point { x: 9.6, y: 13.0 },
+        }]))
+        .insert_resource(Faceted {
+            cube: Handle::default(),
+            solid: Handle::default(),
+            lid: Handle::default(),
+            join: Handle::default(),
+            slab: Handle::default(),
+        })
+        .add_systems(Update, follow_floors);
+        app.update();
+        let world = app.world_mut();
+        let slabs: Vec<_> = world
+            .query_filtered::<Has<NotShadowCaster>, With<Slab>>()
+            .iter(world)
+            .collect();
+        assert_eq!(slabs, [true]);
+    }
 
     #[test]
     fn should_cover_the_cells_of_a_floor_just_under_its_towers() {

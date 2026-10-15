@@ -17,7 +17,7 @@ fn tiered(text: &str, x: f32, tier: Tier, distance: f32) -> Slot {
 
 fn placed(slots: &[Slot]) -> Vec<usize> {
     let (mut order, mut placed) = (Vec::new(), Vec::new());
-    place(slots, None, &mut order, &mut placed);
+    place(slots, &[], &mut order, &mut placed);
     placed
 }
 
@@ -167,7 +167,7 @@ fn should_place_by_tier_before_distance() {
         tiered("selected", 6.0, Tier::SelectedTower, 1_000.0),
     ];
     let (mut order, mut placed) = (Vec::new(), Vec::new());
-    place(&s, None, &mut order, &mut placed);
+    place(&s, &[], &mut order, &mut placed);
     assert_eq!(order, [3, 2, 1, 0]);
     assert_eq!(placed, [3], "they overlap, so only the first stands");
 }
@@ -182,13 +182,13 @@ fn should_draw_no_label_over_the_inspectors_panel() {
         tiered("machine", 49.0, Tier::Frame, 5.0),
     ];
     let (mut order, mut placed) = (Vec::new(), Vec::new());
-    place(&s, Some(panel), &mut order, &mut placed);
+    place(&s, &[panel], &mut order, &mut placed);
     assert_eq!(
         placed,
         [1],
         "every label it overlaps gives way, the selected one's too"
     );
-    place(&s, None, &mut order, &mut placed);
+    place(&s, &[], &mut order, &mut placed);
     assert_eq!(
         placed,
         [0, 1],

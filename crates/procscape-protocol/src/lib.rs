@@ -4,6 +4,8 @@
 //! Frames are a little-endian `u32` length followed by a `postcard` payload ([`framing`]).
 //! The collector sends [`ServerFrame`]s; the viewer sends [`ClientFrame`]s.
 
+#![forbid(unsafe_code)]
+
 pub mod classify;
 pub mod framing;
 pub mod local_socket;
@@ -19,7 +21,36 @@ pub use relations::{
 };
 
 /// Protocol version carried in [`ServerFrame::Hello`]; bumped on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
+
+/// Who may receive a collector's view (ADR-402). Every connection learns it from
+/// [`ServerFrame::Hello`].
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PeerRule {
+    /// An unprivileged collector: any process of its user may connect, and it serves only
+    /// what that user could read anyway.
+    Open,
+    /// A privileged collector serving the viewer it started over a socket pair.
+    Launched,
+    /// A privileged collector's filesystem socket: nothing past `Hello` is sent until the
+    /// connection presents the code the operator asked the collector for
+    /// ([`ClientFrame::Code`]).
+    CodeRequired,
+}
+
+/// Characters in a fallback code (ADR-402 decision 3 (b)).
+pub const CODE_LEN: usize = 8;
+
+/// Why a code did not admit a connection (ADR-402 decision 3 (b)).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Refusal {
+    /// The code is wrong, expired or already used, or none was issued.
+    Wrong,
+    /// Another viewer is admitted; one is served at a time.
+    Busy,
+    /// Ten wrong codes have stopped admission until the collector restarts.
+    Stopped,
+}
 
 /// A process identity. PID reuse yields a new identity because the start time differs.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -436,6 +467,11 @@ pub enum ServerFrame {
         /// their first region starts at zero and only consecutive pieces of one file mapping touch (SPEC §2,
         /// ADR-400).
         raw_addresses: bool,
+        /// Who may receive this collector's view.
+        peer: PeerRule,
+        /// Whether the collector runs privileged (ADR-402 decision 1): any process can be
+        /// read, root's included.
+        privileged: bool,
     },
     /// Full state.
     Snapshot(Snapshot),
@@ -443,6 +479,15 @@ pub enum ServerFrame {
     Delta(Delta),
     /// Focus-tier figures.
     Focus(FocusDetail),
+    /// The answer to [`ClientFrame::Code`]. When `ok`, the snapshot follows.
+    Admitted {
+        /// Whether the code admitted this connection.
+        ok: bool,
+        /// Wrong codes this connection may still present before it is closed.
+        attempts_left: u8,
+        /// Why it was refused; `None` when `ok`.
+        refusal: Option<Refusal>,
+    },
 }
 
 /// Frames from viewer to collector.
@@ -452,4 +497,9 @@ pub enum ClientFrame {
     Resync,
     /// Read `smaps` for this process about once a second, or stop with `None`.
     Focus(Option<ProcessId>),
+    /// The fallback code for a collector whose `Hello` said [`PeerRule::CodeRequired`].
+    Code([u8; CODE_LEN]),
+    /// The launched viewer is non-dumpable and untraced, and may have the view
+    /// ([`PeerRule::Launched`]); the collector sends nothing past `Hello` before it.
+    Ready,
 }

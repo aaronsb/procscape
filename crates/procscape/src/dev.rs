@@ -10,31 +10,40 @@
 //! | Request | Reply |
 //! |---|---|
 //! | `ping` | `{"ok":true}` |
-//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid, the last routing pass (relations given, routed, milliseconds, passes run), and what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds) |
+//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the last routing pass (relations given, routed, milliseconds, passes run), and what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds) |
 //! | `wait <frames>` | sent once that many more frames have run |
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
 //! | `fly <x> <y> <z> <yaw> <pitch>`, `fly on` or `fly off` | enters fly mode at that pose or from the current view (as `F` does), or returns to orbit; fly pitch is look elevation, negative looking down (the opposite sense to `orbit`'s) |
 //! | `look <pid> [<distance>]` | points the camera at that process's tower, from 40 away by default |
-//! | `select <pid> [listening\|unpaired\|unplaced]` or `select none` | selects that process's tower, or its terminal of that class, opening its inspector (ADR-309); or clears the selection; an error when no tower has that pid or no such terminal is drawn |
+//! | `select <pid> [listening\|unpaired\|unplaced]`, `select bus <pid> <pid> [unix\|pipe\|inet\|shared]` or `select none` | selects that process's tower, or its terminal of that class, or the bus between two processes tied at the middle of its route, opening its panel beside any other (ADR-309); or clears every selection; an error when no tower has that pid, no such terminal is drawn or no such bus is routed |
 //! | `click <x> <y>` | picks at that viewport point, in logical pixels, as a click there would, without a real click's egui and fly-mode checks |
+//! | `filter [<text>]` | narrows the bus panel's list to the buses whose text holds that text, ignoring case, or with none shows them all; a new bus selection clears it, so `wait` a frame after `select` or `click` first |
 //! | `rearrange` | asks the collector link for a fresh layout |
 //! | `quit` | exits the viewer |
 //!
 //! A screenshot may be written anywhere this user can write; the socket admits only this user.
+//!
+//! A viewer serving a privileged collector never has the socket open (ADR-402 decision 3):
+//! one started with `--collector-fd` never opens it, and one about to send a fallback code
+//! closes it first through the link's [`crate::peer::DevGate`]. Closing stops the accept
+//! thread, shuts down every connection already accepted, stops servicing queued requests
+//! (a screenshot already asked for is not written), and removes the socket file; if any
+//! step fails, the viewer does not link.
 
 use std::{
+    collections::HashMap,
     fmt::Write as _,
     io::{self, BufRead, BufReader, Read as _, Write as _},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use bevy::{
@@ -46,10 +55,13 @@ use procscape_protocol::local_socket::{self, Bound};
 
 use crate::{
     ViewTarget,
-    buses::{BusStyle, RouteStats},
+    buses::{BusStyle, RouteStats, lines::BusLines},
     camera::{FLY_PITCH_LIMIT, FlyCamera, FlyRequest, OrbitCamera, apply_orbit},
+    inspector::BusFilter,
     link::{Link, LinkCommand, LinkStatus},
-    select::{SelectRequest, Selected},
+    peer::{Closer, DevGate},
+    routes::Kind,
+    select::{SelectRequest, Selected, SelectedBus, bus_between},
     terminals::{Class, DrawnTerminals, TerminalStats},
     towers::Tower,
 };
@@ -62,6 +74,8 @@ const MAX_CONNECTIONS: usize = 8;
 const IDLE_TIMEOUT: Duration = Duration::from_mins(5);
 /// A request the viewer has not answered in this long gets an error reply.
 const REPLY_TIMEOUT: Duration = Duration::from_mins(1);
+/// How long closing waits for the accept thread to stop.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Starts the control socket and services its requests once per frame.
 pub struct DevControlPlugin;
@@ -69,23 +83,42 @@ pub struct DevControlPlugin;
 impl Plugin for DevControlPlugin {
     fn build(&self, app: &mut App) {
         let (tx, rx) = mpsc::channel();
-        let socket = socket_path().and_then(|path| serve(&path, tx));
-        match socket {
-            Ok(socket) => {
-                info!("dev control socket at {}", socket.0.path().display());
-                app.insert_resource(socket);
+        let stop = Arc::new(AtomicBool::new(false));
+        // The link's gate decides whether the socket may open, and holds it while it is; a
+        // viewer without a link (none is built without one) gets a gate of its own.
+        let gate = app.world().get_resource::<Link>().map_or_else(
+            || Arc::new(DevGate::open()),
+            |link| Arc::clone(&link.dev_gate),
+        );
+        let opened = gate.open_with(|| {
+            let path = socket_path()?;
+            let closer = serve(&path, tx, Arc::clone(&stop))?;
+            info!("dev control socket at {}", path.display());
+            Ok(closer)
+        });
+        // Held by the app, so the socket lives as long as it does; dropping the gate drops
+        // the bound socket, which removes its file.
+        app.insert_resource(HeldGate(gate));
+        match opened {
+            Ok(true) => {}
+            Ok(false) => {
+                stop.store(true, Ordering::SeqCst);
+                info!("no dev control socket: this viewer serves a privileged collector");
             }
             Err(e) => {
                 eprintln!("procscape: dev control socket unavailable: {e}");
                 std::process::exit(2);
             }
         }
-        app.insert_resource(Requests(Mutex::new(rx)))
-            .init_resource::<PendingWaits>()
-            .add_systems(
-                Update,
-                (handle_requests, release_waits).chain().before(apply_orbit),
-            );
+        app.insert_resource(Requests {
+            queue: Mutex::new(rx),
+            stop,
+        })
+        .init_resource::<PendingWaits>()
+        .add_systems(
+            Update,
+            (handle_requests, release_waits).chain().before(apply_orbit),
+        );
     }
 }
 
@@ -95,12 +128,33 @@ struct Request {
     reply: Sender<String>,
 }
 
+/// Requests from the socket's connections, and whether the socket was closed.
 #[derive(Resource)]
-struct Requests(Mutex<Receiver<Request>>);
+struct Requests {
+    queue: Mutex<Receiver<Request>>,
+    /// Set when the socket is closed; nothing queued is answered after it.
+    stop: Arc<AtomicBool>,
+}
 
-/// The bound socket; dropping it with the app removes the socket file.
+impl Requests {
+    /// The requests to service now: none once the socket is closed, when anything still
+    /// queued is dropped unanswered.
+    fn take(&self) -> Vec<Request> {
+        let Ok(queue) = self.queue.lock() else {
+            return Vec::new();
+        };
+        let queued: Vec<Request> = queue.try_iter().collect();
+        if self.stop.load(Ordering::SeqCst) {
+            Vec::new()
+        } else {
+            queued
+        }
+    }
+}
+
+/// The gate the socket opened through, held for the app's life.
 #[derive(Resource)]
-struct SocketFile(Bound);
+struct HeldGate(#[allow(dead_code)] Arc<DevGate>);
 
 /// Outstanding `wait` requests: start frame, frames to wait, reply.
 #[derive(Resource, Default)]
@@ -110,39 +164,118 @@ fn socket_path() -> io::Result<PathBuf> {
     local_socket::default_path("PROCSCAPE_DEV_SOCKET", "viewer-dev.sock")
 }
 
+/// Connections accepted and not yet ended, kept so closing can shut each down.
+type Accepted = Arc<Mutex<HashMap<u64, UnixStream>>>;
+
 /// Binds the socket and starts the accept loop. Fails if another viewer holds the socket.
-fn serve(path: &Path, tx: Sender<Request>) -> io::Result<SocketFile> {
+/// Returns what closes it all: see [`close`].
+fn serve(path: &Path, tx: Sender<Request>, stop: Arc<AtomicBool>) -> io::Result<Closer> {
     let bound = local_socket::bind(path)?;
     let listener = bound.listener.try_clone()?;
     let live = Arc::new(AtomicUsize::new(0));
-    thread::Builder::new()
+    let accepted: Accepted = Arc::default();
+    let (accept_stop, accept_accepted) = (Arc::clone(&stop), Arc::clone(&accepted));
+    let accept = thread::Builder::new()
         .name("dev-control".into())
         .spawn(move || {
+            let mut next = 0u64;
             for stream in listener.incoming().flatten() {
+                if accept_stop.load(Ordering::SeqCst) {
+                    return;
+                }
                 if !local_socket::peer_is_current_user(&stream)
                     || live.load(Ordering::Acquire) >= MAX_CONNECTIONS
                 {
                     continue;
                 }
+                let Ok(kept) = stream.try_clone() else {
+                    continue;
+                };
+                let id = next;
+                next += 1;
+                if let Ok(mut all) = accept_accepted.lock() {
+                    all.insert(id, kept);
+                }
                 live.fetch_add(1, Ordering::AcqRel);
                 let tx = tx.clone();
                 let conn_live = Arc::clone(&live);
+                let (conn_stop, conn_accepted) =
+                    (Arc::clone(&accept_stop), Arc::clone(&accept_accepted));
                 let spawned = thread::Builder::new()
                     .name("dev-conn".into())
                     .spawn(move || {
-                        connection(stream, &tx);
+                        connection(stream, &tx, &conn_stop);
+                        if let Ok(mut all) = conn_accepted.lock() {
+                            all.remove(&id);
+                        }
                         conn_live.fetch_sub(1, Ordering::AcqRel);
                     });
                 if spawned.is_err() {
                     live.fetch_sub(1, Ordering::AcqRel);
+                    if let Ok(mut all) = accept_accepted.lock() {
+                        all.remove(&id);
+                    }
                 }
             }
         })?;
-    Ok(SocketFile(bound))
+    let path = path.to_path_buf();
+    Ok(Box::new(move || {
+        close(bound, &path, &stop, accept, &accepted)
+    }))
 }
 
-/// Serves one client: one request per line, one reply per line, in order.
-fn connection(stream: UnixStream, tx: &Sender<Request>) {
+/// Closes the dev socket entirely: marks it stopped, so no queued request is serviced and
+/// no screenshot written; stops the accept thread, which drops its listener; shuts down
+/// every connection already accepted; removes the socket file. Any step that fails is an
+/// error, and the caller must not link to a privileged collector.
+fn close(
+    bound: Bound,
+    path: &Path,
+    stop: &AtomicBool,
+    accept: thread::JoinHandle<()>,
+    accepted: &Accepted,
+) -> io::Result<()> {
+    stop.store(true, Ordering::SeqCst);
+    // Wakes the accept thread, which sees the stop and returns.
+    let _ = UnixStream::connect(path);
+    let deadline = Instant::now() + CLOSE_TIMEOUT;
+    while !accept.is_finished() {
+        if Instant::now() > deadline {
+            return Err(io::Error::other(
+                "the dev socket's accept thread did not stop",
+            ));
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    accept
+        .join()
+        .map_err(|_| io::Error::other("the dev socket's accept thread panicked"))?;
+    let streams: Vec<UnixStream> = accepted
+        .lock()
+        .map_err(|_| io::Error::other("dev connections poisoned"))?
+        .drain()
+        .map(|(_, stream)| stream)
+        .collect();
+    for stream in streams {
+        match stream.shutdown(std::net::Shutdown::Both) {
+            Err(e) if e.kind() != io::ErrorKind::NotConnected => return Err(e),
+            _ => {}
+        }
+    }
+    drop(bound);
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(_) => Err(io::Error::other(format!(
+            "{} is still present",
+            path.display()
+        ))),
+    }
+}
+
+/// Serves one client: one request per line, one reply per line, in order, until the
+/// socket is closed.
+fn connection(stream: UnixStream, tx: &Sender<Request>, stop: &AtomicBool) {
     if stream.set_read_timeout(Some(IDLE_TIMEOUT)).is_err() {
         return;
     }
@@ -163,6 +296,9 @@ fn connection(stream: UnixStream, tx: &Sender<Request>) {
                 return;
             }
             Ok(_) => {}
+        }
+        if stop.load(Ordering::SeqCst) {
+            return;
         }
         let (reply_tx, reply_rx) = mpsc::channel();
         let request = Request {
@@ -330,6 +466,7 @@ fn link_json(link: &Link) -> String {
             seq,
             processes,
             outside,
+            ..
         }) => format!(
             r#"{{"state":"live","collector_pid":{collector_pid},"seq":{seq},"processes":{processes},"outside":{outside}}}"#
         ),
@@ -338,6 +475,40 @@ fn link_json(link: &Link) -> String {
         }
         Ok(LinkStatus::Starting) | Err(_) => r#"{"state":"starting"}"#.to_owned(),
     }
+}
+
+/// The selection as JSON: the selected process's pid, and the selected bus's ends' pids, kind
+/// and tied point; each `null` when nothing of its kind is selected.
+fn selection_json(selected: &Selected, bus: &SelectedBus, filter: &BusFilter) -> (String, String) {
+    let process = selected
+        .0
+        .map_or_else(|| "null".to_owned(), |s| s.id.pid.to_string());
+    let bus = bus.0.map_or_else(
+        || "null".to_owned(),
+        |s| {
+            format!(
+                r#"{{"a":{},"b":{},"kind":"{:?}","at":[{:.2},{:.2},{:.2}],"chosen":{},"filter":{}}}"#,
+                s.key.a.pid,
+                s.key.b.pid,
+                s.key.kind,
+                s.at.x,
+                s.at.y,
+                s.at.z,
+                s.chosen,
+                json_string(&filter.0)
+            )
+        },
+    );
+    (process, bus)
+}
+
+/// Sets the bus panel's filter to `text`, or empties it; an error with no bus selected.
+fn set_filter(text: &str, bus: &SelectedBus, filter: &mut BusFilter) -> String {
+    if bus.0.is_none() {
+        return error_reply("no bus selected to filter");
+    }
+    text.clone_into(&mut filter.0);
+    ok_reply()
 }
 
 /// Parses `<x> <y> <z> <yaw> <pitch>` into entering fly mode at that pose, `on` into
@@ -370,11 +541,23 @@ fn parse_fly(args: &str) -> Result<FlyRequest, String> {
 /// A `select` or `click` request as a [`SelectRequest`].
 fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
     if verb == "select" {
-        let usage = || "usage: select <pid> [listening|unpaired|unplaced] | select none".to_owned();
+        let usage = || {
+            "usage: select <pid> [listening|unpaired|unplaced] \
+             | select bus <pid> <pid> [unix|pipe|inet|shared] | select none"
+                .to_owned()
+        };
         let words: Vec<&str> = args.split_whitespace().collect();
         let pid = |w: &str| w.parse::<u32>().map_err(|_| usage());
+        let kind = |w: &str| {
+            Kind::ALL
+                .into_iter()
+                .find(|k| format!("{k:?}").eq_ignore_ascii_case(w))
+                .ok_or_else(usage)
+        };
         return match words[..] {
             ["none"] => Ok(SelectRequest::Clear),
+            ["bus", p, q] => Ok(SelectRequest::Bus(pid(p)?, pid(q)?, None)),
+            ["bus", p, q, k] => Ok(SelectRequest::Bus(pid(p)?, pid(q)?, Some(kind(k)?))),
             [p] => pid(p).map(SelectRequest::Pid),
             [p, class] => {
                 let class = Class::ALL
@@ -398,11 +581,13 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
     }
 }
 
-/// `request` when what it names stands: a tower for its pid, or the terminal it asks for.
+/// `request` when what it names stands: a tower for its pid, the terminal it asks for, or a
+/// bus routed between its pids.
 fn present(
     request: SelectRequest,
     towers: &Query<(&Tower, &Transform)>,
     drawn: &DrawnTerminals,
+    buses: &BusLines,
 ) -> Result<SelectRequest, String> {
     match request {
         SelectRequest::Pid(pid) if !towers.iter().any(|(t, _)| t.id.pid == pid) => {
@@ -412,6 +597,9 @@ fn present(
             if !drawn.0.iter().any(|t| t.id.pid == pid && t.class == class) =>
         {
             Err(format!("no {} terminal drawn for pid {pid}", class.label()))
+        }
+        SelectRequest::Bus(p, q, kind) if bus_between(&buses.0, p, q, kind).is_none() => {
+            Err(format!("no bus routed between pids {p} and {q}"))
         }
         _ => Ok(request),
     }
@@ -425,6 +613,33 @@ fn write_png(captured: &ScreenshotCaptured, path: &Path) -> Result<(), String> {
         .try_into_dynamic()
         .map_err(|e| e.to_string())?;
     image.to_rgb8().save(path).map_err(|e| e.to_string())
+}
+
+/// Captures the view to `path` and replies once it is written, unless the socket has closed
+/// by then: the frame may already show a privileged collector's view.
+fn capture(
+    commands: &mut Commands,
+    target: &ViewTarget,
+    path: PathBuf,
+    reply: Sender<String>,
+    stop: Arc<AtomicBool>,
+) {
+    commands.spawn(Screenshot(target.0.clone())).observe(
+        move |captured: On<ScreenshotCaptured>| {
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
+            let _ = reply.send(match write_png(&captured, &path) {
+                Ok(()) => format!(
+                    r#"{{"ok":true,"path":{},"width":{},"height":{}}}"#,
+                    json_string(&path.to_string_lossy()),
+                    captured.width(),
+                    captured.height(),
+                ),
+                Err(e) => error_reply(&format!("screenshot not written: {e}")),
+            });
+        },
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -442,12 +657,19 @@ fn handle_requests(
     mut exit: MessageWriter<AppExit>,
     mut fly: MessageWriter<FlyRequest>,
     mut select: MessageWriter<SelectRequest>,
-    selected: Res<Selected>,
+    (selected, selected_bus, mut filter): (Res<Selected>, Res<SelectedBus>, ResMut<BusFilter>),
     mut buses: ResMut<BusStyle>,
-    (routing, terminals, drawn): (Res<RouteStats>, Res<TerminalStats>, Res<DrawnTerminals>),
+    (routing, terminals, drawn, lines): (
+        Res<RouteStats>,
+        Res<TerminalStats>,
+        Res<DrawnTerminals>,
+        Res<BusLines>,
+    ),
 ) {
-    let Ok(rx) = requests.0.lock() else { return };
-    while let Ok(Request { line, reply }) = rx.try_recv() {
+    if requests.stop.load(Ordering::SeqCst) {
+        waits.0.clear();
+    }
+    for Request { line, reply } in requests.take() {
         let (verb, args) = line.split_once(' ').unwrap_or((&line, ""));
         let args = args.trim();
         let response = match (verb, args) {
@@ -462,11 +684,9 @@ fn handle_requests(
                     .single()
                     .map_or_else(|_| "null".to_owned(), camera_json);
                 let (link, drawing) = (link_json(&link), drawing_json(&routing, &terminals));
-                let selected = selected
-                    .0
-                    .map_or_else(|| "null".to_owned(), |s| s.id.pid.to_string());
+                let (selected, bus) = selection_json(&selected, &selected_bus, &filter);
                 Some(format!(
-                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},{drawing}}}"#,
+                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},"bus":{bus},{drawing}}}"#,
                     std::process::id(),
                     frame.0,
                     towers.iter().count(),
@@ -481,20 +701,12 @@ fn handle_requests(
                 Err(e) => Some(error_reply(&format!("wait: {e}"))),
             },
             ("screenshot", path) if Path::new(path).is_absolute() => {
-                let path = PathBuf::from(path);
-                let reply = reply.clone();
-                commands.spawn(Screenshot(target.0.clone())).observe(
-                    move |captured: On<ScreenshotCaptured>| {
-                        let _ = reply.send(match write_png(&captured, &path) {
-                            Ok(()) => format!(
-                                r#"{{"ok":true,"path":{},"width":{},"height":{}}}"#,
-                                json_string(&path.to_string_lossy()),
-                                captured.width(),
-                                captured.height(),
-                            ),
-                            Err(e) => error_reply(&format!("screenshot not written: {e}")),
-                        });
-                    },
+                capture(
+                    &mut commands,
+                    &target,
+                    PathBuf::from(path),
+                    reply.clone(),
+                    Arc::clone(&requests.stop),
                 );
                 None
             }
@@ -522,7 +734,7 @@ fn handle_requests(
                 Err(e) => error_reply(&e),
             }),
             ("select" | "click", args) => Some(
-                match parse_select(verb, args).and_then(|r| present(r, &towers, &drawn)) {
+                match parse_select(verb, args).and_then(|r| present(r, &towers, &drawn, &lines)) {
                     Ok(request) => {
                         select.write(request);
                         ok_reply()
@@ -530,6 +742,7 @@ fn handle_requests(
                     Err(e) => error_reply(&e),
                 },
             ),
+            ("filter", text) => Some(set_filter(text, &selected_bus, &mut filter)),
             ("rearrange", "") => Some(if link.commands.send(LinkCommand::Rearrange).is_ok() {
                 ok_reply()
             } else {
