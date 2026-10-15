@@ -190,10 +190,11 @@ pub struct Ends {
     pub listening: Listening,
     /// TCP and UDP sockets talking to another machine.
     pub off_host: u32,
-    /// Sockets and pipe ends whose other side no readable process holds, or, under
-    /// `--conceal`, whose relation was withheld.
+    /// Sockets and pipe ends whose other side no readable process holds; under `--conceal`,
+    /// none of the user's own processes.
     pub unpaired: Unpaired,
-    /// Sockets of a process whose network namespace could not be read.
+    /// Sockets the unix dump does not name, of a process whose network namespace could not
+    /// be read or whose namespace's tables were not read.
     pub unplaced: u32,
     /// Listening inet sockets, distinct, sorted by protocol, port and scope, at most
     /// [`MAX_PORTS`].
