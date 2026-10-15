@@ -142,7 +142,15 @@ pub fn parse_datagram(
         let payload = &datagram[at + NLMSG_HDRLEN..at + len];
         if msg_seq == seq {
             match kind {
-                NLMSG_DONE => return Ok(true),
+                // The dump's status: zero, or the negative errno that ended it early.
+                NLMSG_DONE => {
+                    let status = u32_at(payload, 0).map_or(0, u32::cast_signed);
+                    if status < 0 {
+                        let errno = status.checked_neg().unwrap_or(i32::MAX);
+                        return Err(io::Error::from_raw_os_error(errno));
+                    }
+                    return Ok(true);
+                }
                 NLMSG_ERROR => {
                     let code = u32_at(payload, 0).map_or(i32::MIN, u32::cast_signed);
                     if code != 0 {
@@ -190,7 +198,9 @@ pub fn dump_unix() -> io::Result<UnixDump> {
     let mut buf = vec![0u8; RECV_BUFFER];
     let mut dump = UnixDump::default();
     for _ in 0..MAX_DATAGRAMS {
-        let (got, full, from) = rustix::net::recvfrom(&fd, &mut buf[..], RecvFlags::empty())?;
+        // MSG_TRUNC makes the kernel report a datagram's whole length, so one longer than
+        // the buffer is caught rather than parsed cut short.
+        let (got, full, from) = rustix::net::recvfrom(&fd, &mut buf[..], RecvFlags::TRUNC)?;
         if full > got {
             return Err(malformed("datagram larger than the buffer"));
         }
@@ -287,6 +297,16 @@ mod tests {
             "another dump's message is not read"
         );
         assert!(parse(&message(NLMSG_DONE, 7, &[0; 4])).unwrap().0);
+        assert!(
+            parse(&message(NLMSG_DONE, 7, &[])).unwrap().0,
+            "no status: done"
+        );
+        let interrupted = parse(&message(NLMSG_DONE, 7, &(-4i32).to_ne_bytes()));
+        assert_eq!(
+            interrupted.unwrap_err().raw_os_error(),
+            Some(4),
+            "a failed dump"
+        );
     }
 
     #[test]
