@@ -273,16 +273,29 @@ fn object_keys(
 /// A pipe's writers and readers.
 type Sides = (Vec<ProcessId>, Vec<ProcessId>);
 
+/// Where a relation ranks under every cap: 0 between two of the user's own processes,
+/// 1 between an own process and another user's, 2 between two of other users'. Another
+/// user's input never displaces the user's own, nor a link between their own processes
+/// one of theirs with a stranger.
+pub fn rank(key: RelationKey, own: impl Fn(ProcessId) -> bool) -> usize {
+    2 - usize::from(own(key.a)) - usize::from(own(key.b))
+}
+
 /// Accumulates relations and terminal counts.
 struct Builder {
     paired: Paired,
     ports: HashMap<ProcessId, Vec<Port>>,
     ops: Ops,
     /// Most relations made before the caps trim them: four times what may travel. A
-    /// relation with an own end is exempt.
+    /// relation between two own processes is exempt; past it, a new relation displaces
+    /// one of a worse rank, or is not made.
     ceiling: usize,
     /// The user's own processes.
     own: HashSet<ProcessId>,
+    /// Relations made, by rank, in the order made: where one to displace is found.
+    made: [Vec<RelationKey>; 3],
+    /// Relations not made or displaced, each counted once at both its ends.
+    unmade: HashSet<RelationKey>,
 }
 
 impl Builder {
@@ -291,34 +304,73 @@ impl Builder {
     }
 
     /// Adds one object to each of `keys`; a relation stays a candidate only while every
-    /// object behind it is. Past the ceiling no new relation is made, so the table the
-    /// caps then trim stays a bounded multiple of what may travel.
+    /// object behind it is. Past the ceiling, a new relation displaces the most recently
+    /// made one of a worse [`rank`], or is not made, so the table the caps then trim stays
+    /// a bounded multiple of what may travel and holds the best-ranked relations.
     fn add(&mut self, keys: &[RelationKey], candidate: bool) {
         for &key in keys {
             if let Some(r) = self.paired.relations.get_mut(&key) {
                 r.count = r.count.saturating_add(1);
                 r.candidate &= candidate;
-            } else if self.paired.relations.len() < self.ceiling
-                || self.own.contains(&key.a)
-                || self.own.contains(&key.b)
-            {
-                self.paired.relations.insert(
-                    key,
-                    Relation {
-                        a: key.a,
-                        b: key.b,
-                        kind: key.kind,
-                        count: 1,
-                        candidate,
-                    },
-                );
-            } else {
-                self.paired.relations_cut = true;
-                self.paired.left_out += 1;
-                for end in [key.a, key.b] {
-                    let left = &mut self.ends(end).relations_left;
-                    *left = left.saturating_add(1);
+                continue;
+            }
+            let own = &self.own;
+            let rank = rank(key, |p| own.contains(&p));
+            if rank > 0 && self.paired.relations.len() >= self.ceiling {
+                let Some(displaced) = self.displace(rank) else {
+                    self.unmake(key);
+                    continue;
+                };
+                self.unmake(displaced);
+            }
+            self.make(key, rank, candidate);
+        }
+    }
+
+    fn make(&mut self, key: RelationKey, rank: usize, candidate: bool) {
+        self.paired.relations.insert(
+            key,
+            Relation {
+                a: key.a,
+                b: key.b,
+                kind: key.kind,
+                count: 1,
+                candidate,
+            },
+        );
+        if rank > 0 {
+            self.made[rank].push(key);
+        }
+        // Made after all: no longer counted as left out.
+        if self.unmade.remove(&key) {
+            self.paired.left_out -= 1;
+            for end in [key.a, key.b] {
+                let left = &mut self.ends(end).relations_left;
+                *left = left.saturating_sub(1);
+            }
+        }
+    }
+
+    /// Removes a relation of a rank worse than `rank`, the worst first.
+    fn displace(&mut self, rank: usize) -> Option<RelationKey> {
+        for worse in (rank + 1..3).rev() {
+            while let Some(key) = self.made[worse].pop() {
+                if self.paired.relations.remove(&key).is_some() {
+                    return Some(key);
                 }
+            }
+        }
+        None
+    }
+
+    /// Counts a relation left out at both its ends, once.
+    fn unmake(&mut self, key: RelationKey) {
+        self.paired.relations_cut = true;
+        if self.unmade.insert(key) {
+            self.paired.left_out += 1;
+            for end in [key.a, key.b] {
+                let left = &mut self.ends(end).relations_left;
+                *left = left.saturating_add(1);
             }
         }
     }
@@ -427,6 +479,8 @@ pub fn pair(
         },
         ceiling: caps.relations.saturating_mul(4),
         own: processes.iter().filter(|h| h.own).map(|h| h.id).collect(),
+        made: [Vec::new(), Vec::new(), Vec::new()],
+        unmade: HashSet::new(),
     };
     let read: HashMap<u64, bool> = tables.iter().map(|t| (t.netns, t.cut)).collect();
     let dumped: HashSet<u64> = unix.iter().map(|s| s.inode).collect();
@@ -505,26 +559,42 @@ pub fn pair(
     paired
 }
 
+/// What [`limit_relations`] left out.
+#[derive(Debug, Default)]
+pub struct Limited {
+    /// Relations left out, by each of their ends.
+    pub left: HashMap<ProcessId, u32>,
+    /// Relations left out.
+    pub left_out: usize,
+    /// The cap on relations in all was reached.
+    pub relations_cut: bool,
+    /// The most relations one process had of each kind before the caps.
+    pub busiest: [usize; 4],
+}
+
 /// Keeps at most `caps.per_kind` relations per process and kind and `caps.relations` in
-/// all, and counts each one left out at both its ends. Relations with an end in `own`
-/// rank ahead of every other, so another user's crowd of processes cannot evict the
-/// user's own; within each group, the ones standing for the most objects come first.
-fn limit(paired: &mut Paired, caps: Caps, own: &HashSet<ProcessId>) {
+/// all, by [`rank`] first and then the relations standing for the most objects, and
+/// says what it left out.
+pub fn limit_relations(
+    relations: &mut HashMap<RelationKey, Relation>,
+    caps: Caps,
+    own: impl Fn(ProcessId) -> bool,
+) -> Limited {
     let kind = |k: RelationKind| RelationKind::ALL.iter().position(|x| *x == k).unwrap_or(0);
+    let mut limited = Limited::default();
     let mut per: HashMap<(ProcessId, usize), usize> = HashMap::new();
-    for r in paired.relations.values() {
+    for r in relations.values() {
         for end in [r.a, r.b] {
             let n = per.entry((end, kind(r.kind))).or_default();
             *n += 1;
-            paired.busiest[kind(r.kind)] = paired.busiest[kind(r.kind)].max(*n);
+            limited.busiest[kind(r.kind)] = limited.busiest[kind(r.kind)].max(*n);
         }
     }
-    if paired.relations.len() <= caps.relations && per.values().all(|&n| n <= caps.per_kind) {
-        return;
+    if relations.len() <= caps.relations && per.values().all(|&n| n <= caps.per_kind) {
+        return limited;
     }
-    let mut order: Vec<Relation> = paired.relations.values().copied().collect();
-    let own_end = |r: &Relation| own.contains(&r.a) || own.contains(&r.b);
-    order.sort_unstable_by_key(|r| (!own_end(r), std::cmp::Reverse(r.count), r.key()));
+    let mut order: Vec<Relation> = relations.values().copied().collect();
+    order.sort_unstable_by_key(|r| (rank(r.key(), &own), std::cmp::Reverse(r.count), r.key()));
     let mut kept: HashMap<(ProcessId, usize), usize> = HashMap::new();
     let mut total = 0;
     for r in order {
@@ -536,13 +606,27 @@ fn limit(paired: &mut Paired, caps: Caps, own: &HashSet<ProcessId>) {
             total += 1;
             continue;
         }
-        paired.relations_cut |= total >= caps.relations;
-        paired.relations.remove(&r.key());
-        paired.left_out += 1;
+        limited.relations_cut |= total >= caps.relations;
+        relations.remove(&r.key());
+        limited.left_out += 1;
         for end in [r.a, r.b] {
-            let left = &mut paired.ends.entry(end).or_default().relations_left;
-            *left = left.saturating_add(1);
+            *limited.left.entry(end).or_default() += 1;
         }
+    }
+    limited
+}
+
+/// Applies the caps to a pass's relations and counts what they left out in the ends.
+fn limit(paired: &mut Paired, caps: Caps, own: &HashSet<ProcessId>) {
+    let limited = limit_relations(&mut paired.relations, caps, |p| own.contains(&p));
+    for (i, n) in limited.busiest.into_iter().enumerate() {
+        paired.busiest[i] = paired.busiest[i].max(n);
+    }
+    paired.left_out += limited.left_out;
+    paired.relations_cut |= limited.relations_cut;
+    for (end, n) in limited.left {
+        let left = &mut paired.ends.entry(end).or_default().relations_left;
+        *left = left.saturating_add(n);
     }
 }
 

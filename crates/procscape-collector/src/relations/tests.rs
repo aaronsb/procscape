@@ -1189,3 +1189,92 @@ fn should_keep_the_users_relations_to_a_shared_daemon_under_its_cap_per_kind() {
     );
     assert_eq!(ends(&paired, daemon).relations_left, 5);
 }
+
+#[test]
+fn should_keep_an_own_clients_relation_to_an_own_server_against_a_foreign_crowd() {
+    // The reviewer's shape: the user's server S, the user's client C with one
+    // connection to it, and 320 of another user's processes with two connections each
+    // to S. Own-to-foreign relations no longer tie with own-to-own ones.
+    let (server, client) = (victim(0), victim(1));
+    let mut server_sockets = Vec::new();
+    let mut procs = Vec::new();
+    let mut unix = Vec::new();
+    let mut next = 10u64;
+    let mut connect = |procs: &mut Vec<(ProcessId, Proc)>, p: ProcessId, own: bool, n: u64| {
+        let mut sockets = Vec::new();
+        for _ in 0..n {
+            let (mine, theirs) = (next, next + 1);
+            next += 2;
+            sockets.push(mine);
+            server_sockets.push(theirs);
+            unix.extend([connected(mine, theirs), connected(theirs, mine)]);
+        }
+        let proc = Proc::new().sockets(&sockets);
+        procs.push((p, if own { proc } else { proc.other() }));
+    };
+    for i in 0..320 {
+        connect(&mut procs, id(100 + i), false, 2);
+    }
+    connect(&mut procs, client, true, 1);
+    procs.push((server, Proc::new().sockets(&server_sockets)));
+    let paired = run_with(&procs, &unix, &[], Caps::default());
+    let (a, b) = if client < server {
+        (client, server)
+    } else {
+        (server, client)
+    };
+    assert!(
+        rel(&paired, a, b, RelationKind::Unix).is_some(),
+        "own to own is kept"
+    );
+    assert_eq!(paired.relations.len(), MAX_RELATIONS_PER_KIND);
+}
+
+#[test]
+fn should_rank_at_the_ceiling_own_to_foreign_ahead_of_foreign_to_foreign() {
+    // 400 foreign pairs fill a ceiling of 4 x 100 first; 50 own-to-foreign pairs then
+    // displace some of them, and the total cap of 100 keeps all 50.
+    let caps = Caps {
+        relations: 100,
+        ..Caps::default()
+    };
+    let mut procs = Vec::new();
+    let mut unix = Vec::new();
+    for i in 0..450u64 {
+        let (a, b) = (10 + 2 * i, 11 + 2 * i);
+        let pid = u32::try_from(1 + 2 * i).unwrap();
+        let first = if i < 400 {
+            Proc::new().other()
+        } else {
+            Proc::new()
+        };
+        procs.push((id(pid), first.sockets(&[a])));
+        procs.push((id(pid + 1), Proc::new().other().sockets(&[b])));
+        unix.extend([connected(a, b), connected(b, a)]);
+    }
+    let paired = run_with(&procs, &unix, &[], caps);
+    let own_ends = paired
+        .relations
+        .values()
+        .filter(|r| r.a.pid > 800 || r.b.pid > 800)
+        .count();
+    assert_eq!(own_ends, 50, "every own-to-foreign relation");
+    assert_eq!(paired.relations.len(), 100);
+    assert_eq!(paired.left_out, 450 - 100, "each left out counted once");
+    let left: u32 = paired.ends.values().map(|e| e.relations_left).sum();
+    assert_eq!(left, 2 * 350);
+}
+
+#[test]
+fn should_rank_own_to_own_then_own_to_foreign_then_foreign() {
+    let own = |p: ProcessId| p.pid < 10;
+    let key = |a, b| RelationKey {
+        a: id(a),
+        b: id(b),
+        kind: RelationKind::Unix,
+    };
+    assert_eq!(rank(key(1, 2), own), 0);
+    assert_eq!(rank(key(1, 20), own), 1);
+    assert_eq!(rank(key(20, 1), own), 1);
+    assert_eq!(rank(key(20, 21), own), 2);
+}

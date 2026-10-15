@@ -261,6 +261,7 @@ impl State {
             .map(|(&id, e)| (id, self.ends_from(&mut paired, id, e)))
             .collect();
         let own = |id: ProcessId| entries.get(&id).is_some_and(|e| e.own);
-        self.table.replace_own(paired.relations, ends, own, delta);
+        self.table
+            .replace_own(paired.relations, ends, own, self.caps, delta);
     }
 }

@@ -1,9 +1,11 @@
 //! The relations and ends as last sent to viewers (ADR-200 decision 8): what a snapshot
 //! carries, and the base each delta's relation changes are taken from.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use procscape_protocol::{Delta, Ends, ProcessId, Relation, RelationKey};
+
+use crate::relations::{self, Caps};
 
 /// The relations and ends as last sent (ADR-200 decision 8). A scan replaces them; between
 /// scans they change only by removal, so every relation always joins two processes the
@@ -13,6 +15,8 @@ pub struct Table {
     relations: HashMap<RelationKey, Relation>,
     /// Only ends with something to say; any other process's are the default.
     ends: HashMap<ProcessId, Ends>,
+    /// The processes the last complete scan counted.
+    complete: HashSet<ProcessId>,
 }
 
 impl Table {
@@ -33,6 +37,7 @@ impl Table {
             }
             !ended
         });
+        self.complete.retain(|&id| !gone(id));
         self.ends.retain(|&id, _| {
             if gone(id) {
                 return false;
@@ -53,9 +58,23 @@ impl Table {
         self.ends.insert(id, ends);
     }
 
-    /// Replaces the table with a scan's findings, sending what changed: relations new or
-    /// changed, the keys of those that ended, and each process's ends that differ.
+    /// Replaces the table with a complete scan's findings, every live process's ends among
+    /// them, sending what changed: relations new or changed, the keys of those that ended,
+    /// and each process's ends that differ.
     pub fn replace(
+        &mut self,
+        relations: HashMap<RelationKey, Relation>,
+        ends: impl IntoIterator<Item = (ProcessId, Ends)>,
+        delta: &mut Delta,
+    ) {
+        let ends: Vec<(ProcessId, Ends)> = ends.into_iter().collect();
+        self.complete = ends.iter().map(|(id, _)| *id).collect();
+        self.apply(relations, ends, delta);
+    }
+
+    /// Puts `relations` in place of the table's and `ends` over those processes' ends,
+    /// sending what changed.
+    fn apply(
         &mut self,
         relations: HashMap<RelationKey, Relation>,
         ends: impl IntoIterator<Item = (ProcessId, Ends)>,
@@ -89,15 +108,19 @@ impl Table {
     /// after a full pass ran out of operations. Relations between two own processes are
     /// replaced by `fresh`, which holds only such relations; every other relation, those
     /// with another user's end included, stays as the last complete scan left it, so the
-    /// two sets share no key. Own processes' ends (`own_ends`) are sent fresh except their
-    /// unpaired counts: those depend on other users' holdings, which the own-only pass
-    /// cannot see, and stay as the last complete scan counted them. Other users' ends
-    /// stay as they were.
+    /// two sets share no key. The merged set is held to `caps` again, by the same ranking,
+    /// so the table stays within what a snapshot may carry; each relation left out is
+    /// counted at both its ends. Own processes' ends (`own_ends`) are sent fresh except,
+    /// for a process the last complete scan counted, their unpaired counts: those depend
+    /// on other users' holdings, which the own-only pass cannot see, so they stay as that
+    /// scan counted them and are marked stale. A process that scan did not count takes the
+    /// own-only pass's counts. Other users' ends stay as they were.
     pub fn replace_own(
         &mut self,
         fresh: HashMap<RelationKey, Relation>,
         own_ends: impl IntoIterator<Item = (ProcessId, Ends)>,
         own: impl Fn(ProcessId) -> bool,
+        caps: Caps,
         delta: &mut Delta,
     ) {
         let mut relations = fresh;
@@ -106,14 +129,22 @@ impl Table {
                 relations.insert(*key, *r);
             }
         }
-        let ends: Vec<(ProcessId, Ends)> = own_ends
+        let limited = relations::limit_relations(&mut relations, caps, &own);
+        let mut ends: HashMap<ProcessId, Ends> = own_ends
             .into_iter()
             .map(|(id, mut ends)| {
-                ends.unpaired = self.ends_of(id).unpaired;
+                if self.complete.contains(&id) {
+                    ends.unpaired = self.ends_of(id).unpaired;
+                    ends.unpaired_stale = true;
+                }
                 (id, ends)
             })
             .collect();
-        self.replace(relations, ends, delta);
+        for (id, n) in limited.left {
+            let ends = ends.entry(id).or_insert_with(|| self.ends_of(id));
+            ends.relations_left = ends.relations_left.saturating_add(n);
+        }
+        self.apply(relations, ends, delta);
     }
 
     /// Every relation, sorted by key.
@@ -193,6 +224,42 @@ mod tests {
         assert!(delta.ends.is_empty(), "an exited process's ends go unsent");
         assert_eq!(table.relations(), [kept]);
         assert_eq!(table.ends(), [(id(3), listening(2))]);
+    }
+
+    #[test]
+    fn should_hold_a_fallback_merge_to_the_caps_own_relations_first() {
+        // The last complete scan left 6 relations among other users' processes 10..13;
+        // the own-only pass brings 5 between own processes 1..6. Merged under a total cap
+        // of 8 and 3 per process and kind, the user's come first.
+        let foreign: Vec<Relation> = (10..16)
+            .map(|n| relation(n, n + 100, RelationKind::Unix, 2))
+            .collect();
+        let mut table = table(&foreign, &[]);
+        let fresh: HashMap<RelationKey, Relation> = (1..6)
+            .map(|n| relation(n, n + 1, RelationKind::Unix, 1))
+            .map(|r| (r.key(), r))
+            .collect();
+        let own = |p: ProcessId| p.pid < 10;
+        let caps = Caps {
+            relations: 8,
+            per_kind: 3,
+            ..Caps::default()
+        };
+        let mut delta = Delta::empty(0, 0);
+        table.replace_own(fresh, Vec::new(), own, caps, &mut delta);
+        let relations = table.relations();
+        assert_eq!(relations.len(), 8, "the total cap holds after the merge");
+        assert_eq!(
+            relations.iter().filter(|r| own(r.a) && own(r.b)).count(),
+            5,
+            "every own relation is kept"
+        );
+        let left: u32 = table.ends().iter().map(|(_, e)| e.relations_left).sum();
+        assert_eq!(
+            left,
+            2 * 3,
+            "three foreign relations left out, at both ends"
+        );
     }
 
     #[test]

@@ -787,7 +787,7 @@ fn two_connections(_: &crate::scan::Namespaces, _: &mut ScanReport) -> Sources {
         listening: false,
     };
     Sources {
-        unix: [(10, 11), (14, 15), (20, 21)]
+        unix: [(10, 11), (14, 15), (20, 21), (30, 31)]
             .into_iter()
             .flat_map(|(a, b)| [socket(a, b), socket(b, a)])
             .collect(),
@@ -821,6 +821,9 @@ fn should_send_the_users_relations_fresh_when_another_user_cuts_the_pass() {
         holder(&state, 1, true, &[10, 14, 20], true),
         holder(&state, 2, true, &[11, 15], true),
         holder(&state, 3, false, &[], true),
+        // Started since the last complete scan, with a peer another user holds.
+        holder(&state, 5, true, &[30], true),
+        holder(&state, 6, false, &[31], true),
     ];
     for (n, pid) in (40..44).enumerate() {
         let mut o = holder(&state, pid, false, &[], true);
@@ -846,9 +849,16 @@ fn should_send_the_users_relations_fresh_when_another_user_cuts_the_pass() {
         unix(&state, 1, 3).is_some(),
         "a relation with another user's end stays as the last complete scan left it"
     );
+    let counted = state.ends_of(id(1));
     assert_eq!(
-        state.ends_of(id(1)).unpaired.unix,
-        0,
-        "unpaired counts stay from the last complete scan"
+        (counted.unpaired.unix, counted.unpaired_stale),
+        (0, true),
+        "unpaired counts stay from the last complete scan, and say so"
+    );
+    let new = state.ends_of(id(5));
+    assert_eq!(
+        (new.unpaired.unix, new.unpaired_stale),
+        (1, false),
+        "a process that scan never counted takes the own-only count"
     );
 }

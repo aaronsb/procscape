@@ -191,7 +191,9 @@ pub struct Ends {
     /// TCP and UDP sockets talking to another machine.
     pub off_host: u32,
     /// Sockets and pipe ends whose other side no readable process holds; under `--conceal`,
-    /// none of the user's own processes.
+    /// none of the user's own processes. After a cut pass, for a process the last complete
+    /// scan did not cover, the count comes from the pass over the user's own processes and
+    /// may count a peer held by another user's process as unpaired.
     pub unpaired: Unpaired,
     /// Sockets the unix dump does not name, of a process whose network namespace could not
     /// be read or whose namespace's tables were not read.
@@ -207,6 +209,10 @@ pub struct Ends {
     /// The process's network namespace's TCP and UDP tables were cut at their limit, so
     /// its inet counts may be short.
     pub tables_cut: bool,
+    /// The unpaired counts are the last complete scan's: a later pass ran out of
+    /// operations, and the pass over the user's own processes that followed cannot see the
+    /// other users' holdings those counts depend on.
+    pub unpaired_stale: bool,
     /// Whether the descriptors were read.
     pub fds: FdState,
 }
@@ -327,6 +333,7 @@ mod tests {
             ports_left: _,
             relations_left: _,
             tables_cut: _,
+            unpaired_stale: _,
             fds: _,
         } = Ends::default();
         let Port {
@@ -371,6 +378,7 @@ mod tests {
             unplaced: u32::MAX,
             relations_left: u32::MAX,
             tables_cut: true,
+            unpaired_stale: true,
             fds: FdState::NotYetRead,
             ..Ends::default()
         };
