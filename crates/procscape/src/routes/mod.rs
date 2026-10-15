@@ -183,6 +183,7 @@ impl<'a> Plan<'a> {
         towers: &'a HashMap<ProcessId, Endpoint>,
         relations: &[Relation],
         trunk_at: usize,
+        rounds: usize,
     ) -> Self {
         let routes: Vec<Route> = relations
             .iter()
@@ -209,25 +210,69 @@ impl<'a> Plan<'a> {
             lanes: HashMap::new(),
             snapped: HashMap::new(),
         };
-        for _ in 0..MERGE_ROUNDS {
-            let trays = plan.trays();
-            plan.lanes = trays
-                .iter()
-                .map(|(line, stretches)| (*line, assign(&mut stretches.clone(), trunk_at)))
-                .collect();
-            let merges = colliding(&trays, &plan.lanes);
+        for _ in 0..rounds {
+            plan.lay_out(trunk_at);
+            let merges = colliding(&plan.trays(), &plan.lanes);
             if merges.is_empty() {
-                break;
+                return plan;
             }
-            for (kept, merged) in merges {
-                let head = plan.snapped.get(&kept).copied().unwrap_or(kept);
-                for target in plan.snapped.values_mut().filter(|t| **t == merged) {
-                    *target = head;
+            plan.merge(&merges);
+        }
+        // Out of rounds: lay out the last merge's trays as they stand.
+        plan.lay_out(trunk_at);
+        plan
+    }
+
+    /// Assigns every tray's lanes from the routes' current trays.
+    fn lay_out(&mut self, trunk_at: usize) {
+        self.lanes = self
+            .trays()
+            .iter()
+            .map(|(line, stretches)| (*line, assign(&mut stretches.clone(), trunk_at)))
+            .collect();
+    }
+
+    /// Joins each chain of colliding trays into one tray at the chain's mean line, so a
+    /// merged tray stays near the middle of the gaps it took over.
+    fn merge(&mut self, pairs: &[(Line, Line)]) {
+        let mut group: HashMap<Line, usize> = HashMap::new();
+        let mut members: Vec<Vec<Line>> = Vec::new();
+        for &(a, b) in pairs {
+            match (group.get(&a).copied(), group.get(&b).copied()) {
+                (Some(i), Some(j)) if i != j => {
+                    let moved = std::mem::take(&mut members[j]);
+                    for line in &moved {
+                        group.insert(*line, i);
+                    }
+                    members[i].extend(moved);
                 }
-                plan.snapped.insert(merged, head);
+                (Some(i), None) => {
+                    group.insert(b, i);
+                    members[i].push(b);
+                }
+                (None, Some(j)) => {
+                    group.insert(a, j);
+                    members[j].push(a);
+                }
+                (None, None) => {
+                    group.insert(a, members.len());
+                    group.insert(b, members.len());
+                    members.push(vec![a, b]);
+                }
+                _ => {}
             }
         }
-        plan
+        for chain in members.iter().filter(|c| !c.is_empty()) {
+            #[allow(clippy::cast_precision_loss)]
+            let mean = chain.iter().map(|l| l.coord()).sum::<f32>() / chain.len() as f32;
+            let head = Line::new(chain[0].floor, chain[0].along_x, mean);
+            for target in self.snapped.values_mut().filter(|t| chain.contains(t)) {
+                *target = head;
+            }
+            for line in chain {
+                self.snapped.insert(*line, head);
+            }
+        }
     }
 
     /// Every route's stretches, by the tray they run in.
@@ -239,15 +284,18 @@ impl<'a> Plan<'a> {
             let (xa, xb, rz) = (col_a.coord(), col_b.coord(), row.coord());
             // Into the first column from the port, beside the face on its low side; into the
             // row from that column; into the second column from the row.
-            for (line, entry, exit, from_high) in [
+            for (leg, (line, entry, exit, from_high)) in (0..).zip([
                 (col_a, za, rz, false),
                 (row, xa, xb, rz < za),
                 (col_b, rz, zb, xb < xa),
-            ] {
-                trays
-                    .entry(line)
-                    .or_default()
-                    .push(Stretch::new(i, r.group, entry, exit, from_high));
+            ]) {
+                trays.entry(line).or_default().push(Stretch::new(
+                    (i, leg),
+                    r.group,
+                    entry,
+                    exit,
+                    from_high,
+                ));
             }
         }
         trays
@@ -278,8 +326,8 @@ impl<'a> Plan<'a> {
     }
 
     /// Where route `i` runs in `line`: its fixed coordinate.
-    fn at(&self, line: Line, i: usize) -> f32 {
-        line.coord() + self.lanes[&line].offset_of[&i]
+    fn at(&self, line: Line, i: usize, leg: u8) -> f32 {
+        line.coord() + self.lanes[&line].offset_of[&(i, leg)]
     }
 
     /// Route `i`'s centreline: out of its first port, down, along its three trays (with a
@@ -288,7 +336,11 @@ impl<'a> Plan<'a> {
         let r = &self.routes[i];
         let (ta, tb) = (&self.towers[&r.a.tower], &self.towers[&r.b.tower]);
         let [col_a, row, col_b] = self.lines(r);
-        let (xa, rz, xb) = (self.at(col_a, i), self.at(row, i), self.at(col_b, i));
+        let (xa, rz, xb) = (
+            self.at(col_a, i, 0),
+            self.at(row, i, 1),
+            self.at(col_b, i, 2),
+        );
         let ((za, ha), (zb, hb)) = (self.ports[&(i, 0)], self.ports[&(i, 1)]);
         let (ya, yb) = (floor_y(ta.floor) + LIFT, floor_y(tb.floor) + LIFT);
         let yr = floor_y(row.floor) + LIFT;
@@ -331,8 +383,8 @@ impl<'a> Plan<'a> {
     fn rails(&self, strands: &[Strand]) -> Vec<Rail> {
         let mut extents: HashMap<Line, (f32, f32)> = HashMap::new();
         for (i, r) in self.routes.iter().enumerate() {
-            for line in self.lines(r) {
-                let fixed = self.at(line, i);
+            for (leg, line) in (0..).zip(self.lines(r)) {
+                let fixed = self.at(line, i, leg);
                 let y = floor_y(line.floor) + LIFT;
                 let on = |v: Vec3| {
                     let across = if line.along_x { v.z } else { v.x };
@@ -434,7 +486,7 @@ pub fn route(
     relations: &[Relation],
     trunk_at: usize,
 ) -> Routing {
-    let plan = Plan::new(towers, relations, trunk_at.max(2));
+    let plan = Plan::new(towers, relations, trunk_at.max(2), MERGE_ROUNDS);
     let mut strands: Vec<Strand> = (0..plan.routes.len()).map(|i| plan.strand(i)).collect();
     let rails = plan.rails(&strands);
     count_shared(&mut strands);
@@ -444,4 +496,114 @@ pub fn route(
     hump(&mut strands);
     nest(&mut strands);
     Routing { strands, rails }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(pid: u32) -> ProcessId {
+        ProcessId {
+            pid,
+            start_ticks: u64::from(pid),
+        }
+    }
+
+    fn tower(x: f32, z: f32) -> Endpoint {
+        Endpoint {
+            at: Vec3::new(x, 0.0, z),
+            floor: 0,
+            half: 1.4,
+            top: 8.3,
+            category: 0,
+        }
+    }
+
+    fn unix(a: u32, b: u32) -> Relation {
+        Relation {
+            a: id(a),
+            b: id(b),
+            kind: Kind::Unix,
+        }
+    }
+
+    /// Every point finite, and no segment doubling straight back on the one before.
+    fn sound(routing: &Routing) {
+        for s in &routing.strands {
+            assert!(s.points.iter().all(|p| p.is_finite()), "{:?}", s.points);
+            for w in s.points.windows(3) {
+                let (a, b) = ((w[1] - w[0]).normalize(), (w[2] - w[1]).normalize());
+                assert!(a.dot(b) > -0.5, "doubles back: {:?}", s.points);
+            }
+            let samples = crate::sweep::samples(&s.points, &s.counts, &s.radii);
+            assert!(samples.iter().all(|x| x.at.is_finite()), "{:?}", s.points);
+        }
+    }
+
+    #[test]
+    fn should_trace_a_relation_and_its_reverse_alike() {
+        let towers = HashMap::from([(id(1), tower(0.0, 0.0)), (id(2), tower(28.8, 39.0))]);
+        let there = route(&towers, &[unix(1, 2)], TRUNK_AT);
+        let back = route(&towers, &[unix(2, 1)], TRUNK_AT);
+        assert_eq!(there.strands, back.strands);
+        sound(&there);
+    }
+
+    #[test]
+    fn should_keep_two_legs_in_one_tray_apart_when_neighbours_share_a_column() {
+        // Neighbouring cells: the first tower's +x column is the second's -x column.
+        let towers = HashMap::from([(id(1), tower(0.0, 0.0)), (id(2), tower(9.6, 0.0))]);
+        let routing = route(&towers, &[unix(1, 2)], TRUNK_AT);
+        sound(&routing);
+    }
+
+    #[test]
+    fn should_lay_out_trays_after_merging_runs_out_of_rounds() {
+        // Rows 0.6 apart, each busy enough to reach its neighbours: with one round, merging
+        // runs out while trays still collide.
+        let mut towers = HashMap::new();
+        let mut relations = Vec::new();
+        #[allow(clippy::cast_precision_loss)]
+        for k in 0..12u32 {
+            let z = k as f32 * 0.6;
+            towers.insert(id(k + 1), tower(0.0, z));
+            for j in 0..3u32 {
+                let far = 100 + k * 3 + j;
+                towers.insert(id(far), tower(28.8 + 9.6 * j as f32, z + 39.0));
+                relations.push(unix(k + 1, far));
+            }
+        }
+        let plan = Plan::new(&towers, &relations, TRUNK_AT, 1);
+        let strands: Vec<Strand> = (0..plan.routes.len()).map(|i| plan.strand(i)).collect();
+        assert_eq!(strands.len(), relations.len());
+        let routing = route(&towers, &relations, TRUNK_AT);
+        sound(&routing);
+    }
+
+    #[test]
+    fn should_merge_colliding_trays_near_the_middle_of_the_gaps_they_take_over() {
+        // Twelve rows 0.6 apart from z = 6.5 to 13.1, each busy enough to reach the next.
+        let mut towers = HashMap::new();
+        let mut relations = Vec::new();
+        #[allow(clippy::cast_precision_loss)]
+        for k in 0..12u32 {
+            let z = k as f32 * 0.6;
+            towers.insert(id(k + 1), tower(0.0, z));
+            for j in 0..3u32 {
+                let far = 100 + k * 3 + j;
+                towers.insert(id(far), tower(28.8 + 9.6 * j as f32, z + 39.0));
+                relations.push(unix(k + 1, far));
+            }
+        }
+        let plan = Plan::new(&towers, &relations, TRUNK_AT, MERGE_ROUNDS);
+        let rows: Vec<f32> = plan
+            .routes
+            .iter()
+            .map(|r| plan.lines(r)[1].coord())
+            .collect();
+        assert!(
+            rows.iter().all(|&z| z > 7.5 && z < 12.1),
+            "merged rows stay off the outermost gap lines: {rows:?}"
+        );
+    }
 }

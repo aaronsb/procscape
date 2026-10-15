@@ -351,8 +351,6 @@ fn record(node: &Node, session: bool, regions: Option<Vec<Region>>) -> ProcessRe
     }
 }
 
-/// Sends one reset holding the whole demo machine, then answers selections on `commands`
-/// with details into `slot` until every sender of `commands` is gone.
 /// Synthetic relations among the demo's processes, shaped like a desktop's: buses to the
 /// message brokers, the compositor's clients, audio, a browser's children and shells' pipes.
 pub(crate) fn relations(nodes: &[Node]) -> Vec<Relation> {
@@ -438,6 +436,8 @@ pub(crate) fn relations(nodes: &[Node]) -> Vec<Relation> {
     out
 }
 
+/// Sends one reset holding the whole demo machine, then answers selections on `commands`
+/// with details into `slot` until every sender of `commands` is gone.
 pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCommand>) {
     let nodes = machine();
     let placement = Placement::full(&nodes);

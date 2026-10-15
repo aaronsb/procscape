@@ -4,6 +4,9 @@
 
 use std::collections::HashMap;
 
+/// A route and which of its trays: 0, 1 or 2 for its first column, row and second column.
+pub(super) type Leg = (usize, u8);
+
 use super::{BAND_WIDTH, EPS, GAP, Group, PITCH, side_by_side, trunk_width};
 
 /// A tray: a line on a floor, along x (fixed z) or along z (fixed x).
@@ -32,6 +35,9 @@ impl Line {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Stretch {
     pub(super) route: usize,
+    /// Which of the route's three trays this is: its first column, its row, its second
+    /// column. Two of them can share one tray, and each keeps its own lane.
+    pub(super) leg: u8,
     pub(super) group: Group,
     pub(super) lo: f32,
     pub(super) hi: f32,
@@ -44,9 +50,16 @@ pub(super) struct Stretch {
 
 impl Stretch {
     /// From `entry` to `exit` along a tray, coming in from its high side or not.
-    pub(super) fn new(route: usize, group: Group, entry: f32, exit: f32, from_high: bool) -> Self {
+    pub(super) fn new(
+        (route, leg): Leg,
+        group: Group,
+        entry: f32,
+        exit: f32,
+        from_high: bool,
+    ) -> Self {
         Self {
             route,
+            leg,
             group,
             lo: entry.min(exit),
             hi: entry.max(exit),
@@ -74,7 +87,7 @@ pub(super) fn peak(stretches: &[Stretch]) -> usize {
 /// handed out from the side most routes come in from, farthest entry along the travel
 /// first: a route coming in from that side then crosses no lane already running past its
 /// entry, and routes that turn in together nest.
-pub(super) fn slots(lane: &[Stretch]) -> (Vec<(usize, usize)>, usize) {
+pub(super) fn slots(lane: &[Stretch]) -> (Vec<(Leg, usize)>, usize) {
     let mut order: Vec<Stretch> = lane.to_vec();
     order.sort_by(|a, b| {
         (b.entry * b.travel)
@@ -92,7 +105,7 @@ pub(super) fn slots(lane: &[Stretch]) -> (Vec<(usize, usize)>, usize) {
                 taken.len() - 1
             });
         taken[slot].push(*s);
-        out.push((s.route, slot));
+        out.push(((s.route, s.leg), slot));
     }
     let n = taken.len().max(1);
     let high = lane.iter().filter(|s| s.from_high).count() * 2 > lane.len();
@@ -106,7 +119,7 @@ pub(super) fn slots(lane: &[Stretch]) -> (Vec<(usize, usize)>, usize) {
 
 /// Where each route runs across one tray: its offset from the tray's line.
 pub(super) struct Lanes {
-    pub(super) offset_of: HashMap<usize, f32>,
+    pub(super) offset_of: HashMap<Leg, f32>,
     /// The tray's width across all its lanes.
     pub(super) span: f32,
 }
@@ -138,13 +151,16 @@ pub(super) fn assign(stretches: &mut [Stretch], trunk_at: usize) -> Lanes {
         }
     }
     // Each lane: its members' offsets from the lane's near edge, and its width.
-    let laid: Vec<(Vec<(usize, f32)>, f32)> = lanes
+    let laid: Vec<(Vec<(Leg, f32)>, f32)> = lanes
         .iter()
         .map(|lane| {
             let busiest = peak(lane);
             if busiest >= trunk_at {
                 let w = trunk_width(u32::try_from(busiest).unwrap_or(u32::MAX));
-                (lane.iter().map(|s| (s.route, w * 0.5)).collect(), w)
+                (
+                    lane.iter().map(|s| ((s.route, s.leg), w * 0.5)).collect(),
+                    w,
+                )
             } else {
                 let (members, n) = slots(lane);
                 #[allow(clippy::cast_precision_loss)]
@@ -161,8 +177,8 @@ pub(super) fn assign(stretches: &mut [Stretch], trunk_at: usize) -> Lanes {
     let mut at = -span * 0.5;
     let mut offset_of = HashMap::new();
     for (members, w) in &laid {
-        for &(route, o) in members {
-            offset_of.insert(route, at + o);
+        for &(leg, o) in members {
+            offset_of.insert(leg, at + o);
         }
         at += w + GAP;
     }
