@@ -400,7 +400,7 @@ def flow_panel(svg, y0):
 
 
 def sheet_camera():
-    svg = Svg(1440, 2652)
+    svg = Svg(1440, 2712)
     y = header(svg, "ADR-312 concept sheet: camera moves, one pursuer, following a bus, and the inspection walk", [
         "Plan and side views are simulated with the record's rules under a fixed step; the towers and bus are drawn "
         "as the visual guide draws them, the camera glyphs and panels schematically."])

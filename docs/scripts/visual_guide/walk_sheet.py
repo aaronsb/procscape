@@ -37,9 +37,20 @@ def toggle(svg, x, y, label, on=True):
     svg.text(x + 15, y, label, 10, DIM)
 
 
-def panel(svg, x, y, w, title, subset, rows, active):
-    """A bus panel opened on a process's largest set: its far ends, `active` the one double-clicked."""
-    h = 52 + 17 * len(rows)
+# The section the bus panel gains while the selected process is an end of what it shows: all
+# that process's buses, grouped as the scene groups them (by kind until routing records trunk
+# ids, #88), the ones the panel holds marked; picking one changes only the details and highlight.
+RELATED = {
+    1: ("bash · 1201's buses · 5", [("▸ pipes · 4", "held"), ("▾ unix sockets · 1", None),
+                                    ("    ↔ sshd · 790", None)]),
+}
+
+
+def panel(svg, x, y, w, title, subset, rows, active, related=None):
+    """A bus panel opened on a process's largest set: its far ends, `active` the one double-clicked,
+    and, where given, the selected process's related-buses section."""
+    extra = 24 + 17 * len(related[1]) if related else 0
+    h = 52 + 17 * len(rows) + extra
     svg.add(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="5" fill="#0b1c26" stroke="{PANEL_EDGE}"/>')
     svg.text(x + 10, y + 17, f"{title} — {subset}", 11, TEXT, weight="bold")
     toggle(svg, x + 10, y + 35, "select on arrival")
@@ -50,11 +61,20 @@ def panel(svg, x, y, w, title, subset, rows, active):
         if i == active:
             svg.add(f'<rect x="{x + 6}" y="{ry - 12}" width="{w - 12}" height="16" rx="3" fill="#1e3a2a"/>')
         svg.text(x + 14, ry, row, 11, SELECTION if i == active else TEXT)
+    if related:
+        sy = y + 52 + 17 * len(rows) + 8
+        svg.add(f'<line x1="{x + 8}" y1="{sy - 10}" x2="{x + w - 8}" y2="{sy - 10}" stroke="{PANEL_EDGE}"/>')
+        svg.text(x + 10, sy + 4, related[0], 11, TEXT, weight="bold")
+        for i, (row, mark) in enumerate(related[1]):
+            ry = sy + 21 + 17 * i
+            svg.text(x + 14, ry, row, 11, SELECTION if mark else TEXT)
+            if mark:
+                svg.text(x + w - 10, ry, mark, 10, DIM, anchor="end")
     return y + 52 + 17 * active - 4, h
 
 
 def walk_panel(svg, y0):
-    frame(svg, 16, y0, 1408, 560, "The inspection walk: navigation moves the selection along relations",
+    frame(svg, 16, y0, 1408, 620, "The inspection walk: navigation moves the selection along relations",
           "With both Navigation options on, a double click on a far end in the bus panel travels there (FlyTo, or "
           "Cut by the double-click setting), selects it on arrival, and opens its largest set of related buses, so "
           "the walk goes on from the new panel. With both off (the default) the double click only travels.",
@@ -76,7 +96,7 @@ def walk_panel(svg, y0):
     for i, ((title, subset, rows), t) in enumerate(zip(PANELS, ts)):
         cx, _ = v.p(t.x, 0, t.z)
         px, py = cx - w / 2, y0 + 350
-        ry, _ = panel(svg, px, py, w, title, subset, rows, 0)
+        ry, _ = panel(svg, px, py, w, title, subset, rows, 0, RELATED.get(i))
         if i < 2:
             nx, _ = v.p(ts[i + 1].x, 0, ts[i + 1].z)
             svg.add(f'<path d="M{num(px + w - 8)},{num(ry)} C{num(px + w + 30)},{num(ry)} {num(nx - 60)},{num(y0 + 330)} '
@@ -84,8 +104,10 @@ def walk_panel(svg, y0):
             svg.text(px + w + 8, ry + 16, "double-click", 10, DIM)
         svg.text(cx, py - 6, ["start: sshd selected", "after step 1", "after step 2"][i], 11,
                  CAT[t.category], anchor="middle")
-    svg.para(40, y0 + 520, "Off by default: the double click only travels, and the selection and bus panel stay as "
+    svg.para(40, y0 + 572, "Off by default: the double click only travels, and the selection and bus panel stay as "
              "they were. Largest set: the process's buses of one kind, the most numerous; ties go unix, pipe, network, "
              "shared. Esc, a drag or a scroll mid-flight stops the travel and nothing is selected. A far end hidden by a "
-             "filter shows dimmed and refuses the walk, naming the filter.", 1360, 11, DIM)
-    return math.ceil(y0 + 560)
+             "filter shows dimmed and refuses the walk, naming the filter. While the selected process is an end of what "
+             "the bus panel shows, the panel lists all that process's buses, grouped as the scene groups them; picking "
+             "one or a group changes only the details and the highlight, and the camera stays.", 1360, 11, DIM)
+    return math.ceil(y0 + 620)
