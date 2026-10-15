@@ -15,6 +15,7 @@ from .model import Card, Tower, at, file_card, marked, region, sample_map, scene
 from .draw import band, draw_card, draw_scene, draw_tower
 from .legend import legend_grid, legend_groups, legend_panel, legend_size, legend_strip
 from .kit import REF, card_point, in_place, landscape, rows_layout
+from .terminal_sheets import draw_terminals, term_tower_at
 
 
 def sheet_towers():
@@ -317,12 +318,14 @@ def sheet_marks():
 
 
 def sheet_legend():
-    svg = Svg(1000, 2000)
+    svg = Svg(1000, 2300)
     header(svg, "The legend", [
         "A small translucent panel at the bottom left of the window names the categories, memory roles, "
-        "marks, bus kinds and direction marks, in two columns: processes on the left, the rest on the right."])
+        "marks, bus kinds, direction marks and terminals, in two columns: processes on the left, the rest "
+        "on the right."])
     k = 1.6
-    frame(svg, 16, 102, 968, 600, "The panel",
+    panel_h = legend_size(k)[1] + 80
+    frame(svg, 16, 102, 968, panel_h, "The panel",
           f"Drawn here at {g(k)} times its size; in the window its swatches are {g(LEGEND_SWATCH)} points "
           f"and its text {g(LEGEND_FONT)} points.")
     w, h, places = legend_panel(svg, 250, 160, k)
@@ -332,8 +335,10 @@ def sheet_legend():
         "Memory": (wrap(f"Memory: the {len(ROLES)} region roles that colour card stripes", 190, 12), 300),
         "Marked": (wrap(f"Marked: the {len(MARKS)} patterns that single out memory, on a neutral ground",
                         190, 12), 430),
-        "Buses": (wrap(f"Buses: the {len(KINDS)} relation kinds by pattern, then the two direction marks",
-                       190, 12), 560),
+        "Buses": (wrap(f"Buses: the {len(KINDS)} relation kinds by pattern, then the two direction marks "
+                       "and an inferred relation, which carries none", 190, 12), 560),
+        "Terminals": (wrap("Terminals: each class's end-piece, then the landscape's connections off the host",
+                           190, 12), 700),
     }
     for title, (rows, ty) in notes.items():
         cx, top, bottom = places[title]
@@ -343,7 +348,7 @@ def sheet_legend():
             callout(svg, (cx + 136 * k, (top + bottom) / 2), (700, ty), rows)
 
     groups = {g[1]: g[2] for g in legend_groups()}
-    rows = rows_layout(svg, 714, [
+    rows = rows_layout(svg, 102 + panel_h + 12, [
         ("Processes",
          "A process's category colours its tower's lid and label in full, and tints its cards."),
         ("Memory",
@@ -353,7 +358,10 @@ def sheet_legend():
          "Each mark's pattern and ink, shown on a neutral ground since a mark can fall on any role."),
         ("Buses",
          "The kinds by their pattern, inked on a neutral ground; then the direction marks a single "
-         "band carries."),
+         "band carries, and an inferred relation's band, which carries none."),
+        ("Terminals",
+         "Each class's end-piece as the default view sees it; then how many connections leave the host, "
+         "which have no shape yet: the details panel gives each process's."),
     ])
     y = next(rows)
     legend_grid(svg, 40, y + 76, groups["Processes"], 1.5, 3, 150)
@@ -398,11 +406,20 @@ def sheet_legend():
         p = v.p(*b)
         svg.text(p[0] + 12, p[1] + 4, kind, 11.5, TEXT)
 
+    y = next(rows)
+    legend_grid(svg, 40, y + 76, groups["Terminals"], 1.5, 2, 200)
+    t = term_tower_at(0.0, 0.0)
+    v = View(svg, 640, y + 172, 15)
+    v.floor(-2.5, -2.5, 3.5, 4.5, 1.0)
+    draw_tower(v, t, label=False)
+    draw_terminals(v, t, [("listening", 1, ["unix"]), ("unpaired", 1, ["pipe"]), ("unplaced", 1, [None])],
+                   labels=False)
+
     y += 246 + 12
-    frame(svg, 16, y, 968, 250, "Where it sits",
+    frame(svg, 16, y, 968, 290, "Where it sits",
           f"Anchored {g(LEGEND_MARGIN)} points from the window's bottom-left corner, over the scene. A click on the panel "
           "never selects anything behind it.")
-    wx, wy, ww, wh = 300, y + 70, 400, 170
+    wx, wy, ww, wh = 300, y + 70, 400, 205
     svg.add(f'<rect x="{wx}" y="{wy}" width="{ww}" height="{wh}" rx="4" fill="{PAGE}" stroke="{PANEL_EDGE}"/>')
     sv = View(svg, wx + 230, wy + 70, 3.2)
     sv.floor(-4.8, -6.5, 24, 19.5)
@@ -411,5 +428,5 @@ def sheet_legend():
     lk = 0.42
     _, ph = legend_size(lk)
     legend_panel(svg, wx + LEGEND_MARGIN * lk, wy + wh - LEGEND_MARGIN * lk - ph, lk)
-    svg.h = y + 250 + 16
+    svg.h = y + 290 + 16
     return svg

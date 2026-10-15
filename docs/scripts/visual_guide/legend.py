@@ -2,8 +2,8 @@
 
 import math
 from .values import (
-    ARROW_INK, CATEGORIES, DIM, KINDS, LEGEND_EDGE, LEGEND_FILL, LEGEND_FONT, LEGEND_PERIOD,
-    LEGEND_SWATCH, MARKS, MARK_GROUND, ROLES, SWATCH_OUTLINE, TEXT,
+    ARROW_INK, BALL_ICON, CATEGORIES, CLASS_NAMES, DIM, KINDS, LEGEND_EDGE, LEGEND_FILL, LEGEND_FONT,
+    LEGEND_PERIOD, LEGEND_SWATCH, MARKS, MARK_GROUND, ROLES, SWATCH_OUTLINE, TERM_CLOUD_GREY, TEXT,
 )
 from .colour import bus_ink
 from .svg import frame, num, wrap
@@ -94,6 +94,29 @@ def arrow_swatch(svg, x, y, k, two_way):
         hd(3.0, -3.0)
 
 
+def terminal_icon(svg, x, y, k, cls):
+    """A terminal class's icon (legend.rs `terminal_icon`): a filled circle on a stub, a dashed
+    square, or grey lobes, `k` sheet units per point."""
+    size = LEGEND_SWATCH * k
+    cx, cy = x + size / 2, y + size / 2
+    if cls == "listening":
+        svg.add(f'<line x1="{num(x, 2)}" y1="{num(cy, 2)}" x2="{num(cx, 2)}" y2="{num(cy, 2)}" '
+                f'stroke="{MARK_GROUND}" stroke-width="{num(3 * k, 2)}"/>'
+                f'<circle cx="{num(cx + k, 2)}" cy="{num(cy, 2)}" r="{num(4 * k, 2)}" fill="{BALL_ICON}"/>')
+    elif cls == "unpaired":
+        svg.add(f'<rect x="{num(x + k, 2)}" y="{num(y + k, 2)}" width="{num(size - 2 * k, 2)}" '
+                f'height="{num(size - 2 * k, 2)}" fill="none" stroke="{bus_ink(MARK_GROUND)}" '
+                f'stroke-width="{num(1.4 * k, 2)}" stroke-dasharray="{num(3 * k, 2)} {num(2 * k, 2)}"/>')
+    else:
+        for dx, dy, r in ((-2.0, 1.0, 3.2), (2.2, 0.5, 3.4), (0.0, -1.5, 3.0)):
+            svg.add(f'<circle cx="{num(cx + dx * k, 2)}" cy="{num(cy + dy * k, 2)}" r="{num(r * k, 2)}" '
+                    f'fill="{TERM_CLOUD_GREY}" fill-opacity="0.67"/>')
+
+
+# An illustrative landscape count for the off-host row, which the viewer fills from its data.
+OFF_HOST_EXAMPLE = 37
+
+
 def legend_groups():
     """The legend's groups as legend.rs lays them out: (column, title, rows); each row is
     (kind, colour, pattern, ink, name)."""
@@ -102,15 +125,22 @@ def legend_groups():
     memory = [("swatch", c, "solid", None, name) for name, c in ROLES]
     marked = [("swatch", MARK_GROUND, p, ink, name) for name, p, ink in MARKS]
     buses = [("swatch", MARK_GROUND, p, ground_ink, name) for name, p, _ in KINDS]
-    buses += [("arrow", None, False, None, "pipe: one way"), ("arrow", None, True, None, "socket: both ways")]
-    return [(0, "Processes", processes), (1, "Memory", memory), (1, "Marked", marked), (1, "Buses", buses)]
+    buses += [("arrow", None, False, None, "pipe: one way"), ("arrow", None, True, None, "socket: both ways"),
+              ("inferred", MARK_GROUND, "dots", ground_ink, "inferred: no marks")]
+    terminals = [("terminal", None, cls, None, name)
+                 for cls, name in zip(("listening", "unpaired", "unplaced"), CLASS_NAMES)]
+    terminals.append(("blank", None, None, None, f"off host ×{OFF_HOST_EXAMPLE}"))
+    return [(0, "Processes", processes), (1, "Memory", memory), (1, "Marked", marked), (1, "Buses", buses),
+            (1, "Terminals", terminals)]
 
 
 def legend_row(svg, x, y, k, row, size=LEGEND_FONT):
     kind, colour, pattern, ink, name = row
     if kind == "arrow":
         arrow_swatch(svg, x, y, k, pattern)
-    else:
+    elif kind == "terminal":
+        terminal_icon(svg, x, y, k, pattern)
+    elif kind != "blank":
         swatch(svg, x, y, k, colour, pattern, ink)
     svg.text(x + 18 * k, y + 9 * k, name, round(size * k, 1), TEXT)
 
@@ -124,10 +154,11 @@ COLUMN_PT = (96, 136)
 
 def legend_size(k):
     """The legend panel's width and height at `k` sheet units per point."""
-    rows_in = {0: 0, 1: 0}
+    rows_in, groups_in = {0: 0, 1: 0}, {0: 0, 1: 0}
     for col, _, rows in legend_groups():
         rows_in[col] += 1 + len(rows)
-    height = 8 + max(rows_in[0] * ROW_PT, rows_in[1] * ROW_PT + 2 * GROUP_GAP_PT) + 6
+        groups_in[col] += 1
+    height = 8 + max(rows_in[c] * ROW_PT + (groups_in[c] - 1) * GROUP_GAP_PT for c in (0, 1)) + 6
     width = 8 + COLUMN_PT[0] + 12 + COLUMN_PT[1] + 8
     return width * k, height * k
 
