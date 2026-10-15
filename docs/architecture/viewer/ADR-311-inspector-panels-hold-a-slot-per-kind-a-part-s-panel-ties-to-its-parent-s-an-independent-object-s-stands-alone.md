@@ -30,6 +30,10 @@ basis:
     via: "session question on this record's not-confident probe (contents): whether the slice panel should leave the memory's bytes out for now; chosen option's description: 'The slice panel should show contents in its first slice; needs a security decision first.'; rejected: 'Leave bytes out for now (Recommended)', 'Plan for bytes later'; option labels were agent-written"
   - operator: aaronsb
     level: directed
+    said: "No disassembly"
+    via: "session question on disassembly of executable slices, which needs an x86-64 decoder crate the workspace lacks; rejected: 'Hex first; evaluate a crate later', 'Evaluate now'; option labels were agent-written"
+  - operator: aaronsb
+    level: directed
     said: "Drop it until page size is read"
     via: "session question on the slice panel's 'span in 4 KiB pages' line; rejected: 'Keep, labelled as 4 KiB pages'; option labels were agent-written"
   - operator: aaronsb
@@ -61,7 +65,7 @@ observable:
   - "see: a click on a bus while sshd is selected opens the bus panel beside the bus and leaves sshd's process and memory panels open; the bus turns the selection colour along its whole route, and the end that is sshd is marked in the bus panel"
   - "see: a click on a trunk lists every bus it carries in collapsible sections by kind with counts, all of them in the selection colour; typing part of a process name in the filter narrows the list, the headers showing matched and total counts; choosing one entry leaves only that bus coloured and shows its details"
   - "see: hovering a stripe of the selected tower outlines it in the selection colour and shows the slice's title line; a guard stripe thinner than a pixel still picks within 3 px of its centre"
-  - "see: with a collector started privileged and with memory reads on (ADR-402), the memory panel of the user's own process shows 128 bytes as hex from the region's start, with previous and next; started without them, the panel says which is missing; under `--conceal`, it says contents are withheld"
+  - "see: with a collector started privileged (ADR-402), the memory panel asks once for the pairing code the collector printed, then shows 128 bytes of any process as hex and ASCII from the region's start, with previous and next; started unprivileged, it shows bytes where the kernel allows and says the kernel refused elsewhere; under `--conceal`, it says contents are withheld"
   - "see: `I` docks the open panels as one column at the window's top right, process, memory, bus from the top, every hairline and the tie kept; `Esc` closes the memory panel, then the bus panel, then the selection"
   - "run: cargo test -p procscape inspector, for the slice anchors (stripe centre, merged role stripe, guard stripe, elided join), the three slots' placement order and fallbacks, the tie, the docked column's heights and the Esc order; select, for stripe and bus picking with the 6 px minimum; link, for a slice followed across a resize, an unmap, a fresh layout and Rearrange, and a bus panel's list as relations end"
   - "run: the dev socket's `select <pid> slice <address>`, `slice none`, `bus <pid> <pid> <kind>`, `bus none`, `hover <x> <y>` and `state` reporting every open slot, driving a headless capture of all three panels"
@@ -95,6 +99,9 @@ considered:
   - operator: aaronsb
     said: "let's make it also so when a bus is selected, we highlight that bus with a change in it's color. this way the entire bus path is visually recognizable"
     via: operator direction in the session, relayed verbatim by the coordinating session
+  - operator: aaronsb
+    said: "No disassembly"
+    via: "session question on disassembly of executable slices, which needs an x86-64 decoder crate the workspace lacks; rejected: 'Hex first; evaluate a crate later', 'Evaluate now'; option labels were agent-written"
 status: proposed
 date: 2026-10-15
 deciders:
@@ -115,8 +122,8 @@ related: []
 - **Trades away:**
   - **Screen space:** up to three panels cover more of the scene, and room-finding for three can fail in a small window.
   - **Clicks:** reaching a slice takes two clicks, one on the tower and one on the stripe.
-  - **Exposure:** contents need a collector started privileged, with memory reads switched on, and then expose the user's own processes' memory to every process of that user (ADR-402's trade).
-  - **Pages and disassembly:** page counts wait for the collector to read the page size. Disassembly needs a new dependency and follows hex.
+  - **Exposure:** contents of most processes need a collector started privileged, which then reads any process its privilege reaches, root's included, for a viewer paired with a code it prints (ADR-402's trade).
+  - **Pages and disassembly:** page counts wait for the collector to read the page size. Contents are hex and ASCII only; the operator declined disassembly.
 - **One-way?** No. egui panels, screen-space lines, a colour change and dev routes; the memory reads are ADR-402's and reversible too.
 - **Probes:**
   - *Confident (second):* you asked for a second window, patterned after the process inspector, for looking at one memory slice. With a tower selected, a click on one band of colour opens a second panel under the process's own, with its own thin line to that band and a short line joining the two panels. Is that the window you meant?
@@ -186,16 +193,16 @@ Work in flight touches this record without blocking it. Bus selection (#71) is b
    - **Window:** 128 bytes from the focused region's start, with previous and next moving 128 bytes within the region, never past either end. Each move is one request. Nothing is read until the panel is open, and nothing is read again on a timer. A "read again" button re-reads the window shown, and the panel says when the bytes were read.
    - **Display:** as hex, 16 bytes a row, with each row's offset into the region and its printable ASCII beside it. Where a read stops short at a page that cannot be read, the panel shows the bytes it got and says where and why it stopped.
    - **Withheld:** when contents are withheld, the panel says why in one line, from the collector's reason:
-     - memory reads are not switched on;
-     - the collector lacks the privilege, the kernel having refused;
+     - the viewer is not paired with a privileged collector (the panel then asks for the code the collector printed at startup);
+     - the kernel refused for lack of privilege;
      - `--conceal`;
-     - another user's process;
      - the region cannot be read: no read permission, a guard, a kernel page, a device or other special mapping;
      - the region changed or the process exited.
 
      Nothing stands in for missing bytes.
    - **Holding:** the viewer holds the bytes of the window on screen only. It drops them when the window moves or the panel closes, and never writes them to a capture (SPEC §11) or a log.
-   - **Disassembly:** disassembly of executable slices follows hex as a separate step. It is decoded in the viewer from the bytes it holds, so the collector stays small. It needs an x86-64 decoder crate the workspace does not have, and is not added until the operator approves the dependency. Until then executable slices show hex.
+   - **No disassembly:** executable slices show hex and ASCII like any other. The operator declined disassembly, so no decoder dependency is added.
+   - **Reach:** `Hello` says what reading is available, unprivileged, privileged or withheld under `--conceal`, so the panel can say what is missing before a read. Under a privileged collector the panel says plainly that any process can be read, root's and other users' included.
 
 7. **The bus panel.**
    - **Single bus:** a segment carrying one bus shows that bus's details directly:
@@ -268,7 +275,7 @@ Work in flight touches this record without blocking it. Bus selection (#71) is b
     - pinned panels and more than one panel per slot;
     - the focus tier;
     - SPEC §7's expansion of the selected tower to one card per region; under it each stripe stands for one run, and decision 2 holds;
-    - the decoder dependency for disassembly.
+    - disassembly, declined by the operator.
 
 15. **Cost.**
     - **Pointer moves:** with a tower selected, each pointer move tests one ray against that tower's stripe boxes, a few hundred.
@@ -295,7 +302,7 @@ The concept sheet shows all three panels open on one tower and one bus, the anch
 
 - Up to three panels cover much more of the scene, and in a small window the bus panel may end up overlapping.
 - A slice takes two clicks, and a stripe wholly inside a broken card's elided middle cannot be clicked until the region table exists.
-- Contents appear only under a privileged collector with memory reads on, and then carry ADR-402's exposure.
+- Most processes' contents appear only under a privileged collector, and then carry ADR-402's exposure and its pairing step.
 - A bus coloured in a trunk shows only where the lane ruling can place it.
 - Under `--conceal`, an anonymous slice can read as unmapped while it lives on (#31).
 
@@ -314,5 +321,5 @@ The concept sheet shows all three panels open on one tower and one bus, the anch
 - **The most recently opened panel closes first on `Esc`.** Rejected for an order the reader can predict without remembering what they opened last.
 - **Colouring a selected bus by brightening its own colour.** Rejected: a brighter category colour can match another category's, while the selection colour already means "selected" on the tower outline.
 - **The reference application's form: a panel in the scene, opened on hover, paging through every region.** Rejected for ADR-309's reasons against panels in the world; paging through regions belongs to the region table.
-- **Disassembly in the collector.** Rejected: it would grow the privileged process, which SPEC §2 keeps small enough to audit by eye, and the viewer already holds the bytes.
+- **Disassembly of executable slices.** Declined by the operator ("No disassembly"), against hex first with a decoder crate evaluated later, or evaluated now. It would have needed an x86-64 decoder crate the workspace lacks.
 - **A page count in 4 KiB units.** Dropped by the operator's answer until the collector reads the real page size.
