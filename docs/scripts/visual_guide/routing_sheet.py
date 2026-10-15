@@ -1,5 +1,5 @@
-"""ADR-314's concept sheet: long buses gathering along a desire path on one floor; two buses
-crossing at different flight levels where ADR-301 humps; a port's ramp on the 0/30/45/60/90
+"""ADR-314's concept sheet: long buses gathering along a desire path on one floor; a crossing
+that humps on a quiet floor beside crossings at flight levels on a busy one; a port's ramp on the 0/30/45/60/90
 lattice; a bus routed round another tower's selection box; and the 3-D graph that would route
 risers, floor grids joined by riser edges.
 
@@ -30,6 +30,9 @@ LEVEL_PITCH = 0.5          # routes/levels.rs LEVEL_PITCH
 MAX_LEVELS = 8             # routes/levels.rs MAX_LEVELS
 GRADES = (30, 45, 60)      # routes/levels.rs GRADES; 0 and 90 are the axes
 RAMP_CLEAR = 0.2           # routes/levels.rs RAMP_CLEAR
+# When a floor is busy enough for levels (ADR-314 decision 2): the record's, not prototyped.
+BUSY_AT, QUIET_AT = 0.5, 0.3   # crossings per unit of tray: engage at, release below
+WASHBOARD, WASHBOARD_SPAN = 3, 4.8  # humps on one run within this length also engage
 
 DASH = ' stroke-dasharray="5 4"'
 CLOSED = "#ff7a7a"  # a closed edge or a blocked shape
@@ -142,30 +145,34 @@ def gauge(v, x, z):
 
 def level_frame(svg, top):
     h = 400
-    frame(svg, 16, top, 968, h, "Flight levels instead of humps",
-          f"Each floor has {MAX_LEVELS} cruise levels, {g(LEVEL_PITCH)} apart. Buses whose runs would cross or "
-          "overlap take different levels, coloured by DSATUR over their conflicts; trunk mates share one. A hump "
-          "remains only where a floor runs out of levels.", sub_width=930)
-    across, depth = ("network", "unix socket"), ("media", "pipe")
+    frame(svg, 16, top, 968, h, "Humps where crossings are few, flight levels where a floor is busy",
+          f"A crossing humps by default: the hump shows it. A floor is busy at {g(BUSY_AT)} crossings per unit "
+          f"of tray, or {WASHBOARD} humps within {g(WASHBOARD_SPAN)} of one run, and stays busy until it falls "
+          f"below {g(QUIET_AT)}. There, buses take cruise levels {g(LEVEL_PITCH)} apart, up to {MAX_LEVELS}, "
+          "coloured by DSATUR over their conflicts; trunk mates share one.", sub_width=930)
+    across = [("network", "unix socket"), ("apps", "network socket")]
+    depth = [("media", "pipe"), ("shell & dev", "pipe")]
     reach = 2.6
-    for i, title in enumerate(("ADR-301: the band in depth humps", "Levels: the bands pass, one above the other")):
+    for i, title in enumerate(("Quiet floor: the crossing humps, and shows", "Busy floor: crossings pass at levels")):
         x0 = 17 + 484 * i
         v = View(svg, x0 + 226, top + 236, 40)
         v.floor(-reach, -reach, reach, reach, 0.65)
         if i:
             gauge(v, reach, -reach)
-        band(v, [(-reach, LIFT, 0.0), (reach, LIFT, 0.0)], bus_colour(across[0]), KIND[across[1]][0])
-        if i:
-            up = level_y(2)
-            post = reach - 0.5
-            v.line((0.0, LIFT, post), (0.0, up, post), DIM, 1.0, DASH)
-            band(v, [(0.0, up, -reach), (0.0, up, reach)], bus_colour(depth[0]), KIND[depth[1]][0])
-            callout(svg, v.p(0.0, (LIFT + up) / 2, post), (x0 + 300, top + 330),
-                    [f"level 2 over level 0,", f"{g(2 * LEVEL_PITCH)} apart: no hump"], size=11)
+            up = level_y(1)
+            for z, (category, kind) in zip((-1.3, 1.3), across):
+                band(v, [(-reach, LIFT, z), (reach, LIFT, z)], bus_colour(category), KIND[kind][0])
+            post = reach - 0.4
+            v.line((1.3, LIFT, post), (1.3, up, post), DIM, 1.0, DASH)
+            for x, (category, kind) in zip((-1.3, 1.3), depth):
+                band(v, [(x, up, -reach), (x, up, reach)], bus_colour(category), KIND[kind][0])
+            callout(svg, v.p(1.3, (LIFT + up) / 2, post), (x0 + 300, top + 330),
+                    ["level 1 over level 0,", f"{g(LEVEL_PITCH)} apart: no humps"], size=11)
         else:
+            band(v, [(-reach, LIFT, 0.0), (reach, LIFT, 0.0)], bus_colour(across[0][0]), KIND[across[0][1]][0])
             run = hump([(0.0, LIFT, -reach), (0.0, LIFT, reach)], 0.0, BAND_WIDTH / 2 + 0.1)
-            band(v, run, bus_colour(depth[0]), KIND[depth[1]][0], rounded=False)
-            callout(svg, v.p(0.0, 0.42, 0.15), (x0 + 300, top + 330), ["a hump at every", "crossing"], size=11)
+            band(v, run, bus_colour(depth[0][0]), KIND[depth[0][1]][0], rounded=False)
+            callout(svg, v.p(0.0, 0.42, 0.15), (x0 + 300, top + 330), ["the hump marks", "the crossing"], size=11)
         svg.text(x0 + 241, top + h - 14, title, 12, TEXT, weight="bold", anchor="middle")
     return top + h
 
@@ -356,13 +363,13 @@ def graph_frame(svg, x0, top, w, h):
 
 def sheet_routing():
     svg = Svg(1000, 2200)
-    header(svg, "ADR-314: bus routing", [
-        "Long buses gather along desire paths, crossings pass at different flight levels, height changes on a "
-        "lattice of grades, and every other tower's selection box is an obstacle. Routing runs on its own "
-        "clock, off the frame.",
-        "Values are the record's, as prototyped in draft PR #89; none is on main yet. The 3-D graph is not built, "
-        "and a prototype must earn it."])
-    y = desire_frame(svg, 134) + 12
+    y = header(svg, "ADR-314: bus routing", [
+        "Long buses gather along desire paths, crossings hump where they are few and pass at flight levels where "
+        "a floor is busy, height changes on a lattice of grades, and every other tower's selection box is an "
+        "obstacle. Routing runs on its own clock, off the frame.",
+        "Values are the record's, as prototyped in draft PR #89; none is on main yet. Levels only where busy, "
+        "and the 3-D graph, are not built, and a prototype must earn them."])
+    y = desire_frame(svg, y + 4) + 12
     y = level_frame(svg, y) + 12
     y = ramp_frame(svg, y) + 12
     w = (968 - 12) / 2

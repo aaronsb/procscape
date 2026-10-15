@@ -34,7 +34,7 @@ _Layout, rendering, interaction_
 | [ADR-309](./viewer/ADR-309-a-selected-object-s-panel-follows-it-tied-to-its-geometry-by-a-hairline.md) | A selected object's panel follows it, tied to its geometry by a hairline | accepted |
 | [ADR-311](./viewer/ADR-311-inspector-panels-hold-a-slot-per-kind-a-part-s-panel-ties-to-its-parent-s-an-independent-object-s-stands-alone.md) | Inspector panels hold a slot per kind: a part's panel ties to its parent's, an independent object's stands alone | accepted |
 | [ADR-313](./viewer/ADR-313-every-drawn-object-has-a-stable-identity-and-one-that-disappears-is-ghosted-then-revived-or-dropped.md) | Every drawn object has a stable identity, and one that disappears is ghosted, then revived or dropped | accepted |
-| [ADR-314](./viewer/ADR-314-buses-follow-desire-paths-at-flight-levels-change-height-on-a-lattice-of-grades-keep-out-of-other-towers-boxes-and-route-on-their-own-clock.md) | Buses follow desire paths at flight levels, change height on a lattice of grades, keep out of other towers' boxes, and route on their own clock | proposed |
+| [ADR-314](./viewer/ADR-314-buses-follow-desire-paths-hump-where-crossings-are-few-and-take-flight-levels-where-they-are-dense-change-height-on-a-lattice-of-grades-keep-out-of-other-towers-boxes-and-route-on-their-own-clock.md) | Buses follow desire paths, hump where crossings are few and take flight levels where they are dense, change height on a lattice of grades, keep out of other towers' boxes, and route on their own clock | proposed |
 
 ## Security
 _Privilege, exposure of other users' data, the local socket_

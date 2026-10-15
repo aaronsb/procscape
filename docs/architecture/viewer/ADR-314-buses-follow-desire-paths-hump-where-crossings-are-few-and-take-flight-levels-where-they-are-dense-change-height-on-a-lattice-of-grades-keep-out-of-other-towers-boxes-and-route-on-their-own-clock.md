@@ -25,6 +25,10 @@ basis:
     said: "I'd like to add one new major routing rule. We can route at certain fixed vertical angles. For instance, a 45 degree angle along the broad axis of a path. I am almost considering a 0 30 60 90 rule instead of 0 45 90. thoughts?"
     via: "operator's proposal quoted in GitHub issue #73's body"
   - operator: aaronsb
+    level: directed
+    said: "Not quite because the crossing hump does help visualize the crossing. As for the flight levels that seems more helpful when there's a really busy environment. Ideally the combination of all the routing strategies including the demand path bundling should reduce the need for complex cross routing"
+    via: "operator's answer to the levels probe, asked after the operator saw the ADR-314 concept sheet PNG; the first reply was 'Not quite', and this is the elaboration; relayed by the coordinating session"
+  - operator: aaronsb
     level: guided
     said: "this would afford a less cluttered visual language when transitioning between vertical changes in unit connections"
     via: "operator's proposal quoted in GitHub issue #73's body"
@@ -79,11 +83,13 @@ basis:
 amends:
   - ADR-301#decision
 observable:
-  - "run: cargo test -p procscape -- routes:: buses:: — the property tests run under all four combinations of bundling and levels: no two bands touch except where one humps over another, no bus enters another tower's box, buses of different groups never cross on one level, heights change only at lattice grades, the demo traces alike reversed, a long route shares a stretch, a short hop keeps its shape, and no desire path exceeds its detour cap"
-  - "run: PROCSCAPE_ROUTES=<live capture> cargo test --release -p procscape -- --ignored should_print_routing_measures --nocapture, bundling and levels on, on the live capture of #89 (1,000 relations). Decisions 1 to 5 hold at: overlapping strand pairs at most 494, of them at risers at most 340; box hits at most 33; humps at most 1,751; sets over the level cap at most 5. Demo and dense seed 7: 0 box hits, at most 8 levels and none over the cap; demo 0 overlapping pairs"
+  - "run: cargo test -p procscape -- routes:: buses:: — the property tests run under all six combinations of bundling (on, off) and levels (off, auto, on): no two bands touch except where one humps over another, no bus enters another tower's box, buses of different groups never cross on one level, heights change only at lattice grades, the demo traces alike reversed, a long route shares a stretch, a short hop keeps its shape, and no desire path exceeds its detour cap"
+  - "run: PROCSCAPE_ROUTES=<live capture> cargo test --release -p procscape -- --ignored should_print_routing_measures --nocapture, bundling and levels on (every floor busy), on the live capture of #89 (1,000 relations). Decisions 1 to 5 hold at: overlapping strand pairs at most 494, of them at risers at most 340; box hits at most 33; humps at most 1,751; sets over the level cap at most 5. Demo and dense seed 7: 0 box hits, at most 8 levels and none over the cap; demo 0 overlapping pairs"
+  - "run: the same measure with levels auto, the proposed default (not built), printing each floor's mode and crossing density: on the demo and dense seed 7 no floor is busy, no levels are used, and humps equal those with levels off (262 and 386), with 0 box hits and 0 overlapping pairs on the demo; on the live capture every floor at or over the busy threshold engages, its humps fall to what levels on gives that floor, and overlapping pairs stay at most 494 and box hits at most 33"
+  - "see: in the demo, where no floor is busy, every crossing shows as a hump; on a live machine's dense floors, levels engage and the humps there drop"
   - "run: the same measure for decision 6 (not built): riser pairs 0 on the demo and dense seed 7, and on the live capture at most 34 (a tenth of 340) to earn acceptance, with 0 the target ADR-301's invariant asks; box hits 0 on all three"
   - "run: a live collector with two headless release viewers as in #89; the dev socket's state shows routing.latency_ms at most 1,000 median, main_ms at most 2 per frame, and frames at 55 per second or more with the longest frame per 120-frame window at most 50 ms median"
-  - "try: at the dev socket, bundling off then on, and levels off then on, in one live run: long buses gather into trunks, and humps give way to buses passing at different heights"
+  - "try: at the dev socket, bundling off then on, and levels off, auto and on, in one live run: long buses gather into trunks; with auto, quiet floors keep their humps and busy floors pass at different heights"
   - "see: the concept sheet figures/ADR-314-routing.svg"
 agent:
   name: claude-code
@@ -93,6 +99,10 @@ considered:
     said: "Drop at the tower's face"
     via: "session question on where a ramp's leftover drop goes (the remainder probe), asked after the operator saw the ADR-314 concept sheet PNG; rejected option: 'Drop in the middle', described as 'As the #75 sheets drew: vertical centred, ramps either side'; option labels were agent-written; relayed by the coordinating session"
     covers: [remainder]
+  - operator: aaronsb
+    said: "Not quite because the crossing hump does help visualize the crossing. As for the flight levels that seems more helpful when there's a really busy environment. Ideally the combination of all the routing strategies including the demand path bundling should reduce the need for complex cross routing"
+    via: session question on whether crossing buses passing at different heights, with humps only past the eight-level cap, is the vertical spacing array meant (the levels probe), asked after the operator saw the ADR-314 concept sheet PNG; the first reply was 'Not quite', and this is the operator's elaboration; relayed by the coordinating session
+    covers: [levels]
 status: proposed
 date: 2026-10-15
 deciders:
@@ -100,34 +110,35 @@ deciders:
 related: []
 ---
 
-# ADR-314: Buses follow desire paths at flight levels, change height on a lattice of grades, keep out of other towers' boxes, and route on their own clock
+# ADR-314: Buses follow desire paths, hump where crossings are few and take flight levels where they are dense, change height on a lattice of grades, keep out of other towers' boxes, and route on their own clock
 
 ## Summary
 
 - **Decided:** This record changes how ADR-301's buses find their way. Trays, lanes, trunks, ports, bends and the rule that no two bands touch stay as they are.
   - **Desire paths:** a long route searches its floor's tray graph, where tray already carrying buses is cheaper, and most of all tray carrying its own kind. So the first long bus of a group lays a path and later ones join it, within a detour cap. Short routes keep ADR-301's fixed shape.
-  - **Flight levels:** each floor has a stack of cruise heights at a fixed pitch. Buses whose runs would cross or overlap take different heights, chosen by colouring their conflict graph, and a trunk cruises as one. A hump remains only as the fallback when a floor runs out of heights.
+  - **Crossings:** a crossing humps by default, because a hump shows the crossing. Where a floor is busy (crossings dense along its trays, or humps stacking into a washboard on one run), its buses take flight levels instead: a stack of cruise heights at a fixed pitch, assigned by colouring their conflicts, with a trunk cruising as one. Hysteresis keeps a floor from flipping between the two.
+  - **Order:** obstacles bound where buses go, and desire paths gather them, so fewer crossings remain. Humps show what remains, and levels are the escalation only where it is still dense.
   - **Ramps:** a bus changes height only at the grades 0, 30, 45, 60 and 90 degrees. It takes the gentlest grade that fits, centred on the free run, and finishes any remainder vertically at the tower's face. Both ends compute their ramps by the same rule.
   - **Obstacles:** every tower's selection box, grown by a clearance, is a hard obstacle for every other tower's buses.
   - **Own clock:** routing runs off the frame, and its cost is a latency budget of one collector scan (1 s), not a frame budget.
   - **Proposed, not built:** risers, the climbs between floors, will route over one 3-D graph, floor grids joined by riser edges, so risers, detours between floors and obstacles are solved together. A prototype must earn this part before it is accepted.
 - **Trades away:**
   - **Pass time.** A full pass on a live machine of 1,000 relations goes from 58 ms to about 440 ms. It now runs off the frame, so routes trail a change by about 0.6 s, and at most about 1 s.
-  - **Ink.** Flight levels stop parallel trays merging, so a busy floor shows more separate trays than desire paths alone would draw.
-  - **Height.** Buses no longer lie flat on the floor. They stack up to 3.5 above it, so a bus at a high level can cross in front of a tower's lowest cards.
+  - **Two looks.** A floor's crossings read as humps or as levels depending on how busy it is, and a floor that crosses the threshold changes look in one pass.
+  - **Ink and height on busy floors.** There, parallel trays stop merging, so they show more separate trays, and buses stack up to 3.5 above the floor, where a high one can cross in front of a tower's lowest cards.
   - **Simplicity.** A bus's path depends on its neighbours, so one new relation can move others.
   - **Riser overlaps remain** until decision 6 is built.
-- **One-way?** No. Routing is viewer geometry held in memory, and nothing is sent, stored or captured. Decisions 1 to 5 are built behind runtime switches (`bundling on|off`, `levels on|off`). Reversible in one session. Decision 6 graduates to expensive once built, since it replaces the per-floor graphs at the core of routing.
+- **One-way?** No. Routing is viewer geometry held in memory, and nothing is sent, stored or captured. Decisions 1 to 5 are built behind runtime switches (`bundling on|off`, `levels on|off`); the adaptive `levels auto` is not built yet. Reversible in one session. Decision 6 graduates to expensive once built, since it replaces the per-floor graphs at the core of routing.
 - **Probes:**
   - *Confident (levels):* buses that would cross now pass at different heights, half a unit apart, with up to eight heights above each floor. A bus takes its height near its port and keeps it to the far end, and humps appear only where a floor has used up its eight heights. Is that the "vertical spacing array" you meant?
   - *Not confident (remainder):* when a port is too close to the next crossing for a gentle ramp, the ramp sits centred on what room there is, and the rest of the drop goes straight down at the tower's face, beside the port. The sheets in #75 also drew that drop in the middle of the run. Does the drop at the face read right?
-- **Inversion:** One end routes every bus alone in a fixed shape: cheap and stable, but long buses each take their own column and every crossing humps, the spaghetti of straight lines and of too many lines. The other end solves all buses at once as one optimisation in 3-D space: tidy, but costly, and one change reshuffles everything. The answer is a greedy, ordered search per floor, where shared tray is cheaper and heights come from colouring. It runs on its own clock and reaches for a 3-D graph only where per-floor routing cannot see the problem, at risers.
+- **Inversion:** One end routes every bus alone in a fixed shape: cheap and stable, but long buses each take their own column and every crossing humps, the spaghetti of straight lines and of too many lines. The other end solves all buses at once as one optimisation in 3-D space: tidy, but costly, and one change reshuffles everything. The answer is a greedy, ordered search per floor, where shared tray is cheaper, crossings hump where they are few, and heights come from colouring only where they are dense. It runs on its own clock and reaches for a 3-D graph only where per-floor routing cannot see the problem, at risers.
 
 ## Context
 
 ADR-301 routes every relation through floor trays in one fixed shape: the column beside the first tower, a row, and the column beside the second. Crossings hump. On a live machine that drew a comb of parallel long buses, each in its own column (#48), and a washboard of humps where trunks crossed busy trays, with humps running into the bands beside them (#76). Risers passed through other buses' raised runs (#72). Buses cut through other towers (#93). And the global pass stalled frames for hundreds of milliseconds on the main thread (#48, #91).
 
-The operator asked for four things. Long buses should be laid out so that one "acts as a desire path, then others of similar kind route along it" (#48). They should cross at "flight levels", "a vertical spacing array" (#76). Height should change on a small lattice of grades, centred, by "one unified rule that allows computation from both ends of transit" (#73). Each tower's selection box should be "the collision and routing boundry for connections" (#93). The goal throughout is to "avoid the spaghetti of straight lines and avoid the spaghetti of too many lines". Routing is "coupled to itself", not to the frame rate (#91, ADR-313).
+The operator asked for four things. Long buses should be laid out so that one "acts as a desire path, then others of similar kind route along it" (#48). Where crossings are dense they should pass at "flight levels", "a vertical spacing array" (#76), but humps stay where they are few, since "the crossing hump does help visualize the crossing". Height should change on a small lattice of grades, centred, by "one unified rule that allows computation from both ends of transit" (#73). Each tower's selection box should be "the collision and routing boundry for connections" (#93). The goal throughout is to "avoid the spaghetti of straight lines and avoid the spaghetti of too many lines". Routing is "coupled to itself", not to the frame rate (#91, ADR-313).
 
 Draft PR #89 prototypes decisions 1 to 5 behind runtime switches and measures them on a live capture. The four combinations of the switches, release build, trunk threshold 8, 948 towers and 1,000 relations:
 
@@ -138,11 +149,13 @@ Draft PR #89 prototypes decisions 1 to 5 behind runtime switches and measures th
 | on / off | 655 | 46,762 | – | 1,611 (441) | 76 | 234 | 22,603 | 304.0 |
 | on / on | 655 | 1,751 | 8 (5) | 494 (340) | 33 | 314 | 28,100 | 436.7 |
 
+Each row forces a switch on or off for every floor. The adaptive mode this record proposes as the default, levels only on busy floors, sits per floor between the off and on rows, and is not measured yet. Over the whole scene with bundling on and levels off, crossings per unit of tray (humps over ink) are 0.06 on the demo (262 over 4,334), 0.02 on the dense fixture (386 over 23,301) and 2.07 on the live capture (46,762 over 22,603).
+
 Before obstacles (#93), off/off had 3,522 overlapping pairs and 215 box hits at 58 ms. On the demo and the dense fixture, every combination has 0 box hits, and the demo has 0 overlapping pairs. On a live run with routing off the frame, both on, the viewer drew 59.3 frames per second against 43.1 before. The longest frame per window fell from a median of 620 ms to 47 ms, and routes trailed changes by 585 ms median.
 
 With both switches on, risers carry 340 of the 494 remaining overlaps. A riser climbs through every level, so levels cannot separate it. Sliding risers along their runs (#90) cost about 70 ms a pass and cut riser overlaps by about 1.5%. The cause is structural. Each floor's graph is searched and laned on its own, so nothing sees a riser against the runs of the floors it passes. Decision 6 proposes a structure that can see it.
 
-![ADR-314 concept sheet: one floor where long buses gather along a desire-path trunk; two buses crossing at different flight levels without a hump; a port ramp on the 0/30/45/60/90 lattice, centred on the free run with the remainder vertical at the face; a bus routing round another tower's selection box grown by its clearance; and an inset of two floor grids joined by riser edges, the proposed 3-D graph](figures/ADR-314-routing.svg)
+![ADR-314 concept sheet: one floor where long buses gather along a desire-path trunk; a crossing that humps on a quiet floor beside crossings at different flight levels on a busy one; a port ramp on the 0/30/45/60/90 lattice, centred on the free run with the remainder vertical at the face; a bus routing round another tower's selection box grown by its clearance; and an inset of two floor grids joined by riser edges, the proposed 3-D graph](figures/ADR-314-routing.svg)
 
 ## Decision
 
@@ -156,14 +169,22 @@ The values below are the prototype's (#89, 4db027a). They are settings, and a la
 - **Order and cap.** Routes search longest first, so the first long bus of a group lays the path and later ones join it. Routes that do not search are marked on the graph first, so long routes join them too. No searched route runs longer than 1.3 times its Manhattan distance.
 - **Shared stretches** go through ADR-301's lanes and trunks unchanged. A desire path reads as one trunk that narrows as buses peel off.
 
-### 2. Flight levels
+### 2. Crossings: humps by default, flight levels where a floor is busy
 
-- **The stack.** Each floor's tray space has discrete cruise levels above its tray plane, 0.5 apart: five band thicknesses, so a band reads as its own layer from the side, and a trunk keeps 0.3 clear above the one below. The cap is 8 levels, which keeps the stack under a typical port, about 4 up.
-- **Conflicts.** Two routes conflict where their floor runs cross, or lie over one another on one axis. Buses of one group on one centreline (trunk mates) always share a level. Side-by-side buses of one group along a desire path share a level unless something else forbids it.
-- **Assignment.** Sets of routes are coloured by DSATUR over the conflict graph. The next set is the one whose conflicts already hold the most distinct levels, then the one with the most conflicts, then the longest. Each takes the lowest free level.
-- **One level per route.** A route keeps its level for its whole journey, on both floors of a route between floors. Decision 6 may let a route change level at a riser.
-- **The fallback.** A set with no free level under the cap takes the level it conflicts with least and is counted, and where it still crosses a bus on that level it humps, with 45° slopes. Trunk mates that part and cross on their shared level hump the same way. Humps are never the first answer.
-- **Trays stop merging.** With levels on, parallel trays that would run into each other take different levels instead of merging into one tray at their mean line. Merging could move a tray onto a tower (#48).
+- **The order of strategies.** Each strategy acts only on what the ones before it leave. Obstacles (decision 4) bound where any bus may go. Desire paths (decision 1) gather long buses, which removes crossings before they are drawn. A crossing that remains humps, since a hump shows it as a crossing. Flight levels are the escalation for what remains where crossings are still dense, and a hump returns there only past the level cap.
+- **Humps by default.** On a floor that is not busy, crossings hump as ADR-301 §9 draws them, with slopes on the lattice (decision 3). Parallel trays merge as ADR-301 §3 lays them, except that a merge that would bring a tray's line within a grown box (decision 4) is not made.
+- **Busy, per floor.** The pass first lays each floor's routes on its tray plane and counts the crossings humps would draw there, as it already does. A floor is busy when either holds:
+  - **density:** its crossings per unit of tray length (crossings over the floor's ink) reach 0.5, one crossing every two units of tray;
+  - **washboard:** any one run would hump 3 or more times within 4.8 of its length, half a cell.
+- **Hysteresis.** A busy floor stays busy until its density falls below 0.3 and no run would washboard. The mode is kept per floor index between passes, and a floor seen for the first time starts quiet. A floor that changes mode reroutes whole, in the pass that measured the change.
+- **The stack, on a busy floor.** Cruise levels above the floor's tray plane, 0.5 apart: five band thicknesses, so a band reads as its own layer from the side, and a trunk keeps 0.3 clear above the one below. The cap is 8 levels, which keeps the stack under a typical port, about 4 up.
+- **Conflicts.** On a busy floor, two routes conflict where their floor runs cross, or lie over one another on one axis. Buses of one group on one centreline (trunk mates) always share a level. Side-by-side buses of one group along a desire path share a level unless something else forbids it.
+- **Assignment.** Sets of routes are coloured by DSATUR over the busy floor's conflict graph. The next set is the one whose conflicts already hold the most distinct levels, then the one with the most conflicts, then the longest. Each takes the lowest free level.
+- **The fallback.** A set with no free level under the cap takes the level it conflicts with least and is counted, and where it still crosses a bus on that level it humps. Trunk mates that part and cross on their shared level hump the same way.
+- **Trays on a busy floor.** Parallel trays that would run into each other take different levels instead of merging into one tray at their mean line, so merging never moves a tray onto a tower there (#48).
+- **Where modes meet.** A floor's mode covers the runs on its tray plane. A route keeps one level on every busy floor it runs on, and runs on the tray plane of a quiet floor. A route between a quiet floor and a busy one changes height in its riser, which is vertical and already climbs between them, so the meeting needs no extra ramp. Decision 6 may let a route change level at a riser.
+- **The switch.** `levels` takes `auto`, the proposed default, beside `on` (every floor busy) and `off` (every floor quiet), at the dev socket and in the routing style. The prototype built `on` and `off`; `auto` is not built or measured yet.
+- **The thresholds are settings.** 0.5 and 0.3 sit between the scene-wide densities measured so far: about 0.06 on the demo and 0.02 on the dense fixture, against 2.07 on the live capture. Per-floor densities are to be measured with `auto`, and the values tuned against what the floors show.
 
 ### 3. Ramps
 
@@ -171,7 +192,7 @@ The values below are the prototype's (#89, 4db027a). They are settings, and a la
 - **The rule.** Each height change takes the gentlest of 30°, 45° and 60° whose ramp fits the free run. The free run is the part of the run that no other band crosses within the heights the ramp passes, less 0.2 of clearance from the nearest crossing band and room for the far corner's turn. The ramp is centred on the free run, with level stretches on both sides. Where it seems to sit at one end, that comes from the geometry, not from the rule.
 - **The remainder.** Where even 60° cannot finish the change, the ramp takes the whole free run at 60°, and the rest of the change is vertical at the tower's face, beside the port. A route never steepens partway through a ramp. This replaces the placement the #75 concept sheets drew, with the vertical centred and ramps either side.
 - **Both ends alike.** Each end computes its own ramp by the same rule, from its own port. A relation and its reverse trace the same geometry.
-- **Where it applies.** It covers a port's climb to its level, and a hump where one remains. A riser between floors is the lattice's 90°. Ramping a whole floor's climb (31.2 of run at 30°) is not decided here.
+- **Where it applies.** It covers a port's climb to its level on a busy floor, and every hump. A riser between floors is the lattice's 90°. Ramping a whole floor's climb (31.2 of run at 30°) is not decided here.
 - **The band.** It keeps its wide face up on every grade. A change of grade is a flatwise bend (ADR-301 §2, §8).
 
 ### 4. Obstacles
@@ -212,24 +233,24 @@ This record holds ADR-313's decision 5 as built in #89.
 - Bends: in-plane radius 0.5, flatwise 0.2, nested where they turn together.
 - The invariant: no two bands touch except where one humps over another.
 
-This record amends ADR-301's decision in these places. §3: trays no longer merge when levels are on. §7: long and blocked routes search the tray graph instead of taking the fixed shape. §9: crossings pass at different levels, and a hump is only the fallback. §10: risers, by decision 6 once it is built. §11: flight levels are the remedy §11 kept in reserve, by colouring rather than by direction.
+This record amends ADR-301's decision in these places. §3: trays no longer merge on a busy floor, and never into a grown box. §7: long and blocked routes search the tray graph instead of taking the fixed shape. §9: crossings still hump, on the lattice, and on a busy floor they pass at different levels, with a hump only past the cap. §10: risers, by decision 6 once it is built. §11: flight levels on busy floors are the remedy §11 kept in reserve, by colouring rather than by direction.
 
 ### 8. Measures
 
-- **The table is the observable.** The four-combination live table above, from `should_print_routing_measures` on a live capture, covers overlapping pairs and those at risers, box hits, humps and levels over the cap. Latency, main-thread time and frames per second come from the dev socket's `state` on a live run. The observable field gives the targets for acceptance.
-- **Property tests.** They run under all four combinations of the bundling and levels switches, so each switch keeps working on its own and the old behaviour stays reachable for comparison.
+- **The table is the observable.** The four-combination live table above, with `levels auto` added as the proposed default to be measured beside its two ends, from `should_print_routing_measures` on a live capture, covers overlapping pairs and those at risers, box hits, humps and levels over the cap. Latency, main-thread time and frames per second come from the dev socket's `state` on a live run. The observable field gives the targets for acceptance.
+- **Property tests.** They run under all six combinations of bundling (on, off) and levels (off, auto, on), so each mode keeps working on its own and the old behaviour stays reachable for comparison.
 - **The clutter goal.** "Avoid the spaghetti of straight lines and avoid the spaghetti of too many lines" is measured by two counts: routes bundled onto shared tray, and trays and ink.
 
 ### 9. Reversibility
 
-Reversible. Routes are viewer geometry held in memory, rebuilt on every pass, and never sent, stored or written to a capture. `bundling off` and `levels off` restore the fixed shape and humps at runtime. Decision 6 becomes expensive once built: it replaces each floor's graph with one graph for all floors, and backing it out means restoring per-floor routing and riser placement.
+Reversible. Routes are viewer geometry held in memory, rebuilt on every pass, and never sent, stored or written to a capture. `bundling off` and `levels off` restore the fixed shape and humps everywhere at runtime, and `levels on` puts every floor on levels. Decision 6 becomes expensive once built: it replaces each floor's graph with one graph for all floors, and backing it out means restoring per-floor routing and riser placement.
 
 ## Consequences
 
 ### Positive
 
 - **Fewer, clearer lines.** Long buses of one kind gather into trunks along shared paths instead of a comb of parallel columns. Live, 655 routes take shared tray against 254, and with levels off the tray ink falls by nearly a quarter.
-- **Crossings read cleanly.** On the live capture, humps fall from 37,869 to 1,751, and from 429 to 1 on the demo. From the side, levels show buses as separate layers, which eases ADR-301's trade that a level side view shows only a tray's nearest band.
+- **Crossings stay visible where they are few, and stop being a washboard where they are many.** On a quiet floor each crossing is a hump, as on the demo's 262. With levels on, the live capture's humps fall from 46,762 to 1,751 (bundling on), and `auto` aims for that on its busy floors. From the side, levels show a busy floor's buses as separate layers, which eases ADR-301's trade that a level side view shows only a tray's nearest band.
 - **No bus through a tower** on the demo or dense fixtures, under any combination of switches. Live box hits fall from 215 before obstacles to 33.
 - **Smooth frames.** A busy machine's routing no longer stalls frames: the longest frame per window fell from about 620 ms to about 47 ms.
 - **Testable height changes.** One rule computes every height change from either end, so a relation and its reverse trace alike, and a test can check the grades.
@@ -237,20 +258,22 @@ Reversible. Routes are viewer geometry held in memory, rebuilt on every pass, an
 ### Negative
 
 - **More compute.** A pass costs about 440 ms on a live machine instead of 58 ms, and routes trail changes by about 0.6 s. The search, the ramps and the nesting take most of it (43%, 24% and 15%).
-- **More trays with levels on.** Trays stop merging, so busy floors show more of them (314 against 234 with desire paths alone), and the ink rises.
-- **Buses higher off the floor.** They can cross in front of a tower's lowest cards.
+- **Two modes and a threshold.** A floor near the threshold may change look between scans, and the change reroutes the floor. Hysteresis bounds it, and the thresholds are guesses until per-floor densities are measured.
+- **More trays on busy floors.** Trays stop merging there (314 against 234 with desire paths alone, all floors on levels), and the ink rises.
+- **Buses higher off busy floors.** There they can cross in front of a tower's lowest cards.
 - **Coupled routes.** A route depends on the routes searched before it and on every conflict's colour, so one change can move others' paths and levels. ADR-313's hash skips only unchanged scenes.
 - **Overlaps remain.** On the live capture, 494 overlapping pairs remain, 340 at risers (decision 6), and 33 box hits from trays wider than the fixed clearance.
 - **Frames still spike when a pass lands.** Those of 50 ms or more fall there: the terminals place their rows again (ADR-303) and the new meshes upload.
 
 ### Neutral
 
-- Both switches stay at the dev socket, and `routes <path>` dumps routing's input, so a live layout can be measured offline.
+- Both switches stay at the dev socket, `levels` with `auto` added, and `routes <path>` dumps routing's input, so a live layout can be measured offline.
 - Once built, this changes SPEC §9 (paths, levels, ramps, obstacles), SPEC §16 (the latency budget replaces routing's frame-time exception) and the visual guide's bus sheets.
 - `route()` lists rails in hash-map order, so two passes over the same inputs can differ in rail order. Drawing is unaffected, and the tests compare rails as a set.
 
 ## Open questions
 
+- **Per floor or per region.** A floor is the unit of busyness because it is stable between passes and needs no new keys. If live floors mix a dense core with quiet edges, regions of a floor's tray graph are the refinement, keyed by the tray lines that bound them.
 - **The level cap on dense floors.** Live, a floor uses all 8 levels, and 5 sets go over the cap. More levels, a smaller pitch, or levels per region of a floor are the candidates. The cap also bounds how high buses stand.
 - **Metro-line ordering.** Keeping buses in one order across a shared stretch, as ordered bundles do, was tried on the prototype and reverted. It broke 4 existing tests (77 overlaps with levels off) and did not lower the level count. The prototype's report records this; no commit does. Whether to try it again, and against what measure, is open.
 - **#86.** A tray lane on a port's drop line, or a riser's foot on its row point, turns a band edgewise. The route plan owns the fix, and decision 6's riser placement must not reintroduce it.
@@ -261,6 +284,7 @@ Reversible. Routes are viewer geometry held in memory, rebuilt on every pass, an
 ## Alternatives Considered
 
 - **Keep ADR-301's fixed shape and humps.** Cheapest and most stable, but it draws the comb of parallel long buses and the washboard of humps that prompted this. Rejected.
+- **Flight levels everywhere, humps only past the cap** (this record's first draft). Removes nearly every hump, but a hump shows a crossing, and the operator wants that kept where crossings are few. Levels became the escalation for busy floors instead.
 - **Two levels by axis** (#76's first proposal, the two-layer Manhattan rule): runs along x at one height, along z at another. No crossing needs a hump, but opposite directions and trunk peel-offs still meet, and it is not the operator's "vertical spacing array". Replaced by colouring.
 - **Interleaving by direction** (ADR-301 §11's reserve): fixed heights per heading. Like the two-level split, it separates by rule instead of by conflict, so it uses more height where nothing meets. Rejected.
 - **Grid search for every route.** Applies the same cost model everywhere, but short hops would wander off the turns beside their towers, and every pass would pay to search them. Rejected for short routes. Blocked routes do search.
