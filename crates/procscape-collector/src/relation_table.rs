@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use procscape_protocol::{Delta, Ends, ProcessId, Relation, RelationKey};
+use procscape_protocol::{Delta, Ends, FdState, ProcessId, Relation, RelationKey};
 
 use crate::relations::{self, Caps};
 
@@ -48,16 +48,34 @@ impl Table {
             }
             !cleared
         });
-        delta.relations_ended.sort_unstable();
     }
 
     /// A process whose descriptors are not yet read: started since the last scan, or its
-    /// ends owed by a scan that could not produce them. Sends that once.
+    /// ends owed by a scan that could not produce them. Its ends say so and keep what they
+    /// count, as the relations they count stand; sent only when that changes them.
     pub fn started(&mut self, id: ProcessId, delta: &mut Delta) {
-        let ends = Ends::not_yet_read();
-        if self.ends.get(&id) != Some(&ends) {
-            delta.ends.push((id, ends.clone()));
-            self.ends.insert(id, ends);
+        let ends = self.unread_ends(id);
+        self.put_ends(id, ends, delta);
+    }
+
+    /// `id`'s ends as they stand, saying its descriptors are not yet read.
+    fn unread_ends(&self, id: ProcessId) -> Ends {
+        Ends {
+            fds: FdState::NotYetRead,
+            ..self.ends_of(id)
+        }
+    }
+
+    /// Sets `id`'s ends to `new`, sending them when they differ from those last sent.
+    fn put_ends(&mut self, id: ProcessId, new: Ends, delta: &mut Delta) {
+        let old = self.ends.get(&id);
+        if old.map_or(!new.is_empty(), |old| *old != new) {
+            delta.ends.push((id, new.clone()));
+        }
+        if new.is_empty() {
+            self.ends.remove(&id);
+        } else {
+            self.ends.insert(id, new);
         }
     }
 
@@ -92,19 +110,8 @@ impl Table {
         delta.relations_ended.extend(ended);
         self.relations = relations;
         for (id, new) in ends {
-            let old = self.ends.get(&id);
-            if old.map_or(!new.is_empty(), |old| *old != new) {
-                delta.ends.push((id, new.clone()));
-            }
-            if new.is_empty() {
-                self.ends.remove(&id);
-            } else {
-                self.ends.insert(id, new);
-            }
+            self.put_ends(id, new, delta);
         }
-        delta.relations.sort_unstable_by_key(Relation::key);
-        delta.relations_ended.sort_unstable();
-        delta.ends.sort_unstable_by_key(|(id, _)| *id);
     }
 
     /// Replaces the user's own part of the table with a pass over own processes alone,
@@ -117,11 +124,14 @@ impl Table {
     /// for a process the last complete scan counted, their unpaired counts: those depend
     /// on other users' holdings, which the own-only pass cannot see, so they stay as that
     /// scan counted them and are marked stale. A process that scan did not count takes the
-    /// own-only pass's counts. Other users' ends stay as they were.
+    /// own-only pass's counts. Other users' ends stay as they were, except that those of
+    /// `unread`, whose ends the scan owed and cannot produce, say their descriptors are not
+    /// yet read; each process's ends, counts and descriptor state together, travel once.
     pub fn replace_own(
         &mut self,
         fresh: HashMap<RelationKey, Relation>,
         own_ends: impl IntoIterator<Item = (ProcessId, Ends)>,
+        unread: &[ProcessId],
         own: impl Fn(ProcessId) -> bool,
         caps: Caps,
         delta: &mut Delta,
@@ -145,6 +155,9 @@ impl Table {
                 (id, ends)
             })
             .collect();
+        for &id in unread {
+            ends.insert(id, self.unread_ends(id));
+        }
         for (id, n) in limited.left {
             let ends = ends.entry(id).or_insert_with(|| self.ends_of(id));
             ends.relations_left = ends.relations_left.saturating_add(n);
@@ -176,6 +189,18 @@ impl Table {
     pub fn ends_of(&self, id: ProcessId) -> Ends {
         self.ends.get(&id).cloned().unwrap_or_default()
     }
+}
+
+/// Sorts what a tick's steps added to `delta` of relations and ends, as they travel. Each
+/// process's ends travel at most once per delta.
+pub fn seal(delta: &mut Delta) {
+    delta.relations.sort_unstable_by_key(Relation::key);
+    delta.relations_ended.sort_unstable();
+    delta.ends.sort_unstable_by_key(|(id, _)| *id);
+    debug_assert!(
+        delta.ends.windows(2).all(|w| w[0].0 != w[1].0),
+        "a process's ends travel twice in one delta"
+    );
 }
 
 #[cfg(test)]
@@ -226,6 +251,7 @@ mod tests {
         let mut table = table(&[unix, pipe, kept], &[(1, listening(1)), (3, listening(2))]);
         let mut delta = Delta::empty(0, 0);
         table.remove(|p| p == id(1), |_| false, &mut delta);
+        seal(&mut delta);
         assert_eq!(delta.relations_ended, {
             let mut keys = vec![unix.key(), pipe.key()];
             keys.sort_unstable();
@@ -256,7 +282,7 @@ mod tests {
             ..Caps::default()
         };
         let mut delta = Delta::empty(0, 0);
-        table.replace_own(fresh, Vec::new(), own, caps, &mut delta);
+        table.replace_own(fresh, Vec::new(), &[], own, caps, &mut delta);
         let relations = table.relations();
         assert_eq!(relations.len(), 8, "the total cap holds after the merge");
         assert_eq!(
@@ -312,6 +338,7 @@ mod tests {
             ],
             &mut delta,
         );
+        seal(&mut delta);
         let mut changed = vec![grown, fresh];
         changed.sort_unstable_by_key(Relation::key);
         assert_eq!(delta.relations, changed);

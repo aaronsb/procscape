@@ -211,25 +211,28 @@ impl State {
         (report.pair_ops, report.pair_cut) = (paired.ops, paired.cut);
         (report.busiest, report.left_out) = (paired.busiest, paired.left_out);
         report.relations_cut = paired.relations_cut;
-        // Which processes this scan sends fresh ends for: every one, the user's own only,
-        // or none.
-        let mut fresh_for_own_only = false;
-        let mut fresh = !paired.cut;
-        if !paired.cut {
-            self.send(paired, delta);
-        } else if !conceal {
-            // The user's own relations are not frozen by another user's input.
+        // The user's own relations are not frozen by another user's input.
+        let fallback = (paired.cut && !conceal).then(|| {
             let own_only: Vec<Holdings<'_>> = holdings.iter().map(|h| h.visible(h.own)).collect();
-            let fallback =
-                relations::pair(&own_only, &sources.unix, &sources.tables, self.caps, &sent);
+            relations::pair(&own_only, &sources.unix, &sources.tables, self.caps, &sent)
+        });
+        if let Some(fallback) = &fallback {
             report.own_fallback = true;
             (report.fallback_ops, report.fallback_cut) = (fallback.ops, fallback.cut);
-            if !fallback.cut {
-                self.send_own(fallback, delta);
-                (fresh, fresh_for_own_only) = (true, true);
+        }
+        // Every process's ends travel fresh, the user's own only, or none; those the scan
+        // owed and does not send fresh say their descriptors are not yet read.
+        if !paired.cut {
+            self.unread.clear();
+            self.send(paired, delta);
+        } else if let Some(fallback) = fallback.filter(|f| !f.cut) {
+            let owed = self.owed(|e| e.own);
+            self.send_own(fallback, &owed, delta);
+        } else {
+            for id in self.owed(|_| false) {
+                self.table.started(id, delta);
             }
         }
-        self.mark_unread(fresh, fresh_for_own_only, delta);
         report.pair_ms = scan::ms(t);
         report.tally(
             self.table.relations().iter(),
@@ -237,20 +240,18 @@ impl State {
         );
     }
 
-    /// Says the descriptors are not yet read for every process the scan owed fresh ends
-    /// and did not send them for: none when `fresh`, other users' when `fresh` came from
-    /// the own-only pass (`own_only`), every one otherwise. Under --conceal another
-    /// user's process carries no ends.
-    fn mark_unread(&mut self, fresh: bool, own_only: bool, delta: &mut Delta) {
-        for id in std::mem::take(&mut self.unread) {
-            let Some(e) = self.entries.get(&id) else {
-                continue;
-            };
-            let sent = fresh && (!own_only || e.own);
-            if !sent && (!self.conceal || e.own) {
-                self.table.started(id, delta);
-            }
-        }
+    /// The live processes whose ends the scan owed and does not send fresh, those `fresh`
+    /// leaves out, to be sent saying their descriptors are not yet read. Under --conceal
+    /// another user's process carries no ends.
+    fn owed(&mut self, fresh: impl Fn(&Entry) -> bool) -> Vec<ProcessId> {
+        std::mem::take(&mut self.unread)
+            .into_iter()
+            .filter(|id| {
+                self.entries
+                    .get(id)
+                    .is_some_and(|e| !fresh(e) && (!self.conceal || e.own))
+            })
+            .collect()
     }
 
     /// Each process's ends from `paired`, with its descriptor state; another user's
@@ -277,8 +278,9 @@ impl State {
         self.table.replace(paired.relations, ends, delta);
     }
 
-    /// Replaces the user's own part of the table with an own-only pass.
-    fn send_own(&mut self, mut paired: Paired, delta: &mut Delta) {
+    /// Replaces the user's own part of the table with an own-only pass, other users'
+    /// processes in `owed` saying their descriptors are not yet read.
+    fn send_own(&mut self, mut paired: Paired, owed: &[ProcessId], delta: &mut Delta) {
         let entries = &self.entries;
         let ends: Vec<(ProcessId, Ends)> = entries
             .iter()
@@ -287,6 +289,6 @@ impl State {
             .collect();
         let own = |id: ProcessId| entries.get(&id).is_some_and(|e| e.own);
         self.table
-            .replace_own(paired.relations, ends, own, self.caps, delta);
+            .replace_own(paired.relations, ends, owed, own, self.caps, delta);
     }
 }

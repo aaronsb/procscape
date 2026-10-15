@@ -25,7 +25,7 @@ use crate::{
     fds::{Budget, Descriptors, FdRead},
     maps::{MapsError, PathTable, conceal, parse_maps},
     procfs::{self, Buffers, Identity, MapsRead, Observed, Reader, Scan},
-    relation_table::Table,
+    relation_table::{self, Table},
     relations::{Caps, SharedMap, shared_maps},
     scan::{self, ScanReport},
 };
@@ -316,6 +316,7 @@ impl State {
             self.resume = scan::resume_from(skipped, self.resume, |p| own.contains(&p));
             self.scan_relations(report, &mut delta, sources);
         }
+        relation_table::seal(&mut delta);
         delta.new_paths = self.paths.take_new();
         self.seq = delta.seq;
         self.compacted = self.paths.len() > self.compact_at;

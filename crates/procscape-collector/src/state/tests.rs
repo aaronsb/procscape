@@ -779,6 +779,22 @@ fn shared_maps_text(first: u64, n: u64) -> Vec<u8> {
     text.into_bytes()
 }
 
+/// Another user's processes 40 to 43, new, mapping enough shared memory between them to
+/// spend a pass's whole budget of 2000 operations.
+fn memory_hogs(state: &State) -> Vec<Observed> {
+    (40..44)
+        .enumerate()
+        .map(|(n, pid)| {
+            let mut o = holder(state, pid, false, &[], true);
+            o.maps = MapsRead::Changed {
+                hash: 1,
+                raw: shared_maps_text(1_000_000 * (n as u64 + 1), 1000),
+            };
+            o
+        })
+        .collect()
+}
+
 /// Two unix connections between 1 and 2, and one between 1 and 3.
 fn two_connections(_: &crate::scan::Namespaces, _: &mut ScanReport) -> Sources {
     let socket = |inode, peer| crate::sockdiag::UnixSocket {
@@ -825,14 +841,7 @@ fn should_send_the_users_relations_fresh_when_another_user_cuts_the_pass() {
         holder(&state, 5, true, &[30], true),
         holder(&state, 6, false, &[31], true),
     ];
-    for (n, pid) in (40..44).enumerate() {
-        let mut o = holder(&state, pid, false, &[], true);
-        o.maps = MapsRead::Changed {
-            hash: 1,
-            raw: shared_maps_text(1_000_000 * (n as u64 + 1), 1000),
-        };
-        second.push(o);
-    }
+    second.extend(memory_hogs(&state));
     state.advance(second, true, 0.0, two_connections);
     let scan = state.report.scan.clone().unwrap();
     eprintln!(
@@ -947,4 +956,146 @@ fn should_say_not_yet_read_for_what_a_cut_concealed_scan_could_not_count() {
         "another user's carries no ends"
     );
     assert_eq!(state.relations().len(), 1, "the user's relation stands");
+}
+
+#[test]
+fn should_count_a_relation_the_merge_leaves_out_at_an_end_owed_not_yet_read() {
+    let mut state = State::new(1, false);
+    state.caps.ops = 2000;
+    // A complete scan: the user's 1 and 2 share a connection, 1 and another user's 3 one.
+    let first = vec![
+        holder(&state, 1, true, &[10, 20], true),
+        holder(&state, 2, true, &[11], true),
+        holder(&state, 3, false, &[21], true),
+    ];
+    state.advance(first, true, 0.0, two_connections);
+    assert!(state.relations().iter().any(|r| r.key() == unix_key(1, 3)));
+
+    // Room for one relation now. Another user's shared memory cuts the pass, and 3 execs
+    // before it is read, so its stored descriptors drop and its ends are owed.
+    state.caps.relations = 1;
+    let mut execed = holder(&state, 3, false, &[21], false);
+    execed.exec = [1, 2, 3, 4, 5];
+    let mut second = vec![
+        holder(&state, 1, true, &[10, 20], true),
+        holder(&state, 2, true, &[11], true),
+        execed,
+    ];
+    second.extend(memory_hogs(&state));
+    let delta = state.advance(second, true, 0.0, two_connections);
+    let scan = state.report.scan.clone().unwrap();
+    assert!(scan.pair_cut && scan.own_fallback && !scan.fallback_cut);
+    assert_eq!(
+        delta.relations_ended,
+        [unix_key(1, 3)],
+        "the merge keeps the user's own relation and leaves out the one with 3"
+    );
+    let ids: Vec<ProcessId> = delta.ends.iter().map(|(id, _)| *id).collect();
+    assert!(
+        ids.windows(2).all(|w| w[0] < w[1]),
+        "each process's ends travel once, sorted: {ids:?}"
+    );
+    let owed = Ends {
+        relations_left: 1,
+        ..Ends::not_yet_read()
+    };
+    assert_eq!(
+        state.ends_of(id(3)),
+        owed,
+        "not yet read, and the relation left out still counted there"
+    );
+    assert!(delta.ends.contains(&(id(3), owed.clone())));
+    assert_eq!(
+        state.ends_of(id(1)).relations_left,
+        1,
+        "and at its other end"
+    );
+
+    // Every pass is cut, and 1 execs before it is read: its ends say not yet read and
+    // keep what they count, as the relations they count stand.
+    state.caps.ops = 1;
+    let mut execed = holder(&state, 1, true, &[10, 20], false);
+    execed.exec = [1, 2, 3, 4, 5];
+    let third = vec![
+        execed,
+        holder(&state, 2, true, &[11], true),
+        holder(&state, 3, false, &[21], true),
+    ];
+    state.advance(third, true, 0.0, two_connections);
+    let scan = state.report.scan.clone().unwrap();
+    assert!(scan.pair_cut && scan.fallback_cut);
+    let one = state.ends_of(id(1));
+    assert_eq!((one.fds, one.relations_left), (FdState::NotYetRead, 1));
+    assert_eq!(state.ends_of(id(3)), owed, "unchanged, so unsent");
+}
+
+/// Unix connections between process 1 and each of 11 to 18: socket 100 + n to 200 + n.
+fn eight_peers(_: &crate::scan::Namespaces, _: &mut ScanReport) -> Sources {
+    let socket = |inode, peer| crate::sockdiag::UnixSocket {
+        inode,
+        peer: Some(peer),
+        listening: false,
+    };
+    Sources {
+        unix: (11..=18)
+            .flat_map(|n| [socket(100 + n, 200 + n), socket(200 + n, 100 + n)])
+            .collect(),
+        tables: Vec::new(),
+    }
+}
+
+/// Process 1 connected to each of `peers`, and the peers.
+fn hub(state: &State, peers: std::ops::RangeInclusive<u32>) -> Vec<Observed> {
+    let sockets: Vec<u64> = peers.clone().map(|n| 100 + u64::from(n)).collect();
+    let mut observed = vec![holder(state, 1, true, &sockets, true)];
+    observed.extend(peers.map(|n| holder(state, n, true, &[200 + u64::from(n)], true)));
+    observed
+}
+
+#[test]
+fn should_keep_the_relations_already_sent_at_a_tie_on_the_cap() {
+    let mut state = State::new(1, false);
+    state.caps.per_kind = 3;
+    state.advance(hub(&state, 13..=18), true, 0.0, eight_peers);
+    let peers = |state: &State| -> Vec<u32> { state.relations().iter().map(|r| r.b.pid).collect() };
+    assert_eq!(peers(&state), [13, 14, 15], "the lowest keys, at a tie");
+
+    // Two peers with lower keys join the tie; the relations already sent stay.
+    let delta = state.advance(hub(&state, 11..=18), true, 0.0, eight_peers);
+    assert_eq!(peers(&state), [13, 14, 15]);
+    assert!(delta.relations.is_empty(), "{:?}", delta.relations);
+    assert!(
+        delta.relations_ended.is_empty(),
+        "{:?}",
+        delta.relations_ended
+    );
+    assert_eq!(state.ends_of(id(1)).relations_left, 5);
+}
+
+#[test]
+fn should_send_not_yet_read_once_for_a_process_owed_it_by_two_cut_scans() {
+    let mut state = State::new(1, false);
+    state.caps.ops = 1;
+    // Started on a scan tick whose passes are both cut: its ends say not yet read.
+    let delta = state.advance(
+        vec![holder(&state, 7, true, &[30], true)],
+        true,
+        0.0,
+        two_connections,
+    );
+    let scan = state.report.scan.clone().unwrap();
+    assert!(scan.pair_cut && scan.fallback_cut);
+    assert_eq!(delta.ends, [(id(7), Ends::not_yet_read())]);
+
+    // It execs before the next cut scan reads it, so that scan owes its ends again. They
+    // already say not yet read, so nothing more is sent.
+    let mut execed = holder(&state, 7, true, &[30], false);
+    execed.exec = [1, 2, 3, 4, 5];
+    let delta = state.advance(vec![execed], true, 0.0, two_connections);
+    assert_eq!(
+        state.report.scan.as_ref().unwrap().dropped,
+        1,
+        "it was owed"
+    );
+    assert!(delta.ends.is_empty(), "{:?}", delta.ends);
 }
