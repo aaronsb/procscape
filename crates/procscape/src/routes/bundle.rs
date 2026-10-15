@@ -6,8 +6,11 @@
 //! it where that costs no visible detour; the shared stretches then go through the usual
 //! lanes and trunks, so a desire path reads as one trunk narrowing as buses peel off.
 //!
-//! Short hops keep the fixed shape, and so does any route whose search finds nothing within
-//! the detour cap.
+//! Every tower's selection box is an obstacle (#93): an edge whose band would reach into a
+//! box is closed, and a route whose fixed shape runs through one is sent round it over the
+//! same graph, bundling or not; a route between floors steps round on the floor where its
+//! leg is blocked. Short hops keep the fixed shape, and so does any route whose search finds
+//! nothing within its cap.
 
 use std::{
     cmp::Ordering,
@@ -40,6 +43,16 @@ pub(super) const OTHER_GROUP: f32 = 0.85;
 /// at a node: a hump, so a desire path that cuts through busy trays pays for its humps.
 pub(super) const CROSS_COST: f32 = 2.0;
 
+/// How far outside a tower's selection box a tray's line must stay for its edge to stay
+/// open: a trunk's half-width and a lane or two either side. Wider trays still reach in;
+/// 0.6 left more routes in boxes, and a larger clearance closes the ways out of ports.
+pub(super) const BOX_CLEAR: f32 = 1.0;
+/// The longest a route sent round a tower's box may run, as a multiple of its Manhattan
+/// distance, plus [`DETOUR_SLACK`]: clearing the box outranks the detour cap.
+const BLOCKED_DETOUR_CAP: f32 = 3.0;
+/// Room a route sent round a box always has, however short it is: two cells' depth.
+const DETOUR_SLACK: f32 = 26.0;
+
 /// No predecessor.
 const NONE: u32 = u32::MAX;
 
@@ -61,6 +74,8 @@ struct Grid {
 }
 
 impl Grid {
+    /// The graph of `floor`'s trays, an edge closed wherever a band in its tray would reach
+    /// into a tower's box, its line passing within [`BOX_CLEAR`] of it.
     fn new(floor: u32, towers: &[&Endpoint]) -> Self {
         let mut xs_at: Vec<i64> = towers
             .iter()
@@ -100,7 +115,7 @@ impl Grid {
         grid.blocked = vec![false; n];
         grid.total = vec![0; n];
         for t in towers {
-            let h = t.half;
+            let h = t.half + BOX_CLEAR;
             for i in range(&grid.xs, t.at.x - h, t.at.x + h) {
                 for j in spanning(&grid.zs, t.at.z - h, t.at.z + h) {
                     let s = grid.col_seg(i, j);
@@ -159,6 +174,13 @@ impl Grid {
         }
     }
 
+    /// Whether `line` from `lo` to `hi` runs along an edge closed by a tower's box.
+    fn blocked_along(&self, line: Line, lo: f32, hi: f32) -> bool {
+        self.edges(line, lo, hi)
+            .into_iter()
+            .any(|seg| self.blocked[seg])
+    }
+
     /// What a unit along edge `seg` costs a bus of `group`.
     fn factor(&self, seg: usize, group: Group) -> f32 {
         if self.total[seg] == 0 {
@@ -199,20 +221,60 @@ impl Grid {
         }
     }
 
-    /// The rows either side of `z` on a column: each as (row, distance, the edge between).
-    fn bracket(&self, i: usize, z: f32) -> Vec<(usize, f32, Option<usize>)> {
-        let above = self.zs.partition_point(|&r| r < z);
-        let mut out = Vec::new();
-        if above > 0 {
-            let seg = (above < self.nz()).then(|| self.col_seg(i, above - 1));
-            out.push((above - 1, z - self.zs[above - 1], seg));
+    /// The nodes either side of `anchor` along its line: each as (node, distance, the edge
+    /// between).
+    fn bracket(&self, anchor: Anchor) -> Vec<((usize, usize), f32, Option<usize>)> {
+        match anchor {
+            Anchor::Column(i, z) => around(&self.zs, z)
+                .into_iter()
+                .map(|(j, d, gap)| ((i, j), d, gap.map(|g| self.col_seg(i, g))))
+                .collect(),
+            Anchor::Row(j, x) => around(&self.xs, x)
+                .into_iter()
+                .map(|(i, d, gap)| ((i, j), d, gap.map(|g| self.row_seg(j, g))))
+                .collect(),
         }
-        if above < self.nz() {
-            let seg = (above > 0).then(|| self.col_seg(i, above - 1));
-            out.push((above, self.zs[above] - z, seg));
-        }
-        out
     }
+
+    /// The tray line an anchor lies on.
+    fn line_of(&self, anchor: Anchor) -> Line {
+        match anchor {
+            Anchor::Column(i, _) => Line {
+                floor: self.floor,
+                along_x: false,
+                at: self.xs_at[i],
+            },
+            Anchor::Row(j, _) => Line {
+                floor: self.floor,
+                along_x: true,
+                at: self.zs_at[j],
+            },
+        }
+    }
+
+    /// Where an anchor lies on the floor: (x, z).
+    fn point(&self, anchor: Anchor) -> (f32, f32) {
+        match anchor {
+            Anchor::Column(i, z) => (self.xs[i], z),
+            Anchor::Row(j, x) => (x, self.zs[j]),
+        }
+    }
+}
+
+/// The stops of `sorted` either side of `at`: each as (stop, distance, the gap between
+/// them and `at` if it lies between two stops).
+fn around(sorted: &[f32], at: f32) -> Vec<(usize, f32, Option<usize>)> {
+    let above = sorted.partition_point(|&r| r < at);
+    let mut out = Vec::new();
+    if above > 0 {
+        let gap = (above < sorted.len()).then_some(above - 1);
+        out.push((above - 1, at - sorted[above - 1], gap));
+    }
+    if above < sorted.len() {
+        let gap = (above > 0).then_some(above - 1);
+        out.push((above, sorted[above] - at, gap));
+    }
+    out
 }
 
 /// The gaps between neighbours of `sorted` that overlap `lo` to `hi`: gap `i` runs from
@@ -299,11 +361,30 @@ impl Search {
 }
 
 /// One bundled route's search: from column `ia` at `za` to column `ib` at `zb`.
+/// Where a search starts or ends: on a column at a depth, or on a row at a breadth.
+#[derive(Clone, Copy, Debug)]
+enum Anchor {
+    Column(usize, f32),
+    Row(usize, f32),
+}
+
+impl Anchor {
+    /// The axis a route runs along at the anchor: 0 along a column, 1 along a row.
+    fn axis(self) -> usize {
+        match self {
+            Anchor::Column(..) => 0,
+            Anchor::Row(..) => 1,
+        }
+    }
+}
+
 struct Query {
-    ia: usize,
-    ib: usize,
-    za: f32,
-    zb: f32,
+    /// The cap on its length, as a multiple of its Manhattan distance and a slack.
+    cap: (f32, f32),
+    /// Whether trays others already use cost it less (bundling), or every unit costs 1.
+    share: bool,
+    from: Anchor,
+    to: Anchor,
     group: Group,
 }
 
@@ -313,24 +394,29 @@ fn search(grid: &Grid, buf: &mut Search, query: &Query) -> Option<Vec<(usize, us
     let (nx, nz) = (grid.nx(), grid.nz());
     let goal = nx * nz * 2;
     let state = |i: usize, j: usize, axis: usize| (i * nz + j) * 2 + axis;
-    let (xa, xb) = (grid.xs[query.ia], grid.xs[query.ib]);
-    let cap = DETOUR_CAP * ((xa - xb).abs() + (query.za - query.zb).abs()) + EPS;
-    let remaining = |i: usize, j: usize| (grid.xs[i] - xb).abs() + (grid.zs[j] - query.zb).abs();
+    let ((xa, za), (xb, zb)) = (grid.point(query.from), grid.point(query.to));
+    let cap = query.cap.0 * ((xa - xb).abs() + (za - zb).abs()) + query.cap.1 + EPS;
+    let factor = |seg: usize| {
+        if query.share {
+            grid.factor(seg, query.group)
+        } else {
+            1.0
+        }
+    };
+    let remaining = |i: usize, j: usize| (grid.xs[i] - xb).abs() + (grid.zs[j] - zb).abs();
     // No unit of tray costs less than one already carrying the route's group: a lower bound
     // that keeps the search (A*) heading for the goal.
     let ahead = |i: usize, j: usize| remaining(i, j) * SAME_GROUP;
-    let cost_of = |seg: Option<usize>, d: f32| match seg {
-        Some(seg) if grid.blocked[seg] => None,
-        Some(seg) => Some(d * grid.factor(seg, query.group)),
-        None => Some(d),
-    };
     buf.reset();
-    for (j, d, seg) in grid.bracket(query.ia, query.za) {
-        if let Some(c) = cost_of(seg, d) {
-            buf.relax(state(query.ia, j, 0), c, d, NONE, ahead(query.ia, j));
+    // A route's own way out of its port and into the far one is not the search's to
+    // close: a neighbour within the clearance would otherwise leave it no way at all.
+    let own = |seg: Option<usize>, d: f32| Some(seg.map_or(d, |seg| d * factor(seg)));
+    for ((i, j), d, seg) in grid.bracket(query.from) {
+        if let Some(c) = own(seg, d) {
+            buf.relax(state(i, j, query.from.axis()), c, d, NONE, ahead(i, j));
         }
     }
-    let ends = grid.bracket(query.ib, query.zb);
+    let ends = grid.bracket(query.to);
     while let Some(Label(queued, at)) = buf.heap.pop() {
         let at = at as usize;
         if at == goal {
@@ -345,14 +431,16 @@ fn search(grid: &Grid, buf: &mut Search, query: &Query) -> Option<Vec<(usize, us
         let len = buf.len[at];
         #[allow(clippy::cast_possible_truncation)]
         let from = at as u32;
-        if i == query.ib {
-            for &(row, d, seg) in &ends {
-                if row == j
-                    && let Some(step) = cost_of(seg, d)
-                {
-                    let turn = if axis == 1 { TURN_COST } else { 0.0 };
-                    buf.relax(goal, cost + step + turn, len + d, from, 0.0);
-                }
+        for &(node, d, seg) in &ends {
+            if node == (i, j)
+                && let Some(step) = own(seg, d)
+            {
+                let turn = if axis == query.to.axis() {
+                    0.0
+                } else {
+                    TURN_COST
+                };
+                buf.relax(goal, cost + step + turn, len + d, from, 0.0);
             }
         }
         let mut moves: [Option<(usize, usize, usize, usize)>; 4] = [None; 4];
@@ -385,7 +473,7 @@ fn search(grid: &Grid, buf: &mut Search, query: &Query) -> Option<Vec<(usize, us
             } else {
                 TURN_COST
             };
-            let next = cost + d * grid.factor(seg, query.group) + turn;
+            let next = cost + d * factor(seg) + turn;
             buf.relax(state(ni, nj, naxis), next, next_len, from, ahead(ni, nj));
         }
     }
@@ -403,8 +491,8 @@ fn search(grid: &Grid, buf: &mut Search, query: &Query) -> Option<Vec<(usize, us
     Some(nodes)
 }
 
-/// The tray lines a path through `nodes` runs along, from column `ia` to column `ib`:
-/// columns and rows alternating, a column first and last.
+/// The tray lines a path through `nodes` runs along, from `q`'s first anchor's line to its
+/// last's: columns and rows alternating.
 fn lines_of(grid: &Grid, q: &Query, nodes: &[(usize, usize)]) -> Vec<Line> {
     let column = |i: usize| Line {
         floor: grid.floor,
@@ -416,7 +504,7 @@ fn lines_of(grid: &Grid, q: &Query, nodes: &[(usize, usize)]) -> Vec<Line> {
         along_x: true,
         at: grid.zs_at[j],
     };
-    let mut out = vec![column(q.ia)];
+    let mut out = vec![grid.line_of(q.from)];
     for w in nodes.windows(2) {
         let ((i0, j0), (i1, j1)) = (w[0], w[1]);
         let next = if i0 == i1 && j0 != j1 {
@@ -430,26 +518,29 @@ fn lines_of(grid: &Grid, q: &Query, nodes: &[(usize, usize)]) -> Vec<Line> {
             out.push(next);
         }
     }
-    if out.last() != Some(&column(q.ib)) {
-        if out.last().is_some_and(|l| !l.along_x) {
-            // Two columns in a row: join them with the row they meet at, of no length.
-            if let Some(&(_, j)) = nodes.last() {
-                out.push(row(j));
-            }
+    let last = grid.line_of(q.to);
+    if out.last() != Some(&last) {
+        // Two lines along one axis in a row: join them where the path ends.
+        if let (Some(prev), Some(&(i, j))) = (out.last(), nodes.last())
+            && prev.along_x == last.along_x
+        {
+            out.push(if last.along_x { column(i) } else { row(j) });
         }
-        out.push(column(q.ib));
+        out.push(last);
     }
     out
 }
 
-/// Routes every qualifying route over its floor's tray graph, longest first, replacing its
-/// fixed `paths` entry; returns how many it bundled. Every other route's trays count as
-/// carrying its bus, so long routes join them too.
+/// Routes over its floor's tray graph, longest first, every route on one floor whose fixed
+/// `paths` entry runs through a tower's box, round the box, and with `bundling` every long
+/// route too, along desire paths; replaces their `paths` entries and returns how many it
+/// replaced. Every other route's trays count as carrying its bus, so long routes join them.
 pub(super) fn desire_paths(
     towers: &HashMap<ProcessId, Endpoint>,
     routes: &[Route],
     ports: &HashMap<(usize, usize), (f32, f32)>,
     paths: &mut [Vec<Line>],
+    bundling: bool,
 ) -> usize {
     let mut by_floor: HashMap<u32, Vec<&Endpoint>> = HashMap::new();
     for t in towers.values() {
@@ -459,14 +550,32 @@ pub(super) fn desire_paths(
         .into_iter()
         .map(|(floor, ts)| (floor, Grid::new(floor, &ts)))
         .collect();
-    let mut qualifying: Vec<(usize, f32)> = Vec::new();
+    let mut qualifying: Vec<(usize, f32, bool)> = Vec::new();
+    // Legs of routes between floors that run through a box: (route, leg).
+    let mut detours: Vec<(usize, usize)> = Vec::new();
     for (k, r) in routes.iter().enumerate() {
         let (ta, tb) = (&towers[&r.a.tower], &towers[&r.b.tower]);
         let (za, zb) = (ports[&(k, 0)].0, ports[&(k, 1)].0);
         let (ca, cb) = (paths[k][0], paths[k][paths[k].len() - 1]);
         let manhattan = (ca.coord() - cb.coord()).abs() + (za - zb).abs();
-        if ta.floor == tb.floor && ca != cb && manhattan >= MIN_BUNDLED_LENGTH {
-            qualifying.push((k, manhattan));
+        let one_floor = ta.floor == tb.floor;
+        let blocked = one_floor
+            && legs(&paths[k], za, zb)
+                .iter()
+                .any(|(line, entry, exit, _)| {
+                    grids[&line.floor].blocked_along(*line, entry.min(*exit), entry.max(*exit))
+                });
+        let long = bundling && one_floor && ca != cb && manhattan >= MIN_BUNDLED_LENGTH;
+        if !one_floor {
+            let uses = legs(&paths[k], za, zb);
+            for (leg, (line, entry, exit, _)) in uses.iter().enumerate() {
+                if grids[&line.floor].blocked_along(*line, entry.min(*exit), entry.max(*exit)) {
+                    detours.push((k, leg));
+                }
+            }
+        }
+        if blocked || long {
+            qualifying.push((k, manhattan, blocked));
         } else {
             for (line, entry, exit, _) in legs(&paths[k], za, zb) {
                 if let Some(g) = grids.get_mut(&line.floor) {
@@ -478,7 +587,7 @@ pub(super) fn desire_paths(
     qualifying.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     let mut searches: HashMap<u32, Search> = HashMap::new();
     let mut bundled = 0;
-    for (k, _) in qualifying {
+    for (k, _, blocked) in qualifying {
         let r = &routes[k];
         let (za, zb) = (ports[&(k, 0)].0, ports[&(k, 1)].0);
         let fixed = paths[k].clone();
@@ -490,10 +599,14 @@ pub(super) fn desire_paths(
         );
         let path = if let (Ok(ia), Ok(ib)) = ends {
             let q = Query {
-                ia,
-                ib,
-                za,
-                zb,
+                cap: if blocked {
+                    (BLOCKED_DETOUR_CAP, DETOUR_SLACK)
+                } else {
+                    (DETOUR_CAP, 0.0)
+                },
+                share: bundling,
+                from: Anchor::Column(ia, za),
+                to: Anchor::Column(ib, zb),
                 group: r.group,
             };
             let buf = searches
@@ -512,4 +625,73 @@ pub(super) fn desire_paths(
         }
     }
     bundled
+        + step_round(
+            &mut grids,
+            &mut searches,
+            routes,
+            ports,
+            paths,
+            &detours,
+            bundling,
+        )
+}
+
+/// Sends each blocked leg of a route between floors round the box on that leg's floor,
+/// leaving and rejoining its line; returns how many it sent round.
+fn step_round(
+    grids: &mut HashMap<u32, Grid>,
+    searches: &mut HashMap<u32, Search>,
+    routes: &[Route],
+    ports: &HashMap<(usize, usize), (f32, f32)>,
+    paths: &mut [Vec<Line>],
+    detours: &[(usize, usize)],
+    bundling: bool,
+) -> usize {
+    let mut detours = detours.to_vec();
+    let mut sent = 0;
+    // Later legs are spliced from the back first, so earlier legs keep their places.
+    detours.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    for (k, leg) in detours {
+        let r = &routes[k];
+        let (za, zb) = (ports[&(k, 0)].0, ports[&(k, 1)].0);
+        let (line, entry, exit, _) = legs(&paths[k], za, zb)[leg];
+        let Some(grid) = grids.get_mut(&line.floor) else {
+            continue;
+        };
+        let anchor = |along: f32| {
+            if line.along_x {
+                grid.zs_at
+                    .binary_search(&line.at)
+                    .ok()
+                    .map(|j| Anchor::Row(j, along))
+            } else {
+                grid.xs_at
+                    .binary_search(&line.at)
+                    .ok()
+                    .map(|i| Anchor::Column(i, along))
+            }
+        };
+        let (Some(from), Some(to)) = (anchor(entry), anchor(exit)) else {
+            continue;
+        };
+        let q = Query {
+            cap: (BLOCKED_DETOUR_CAP, DETOUR_SLACK),
+            share: bundling,
+            from,
+            to,
+            group: r.group,
+        };
+        let buf = searches
+            .entry(line.floor)
+            .or_insert_with(|| Search::new(grid.nx() * grid.nz() * 2 + 1));
+        if let Some(nodes) = search(grid, buf, &q) {
+            let around = lines_of(grid, &q, &nodes);
+            for (l, e, x, _) in legs(&around, entry, exit) {
+                grid.mark(l, e.min(x), e.max(x), r.group);
+            }
+            paths[k].splice(leg..=leg, around);
+            sent += 1;
+        }
+    }
+    sent
 }

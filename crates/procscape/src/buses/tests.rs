@@ -612,8 +612,9 @@ fn measure(
     pairs.sort_unstable();
     pairs.dedup_by_key(|p| (p.0, p.1));
     let climbing = pairs.iter().filter(|p| p.2).count();
+    let boxed = box_hits(&routing, ends, relations).len();
     format!(
-        "| {} | {} | {} | {} | {length:.0} | {trays} | {ink:.0} | {} | {} ({} over the cap) | {} ({climbing} at a riser) | {fastest:.1} |",
+        "| {} | {} | {} | {} | {length:.0} | {trays} | {ink:.0} | {} | {} ({} over the cap) | {} ({climbing} at a riser) | {boxed} | {fastest:.1} |",
         if style.bundling { "on" } else { "off" },
         if style.levels { "on" } else { "off" },
         routing.strands.len(),
@@ -647,9 +648,9 @@ fn should_print_routing_measures() {
             relations.len()
         );
         eprintln!(
-            "| bundling | levels | strands | bundled | length | trays | tray length | humps | levels used | overlapping pairs | ms |"
+            "| bundling | levels | strands | bundled | length | trays | tray length | humps | levels used | overlapping pairs | box hits | ms |"
         );
-        eprintln!("|---|---|---|---|---|---|---|---|---|---|---|");
+        eprintln!("|---|---|---|---|---|---|---|---|---|---|---|---|");
         for bundling in [false, true] {
             for levels in [false, true] {
                 let style = routes::Style {
@@ -786,5 +787,103 @@ fn should_trace_every_relation_and_its_reverse_alike_with_levels() {
         assert_eq!(a.points, b.points, "relation {}", a.relation);
         assert_eq!((a.level, a.counts.clone()), (b.level, b.counts.clone()));
         assert_ne!(a.reversed, b.reversed);
+    }
+}
+
+/// Every (strand, tower) where the strand's swept band reaches into the selection box of a
+/// tower other than its relation's two ends: the box picking uses, from the tower's floor
+/// up to its top.
+fn box_hits(
+    routing: &routes::Routing,
+    ends: &HashMap<ProcessId, Endpoint>,
+    relations: &[Relation],
+) -> Vec<(usize, ProcessId)> {
+    const CELL: f32 = 8.0;
+    let cell = |x: f32, z: f32| ((x / CELL).floor() as i32, (z / CELL).floor() as i32);
+    let mut grid: HashMap<(i32, i32), Vec<(ProcessId, &Endpoint)>> = HashMap::new();
+    for (id, e) in ends {
+        let (x0, z0) = cell(e.at.x - e.half, e.at.z - e.half);
+        let (x1, z1) = cell(e.at.x + e.half, e.at.z + e.half);
+        for i in x0..=x1 {
+            for j in z0..=z1 {
+                grid.entry((i, j)).or_default().push((*id, e));
+            }
+        }
+    }
+    let inside = |p: Vec3, e: &Endpoint| {
+        let floor = e.floor as f32 * procscape_layout::FLOOR_HEIGHT;
+        (p.x - e.at.x).abs() < e.half - 1e-3
+            && (p.z - e.at.z).abs() < e.half - 1e-3
+            && p.y > floor + 1e-3
+            && p.y < floor + e.top - 1e-3
+    };
+    let mut hits = Vec::new();
+    for p in probes(routing) {
+        let relation = &relations[routing.strands[p.strand].relation];
+        let Some(near) = grid.get(&cell(p.at.x, p.at.z)) else {
+            continue;
+        };
+        for &(id, e) in near {
+            if id == relation.a || id == relation.b || hits.contains(&(p.strand, id)) {
+                continue;
+            }
+            let hit = (0..5).any(|k| {
+                let a = (k as f32 / 4.0 - 0.5) * p.width;
+                [-0.5, 0.0, 0.5]
+                    .into_iter()
+                    .any(|u| inside(p.at + p.across * a + p.up * u * p.height, e))
+            });
+            if hit {
+                hits.push((p.strand, id));
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn should_keep_every_bus_out_of_every_other_towers_box() {
+    for (name, (ends, relations)) in [
+        ("demo", demo_scene()),
+        ("dense seed 7", dense_scene(200, 7)),
+    ] {
+        for style in sweeps(&[routes::TRUNK_AT]) {
+            let routing = routes::route(&ends, &relations, style);
+            let hits = box_hits(&routing, &ends, &relations);
+            assert!(
+                hits.is_empty(),
+                "{name}, {style:?}: {} buses enter another tower's box, e.g. {:?}",
+                hits.len(),
+                hits.iter()
+                    .take(3)
+                    .map(|(s, id)| (s, id.pid, &routing.strands[*s].points))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+/// Prints how many buses enter another tower's box, with each switch, over the demo, the
+/// dense demo and the live capture `PROCSCAPE_ROUTES` names: the quick half of the measures.
+#[test]
+#[ignore = "prints measures; run by hand"]
+fn should_print_box_hits() {
+    let mut scenes = vec![
+        ("demo".to_owned(), demo_scene()),
+        ("dense seed 7".to_owned(), dense_scene(200, 7)),
+    ];
+    if let Ok(path) = std::env::var("PROCSCAPE_ROUTES") {
+        scenes.push(("live".to_owned(), captured_scene(&path)));
+    }
+    for (name, (ends, relations)) in scenes {
+        for style in sweeps(&[routes::TRUNK_AT]) {
+            let routing = routes::route(&ends, &relations, style);
+            eprintln!(
+                "BOXES {name} bundling {} levels {}: {} buses in another tower's box",
+                style.bundling,
+                style.levels,
+                box_hits(&routing, &ends, &relations).len()
+            );
+        }
     }
 }

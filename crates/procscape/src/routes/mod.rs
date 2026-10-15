@@ -159,7 +159,8 @@ pub struct Routing {
     pub strands: Vec<Strand>,
     /// Each tray's two edges.
     pub rails: Vec<Rail>,
-    /// How many routes took a desire path over the tray graph rather than the fixed shape.
+    /// How many routes took a path over the tray graph rather than the fixed shape: a
+    /// desire path, or a way round a tower's box.
     pub bundled: usize,
     /// How many times a band humps over another: crossings on a floor's plane.
     pub crossings: usize,
@@ -312,15 +313,12 @@ impl<'a> Plan<'a> {
             })
             .collect();
         let ports = place_ports(towers, &routes, trunk_at);
-        let mut paths: Vec<Vec<Line>> = routes
+        let fixed: Vec<Vec<Line>> = routes
             .iter()
             .map(|r| fixed_lines(towers, r).to_vec())
             .collect();
-        let bundled = if bundling {
-            bundle::desire_paths(towers, &routes, &ports, &mut paths)
-        } else {
-            0
-        };
+        let mut paths = fixed;
+        let bundled = bundle::desire_paths(towers, &routes, &ports, &mut paths, bundling);
         let mut plan = Self {
             towers,
             ports,
@@ -330,17 +328,22 @@ impl<'a> Plan<'a> {
             lanes: HashMap::new(),
             snapped: HashMap::new(),
         };
+        plan.settle(trunk_at, rounds);
+        plan
+    }
+
+    /// Lays out every tray's lanes, merging trays that would run into each other.
+    fn settle(&mut self, trunk_at: usize, rounds: usize) {
         for _ in 0..rounds {
-            plan.lay_out(trunk_at);
-            let merges = colliding(&plan.trays(), &plan.lanes);
+            self.lay_out(trunk_at);
+            let merges = colliding(&self.trays(), &self.lanes);
             if merges.is_empty() {
-                return plan;
+                return;
             }
-            plan.merge(&merges);
+            self.merge(&merges);
         }
         // Out of rounds: lay out the last merge's trays as they stand.
-        plan.lay_out(trunk_at);
-        plan
+        self.lay_out(trunk_at);
     }
 
     /// Assigns every tray's lanes from the routes' current trays.
@@ -442,41 +445,41 @@ impl<'a> Plan<'a> {
         let (ya, yb) = (floor_y(ta.floor) + LIFT, floor_y(tb.floor) + LIFT);
         let (face_a, face_b) = (ta.at.x + ta.half, tb.at.x - tb.half);
         let (top_a, top_b) = (ya - LIFT + ha, yb - LIFT + hb);
-        let travel = if xb + EPS < xa { -1.0 } else { 1.0 };
-
         let mut points = vec![
             Vec3::new(face_a, top_a, za),
             Vec3::new(face_a + STUB, top_a, za),
             Vec3::new(face_a + STUB, ya, za),
             Vec3::new(xa, ya, za),
         ];
-        if let [_, row, _] = lines[..] {
-            let (rz, yr) = (at[1], floor_y(row.floor) + LIFT);
-            // Both columns in one tray at one place: the route runs straight along it from
-            // port to port, never out to the row and back.
-            let through = (xa - xb).abs() < EPS && ta.floor == tb.floor;
-            if !through {
-                points.push(Vec3::new(xa, ya, rz));
-            }
-            if ta.floor > tb.floor {
-                let x = xa + travel * RISER_RUN;
-                points.extend([Vec3::new(x, ya, rz), Vec3::new(x, yr, rz)]);
-            }
-            if tb.floor > ta.floor {
-                let x = xb - travel * RISER_RUN;
-                points.extend([Vec3::new(x, yr, rz), Vec3::new(x, yb, rz)]);
-            }
-            if !through {
-                points.push(Vec3::new(xb, yb, rz));
-            }
-        } else {
-            // A desire path, on one floor: a corner wherever a column meets a row.
-            for k in 1..n {
-                points.push(if lines[k].along_x {
-                    Vec3::new(at[k - 1], ya, at[k])
-                } else {
-                    Vec3::new(at[k], ya, at[k - 1])
-                });
+        // Both columns in one tray at one place: the route runs straight along it from port
+        // to port, never out to the row and back.
+        let through = n == 3 && ta.floor == tb.floor && (xa - xb).abs() < EPS;
+        let plane = |line: Line| floor_y(line.floor) + LIFT;
+        // Which way a row runs between the columns either side of it.
+        let travel = |from: f32, to: f32| if to + EPS < from { -1.0 } else { 1.0 };
+        for k in (1..n).filter(|_| !through) {
+            let (prev, next) = (lines[k - 1], lines[k]);
+            // A corner wherever a column meets a row. Where the two lie on different floors,
+            // a riser climbs between them on the row's line, a riser's run from the column.
+            if next.along_x {
+                let corner = Vec3::new(at[k - 1], plane(prev), at[k]);
+                points.push(corner);
+                if prev.floor != next.floor {
+                    let riser = at[k - 1] + travel(at[k - 1], at[k + 1]) * RISER_RUN;
+                    points.extend([
+                        Vec3::new(riser, plane(prev), at[k]),
+                        Vec3::new(riser, plane(next), at[k]),
+                    ]);
+                }
+            } else {
+                if prev.floor != next.floor {
+                    let riser = at[k] - travel(at[k - 2], at[k]) * RISER_RUN;
+                    points.extend([
+                        Vec3::new(riser, plane(prev), at[k - 1]),
+                        Vec3::new(riser, plane(next), at[k - 1]),
+                    ]);
+                }
+                points.push(Vec3::new(at[k], plane(next), at[k - 1]));
             }
         }
         points.extend([
@@ -638,11 +641,15 @@ pub fn route(
     relations: &[Relation],
     style: Style,
 ) -> Routing {
+    // Parallel trays that would run into each other merge on the tray plane; with levels
+    // their buses conflict and take different levels instead, and stay on their own gap
+    // lines, where no tower stands.
+    let rounds = if style.levels { 0 } else { MERGE_ROUNDS };
     let plan = Plan::new(
         towers,
         relations,
         style.trunk_at.max(2),
-        MERGE_ROUNDS,
+        rounds,
         style.bundling,
     );
     let mut strands: Vec<Strand> = (0..plan.routes.len()).map(|i| plan.strand(i)).collect();
