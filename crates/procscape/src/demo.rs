@@ -22,6 +22,7 @@ use crate::{
     details::{Details, DetailsSlot},
     link::LinkCommand,
     palette,
+    routes::{Kind, Relation},
     slots::Layout,
     towers::{FeedEvent, TowerSpec},
 };
@@ -72,7 +73,7 @@ impl Machine {
     }
 }
 
-fn machine() -> Vec<Node> {
+pub(crate) fn machine() -> Vec<Node> {
     let mut m = Machine { nodes: Vec::new() };
     let init = m.add(None, "systemd");
     let kthreadd = m.add(None, "kthreadd");
@@ -350,6 +351,91 @@ fn record(node: &Node, session: bool, regions: Option<Vec<Region>>) -> ProcessRe
     }
 }
 
+/// Synthetic relations among the demo's processes, shaped like a desktop's: buses to the
+/// message brokers, the compositor's clients, audio, a browser's children and shells' pipes.
+pub(crate) fn relations(nodes: &[Node]) -> Vec<Relation> {
+    let named = |name: &str| -> Vec<ProcessId> {
+        nodes
+            .iter()
+            .filter(|n| n.name == name)
+            .map(|n| n.id)
+            .collect()
+    };
+    let first = |name: &str| named(name).first().copied();
+    let children = |parent: ProcessId| {
+        nodes
+            .iter()
+            .filter(move |n| n.parent == Some(parent))
+            .map(|n| n.id)
+    };
+    let mut out = Vec::new();
+    let mut link = |a: Option<ProcessId>, b: Option<ProcessId>, kind: Kind| {
+        if let (Some(a), Some(b)) = (a, b) {
+            out.push(Relation { a, b, kind });
+        }
+    };
+    let init = first("systemd");
+    let brokers = named("dbus-broker");
+    if let (Some(init), Some(&system_bus)) = (init, brokers.first()) {
+        for service in children(init).filter(|&s| s != system_bus).take(10) {
+            link(Some(system_bus), Some(service), Kind::Unix);
+        }
+    }
+    let journald = first("systemd-journald");
+    for name in [
+        "NetworkManager",
+        "sshd",
+        "polkitd",
+        "udisksd",
+        "containerd",
+        "sddm",
+    ] {
+        link(journald, first(name), Kind::Unix);
+    }
+    let user = named("systemd").get(1).copied();
+    if let (Some(user), Some(&session_bus)) = (user, brokers.get(1)) {
+        for service in children(user).filter(|&s| s != session_bus) {
+            link(Some(session_bus), Some(service), Kind::Unix);
+        }
+    }
+    let kwin = first("kwin_wayland");
+    for name in ["Xwayland", "plasmashell", "chrome", "code"] {
+        link(kwin, first(name), Kind::Unix);
+        link(kwin, first(name), Kind::Shared);
+    }
+    for konsole in named("konsole") {
+        link(kwin, Some(konsole), Kind::Unix);
+        for zsh in children(konsole) {
+            link(Some(konsole), Some(zsh), Kind::Pipe);
+            for tool in children(zsh) {
+                link(Some(zsh), Some(tool), Kind::Pipe);
+            }
+        }
+    }
+    let pipewire = first("pipewire");
+    for name in ["wireplumber", "chrome", "kwin_wayland", "plasmashell"] {
+        link(pipewire, first(name), Kind::Unix);
+    }
+    link(pipewire, first("chrome"), Kind::Shared);
+    if let Some(chrome) = first("chrome") {
+        for child in children(chrome).step_by(5) {
+            link(Some(chrome), Some(child), Kind::Unix);
+        }
+        link(Some(chrome), first("NetworkManager"), Kind::Inet);
+    }
+    if let Some(code) = first("code") {
+        for child in children(code).step_by(6) {
+            link(Some(code), Some(child), Kind::Pipe);
+        }
+    }
+    for cargo in named("cargo") {
+        link(Some(cargo), first("containerd"), Kind::Inet);
+    }
+    link(first("sshd"), first("NetworkManager"), Kind::Inet);
+    link(first("avahi-daemon"), first("NetworkManager"), Kind::Inet);
+    out
+}
+
 /// Sends one reset holding the whole demo machine, then answers selections on `commands`
 /// with details into `slot` until every sender of `commands` is gone.
 pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCommand>) {
@@ -398,6 +484,7 @@ pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCo
     let _ = tx.send(FeedEvent::Reset(towers));
     let _ = tx.send(FeedEvent::Floors(placement.upper_floors()));
     let _ = tx.send(FeedEvent::Families(families));
+    let _ = tx.send(FeedEvent::Relations(relations(&nodes)));
 
     let records: HashMap<ProcessId, ProcessRecord> = nodes
         .iter()

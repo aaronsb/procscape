@@ -1,0 +1,322 @@
+//! Buses between towers (SPEC §9, ADR-301): routes every known relation, sweeps each into
+//! one band with rounded bends, and draws the bands of each kind and category as one mesh of
+//! the shared faceted material, with the trays' rails as thin boxes.
+
+use std::collections::HashMap;
+
+use bevy::{
+    asset::RenderAssetUsages,
+    mesh::{Indices, MeshTag, PrimitiveTopology},
+    prelude::*,
+};
+
+use crate::{
+    faceted::{self, Faceted},
+    palette,
+    routes::{self, Endpoint, Group, Kind, Relation, TRUNK_AT},
+    sweep::MeshData,
+    towers::{FeedApplied, Tower},
+};
+
+/// Margin of a tower's selection box around its widest box; a bus ends on that box.
+const BOX_MARGIN: f32 = 0.3;
+/// How far a bus's color is drawn toward the floor, so buses stay quiet under the towers.
+const MUTE: f32 = 0.45;
+
+/// The relations to draw; the feed sets them.
+#[derive(Resource, Default, PartialEq)]
+pub struct Relations(pub Vec<Relation>);
+
+/// How buses are drawn: groups this large sharing a port or a stretch of tray collapse into
+/// one ruled trunk, a level of detail for processes with more buses than the scene can show
+/// one by one.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BusStyle {
+    /// The trunk threshold.
+    pub trunk_at: usize,
+}
+
+impl Default for BusStyle {
+    fn default() -> Self {
+        Self { trunk_at: TRUNK_AT }
+    }
+}
+
+/// Marks an entity drawing buses or rails.
+#[derive(Component)]
+struct Bus;
+
+/// Keeps the buses in step with the towers and relations.
+pub struct BusPlugin;
+
+impl Plugin for BusPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Relations>()
+            .init_resource::<BusStyle>()
+            .add_systems(Update, follow.after(FeedApplied));
+    }
+}
+
+/// The color of a bus of `group` as sRGB bytes. Kinds differ in brightness until their
+/// patterns are drawn.
+fn color((kind, category): Group) -> [u8; 3] {
+    let c = palette::CATEGORIES[category % palette::CATEGORIES.len()];
+    let lift = match kind {
+        Kind::Unix => 0.0,
+        Kind::Pipe => 0.1,
+        Kind::Inet => 0.2,
+        Kind::Shared => -0.1,
+    };
+    let [r, g, b, _] = c
+        .mix(&palette::FLOOR, (MUTE - lift).clamp(0.0, 1.0))
+        .to_srgba()
+        .to_u8_array();
+    [r, g, b]
+}
+
+fn mesh(data: MeshData) -> Mesh {
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, data.positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, data.normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, data.uvs)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, data.lanes)
+    .with_inserted_indices(Indices::U32(data.indices))
+}
+
+/// Reroutes everything when a tower, the relations or the style change. Routing is a global
+/// pass over every relation (ADR-301 consequences); the meshes are simply rebuilt.
+#[allow(clippy::too_many_arguments)]
+fn follow(
+    mut commands: Commands,
+    faceted: Res<Faceted>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    relations: Res<Relations>,
+    style: Res<BusStyle>,
+    towers: Query<&Tower>,
+    changed: Query<(), Changed<Tower>>,
+    existing: Query<Entity, With<Bus>>,
+) {
+    if !relations.is_changed() && !style.is_changed() && changed.is_empty() {
+        return;
+    }
+    for entity in &existing {
+        commands.entity(entity).despawn();
+    }
+    let ends: HashMap<_, _> = towers
+        .iter()
+        .map(|t| {
+            (
+                t.id,
+                Endpoint {
+                    at: Vec3::new(t.at.at.x, 0.0, t.at.at.y),
+                    floor: t.at.floor,
+                    half: t.width * 0.5 + BOX_MARGIN,
+                    top: t.height + BOX_MARGIN,
+                    category: t.category,
+                },
+            )
+        })
+        .collect();
+    let routing = routes::route(&ends, &relations.0, style.trunk_at);
+    let mut groups: HashMap<Group, MeshData> = HashMap::new();
+    for strand in &routing.strands {
+        groups.entry(strand.group).or_default().sweep(
+            &strand.points,
+            &strand.counts,
+            &strand.radii,
+        );
+    }
+    for (group, data) in groups {
+        commands.spawn((
+            Bus,
+            Mesh3d(meshes.add(mesh(data))),
+            MeshMaterial3d(faceted.solid.clone()),
+            MeshTag::new(faceted::tag_value(color(group), 0)),
+            Transform::IDENTITY,
+        ));
+    }
+    let [r, g, b, _] = palette::GRID.to_srgba().to_u8_array();
+    for rail in routing.rails {
+        commands.spawn((
+            Bus,
+            Mesh3d(faceted.cube.clone()),
+            MeshMaterial3d(faceted.solid.clone()),
+            MeshTag::new(faceted::tag_value([r, g, b], 0)),
+            Transform::from_translation(rail.centre).with_scale(rail.size),
+        ));
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+mod tests {
+    use super::*;
+    use crate::{demo, sweep};
+    use procscape_layout::Placement;
+
+    /// The demo's scene as routing sees it, every tower a nominal size.
+    fn demo_scene() -> (
+        HashMap<procscape_protocol::ProcessId, Endpoint>,
+        Vec<Relation>,
+    ) {
+        let nodes = demo::machine();
+        let placement = Placement::full(&nodes);
+        let ends = nodes
+            .iter()
+            .filter_map(|n| {
+                let spot = placement.spot(n.id)?;
+                Some((
+                    n.id,
+                    Endpoint {
+                        at: Vec3::new(spot.at.x, 0.0, spot.at.y),
+                        floor: spot.floor,
+                        half: 1.1 + BOX_MARGIN,
+                        top: 8.0 + BOX_MARGIN,
+                        category: n.category,
+                    },
+                ))
+            })
+            .collect();
+        (ends, demo::relations(&nodes))
+    }
+
+    /// A cross-section of a swept band: where, its axes, how wide and thick, and whose.
+    #[derive(Clone, Copy)]
+    struct Probe {
+        at: Vec3,
+        along: Vec3,
+        across: Vec3,
+        up: Vec3,
+        width: f32,
+        height: f32,
+        lanes: u32,
+        strand: usize,
+        group: Group,
+    }
+
+    /// Spacing of probes along a band.
+    const STEP: f32 = 0.05;
+
+    /// Every swept band, cut into cross-sections every few centimetres.
+    fn probes(routing: &routes::Routing) -> Vec<Probe> {
+        let mut out = Vec::new();
+        for (i, strand) in routing.strands.iter().enumerate() {
+            let samples = sweep::samples(&strand.points, &strand.counts, &strand.radii);
+            let frames = sweep::frames(&samples);
+            for (w, f) in samples.windows(2).zip(frames.windows(2)) {
+                let (a, b) = (w[0], w[1]);
+                // Two corners meeting on a short segment share a sample; nothing lies between.
+                if a.at.distance(b.at) < 1e-4 {
+                    continue;
+                }
+                let steps = (a.at.distance(b.at) / STEP).ceil().max(1.0) as u32;
+                for k in 0..steps {
+                    let t = k as f32 / steps as f32;
+                    out.push(Probe {
+                        at: a.at.lerp(b.at, t),
+                        along: (b.at - a.at).normalize(),
+                        across: f[0].0.lerp(f[1].0, t).normalize(),
+                        up: f[0].1.lerp(f[1].1, t).normalize(),
+                        width: a.width + (b.width - a.width) * t,
+                        height: a.height + (b.height - a.height) * t,
+                        lanes: a.lanes.max(b.lanes),
+                        strand: i,
+                        group: strand.group,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// Pairs of cross-sections from different buses that overlap: a point across one lies
+    /// inside the other's band, measured along that band's own axes. Buses that share a
+    /// trunk anywhere run inside one another there and part where one branches off, so
+    /// trunk mates are not compared.
+    fn collisions(probes: &[Probe]) -> Vec<(Probe, Probe)> {
+        let cell = |v: Vec3| ((v.x / 1.5).floor() as i32, (v.z / 1.5).floor() as i32);
+        let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        for (i, p) in probes.iter().enumerate() {
+            grid.entry(cell(p.at)).or_default().push(i);
+        }
+        // A point of `p`'s cross-section, `a` across it and `u` through it, inside `q`.
+        let inside = |p: &Probe, a: f32, u: f32, q: &Probe| {
+            let d = p.at + p.across * a + p.up * u - q.at;
+            d.dot(q.across).abs() < q.width * 0.5 - 1e-3
+                && d.dot(q.along).abs() < STEP * 0.5
+                && d.dot(q.up).abs() < q.height * 0.5 - 1e-3
+        };
+        let mut mates = std::collections::HashSet::new();
+        for p in probes.iter().filter(|p| p.lanes > 1) {
+            for &j in grid.get(&cell(p.at)).map_or(&[][..], Vec::as_slice) {
+                let q = probes[j];
+                if q.strand != p.strand && q.group == p.group && q.at.distance(p.at) < STEP {
+                    mates.insert((p.strand.min(q.strand), p.strand.max(q.strand)));
+                }
+            }
+        }
+        let mut hits = Vec::new();
+        for p in probes {
+            let (cx, cz) = cell(p.at);
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    for &j in grid.get(&(cx + dx, cz + dz)).map_or(&[][..], Vec::as_slice) {
+                        let q = probes[j];
+                        if q.strand == p.strand
+                            || mates.contains(&(p.strand.min(q.strand), p.strand.max(q.strand)))
+                        {
+                            continue;
+                        }
+                        let hit = (0..5).any(|k| {
+                            let a = (k as f32 / 4.0 - 0.5) * (p.width - 2e-3);
+                            [-0.5, 0.0, 0.5]
+                                .into_iter()
+                                .any(|u| inside(p, a, u * (p.height - 2e-3), &q))
+                        });
+                        if hit {
+                            hits.push((*p, q));
+                        }
+                    }
+                }
+            }
+        }
+        hits
+    }
+
+    #[test]
+    fn should_keep_every_bus_clear_of_every_other_in_the_demo_scene() {
+        let (ends, relations) = demo_scene();
+        // With trunks off, a port's floor run can lie along another bus's lane (#46).
+        for trunk_at in [routes::TRUNK_AT, 3] {
+            let routing = routes::route(&ends, &relations, trunk_at);
+            assert_eq!(
+                routing.strands.len(),
+                relations.len(),
+                "every demo relation is routed"
+            );
+            let hits = collisions(&probes(&routing));
+            let shown: Vec<String> = hits
+                .iter()
+                .take(5)
+                .map(|(p, q)| {
+                    format!(
+                        "strands {} and {} at {:?} / {:?}",
+                        p.strand, q.strand, p.at, q.at
+                    )
+                })
+                .collect();
+            assert!(
+                hits.is_empty(),
+                "trunk_at {trunk_at}: {} overlaps, e.g. {shown:#?}",
+                hits.len()
+            );
+        }
+    }
+}

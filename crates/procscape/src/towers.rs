@@ -27,10 +27,12 @@ use procscape_layout::{FLOOR_HEIGHT, Family, Spot, UpperFloor};
 use procscape_protocol::ProcessId;
 
 use crate::{
+    buses::Relations,
     camera::OrbitCamera,
     cards::Card,
     faceted::{Faceted, FacetedMaterial},
     hulls::Families,
+    routes::Relation,
     scene::FloorBounds,
     slabs::UpperFloors,
     slots::Stack,
@@ -76,6 +78,8 @@ pub enum FeedEvent {
     Floors(Vec<UpperFloor>),
     /// The families, after a layout or when membership changes.
     Families(Vec<Family>),
+    /// Every relation between processes, whenever any changes.
+    Relations(Vec<Relation>),
 }
 
 /// The channel a feed writes into.
@@ -324,6 +328,7 @@ fn apply_feed(
     mut bounds: ResMut<FloorBounds>,
     mut floors: ResMut<UpperFloors>,
     mut families: ResMut<Families>,
+    mut relations: ResMut<Relations>,
     mut roots: Roots,
     mut boxes: Boxes,
     mut names: Query<&mut Name, With<Tower>>,
@@ -368,6 +373,10 @@ fn apply_feed(
             }
             Ok(FeedEvent::Families(list)) => {
                 families.set_if_neq(Families(list));
+                continue;
+            }
+            Ok(FeedEvent::Relations(list)) => {
+                relations.set_if_neq(Relations(list));
                 continue;
             }
             Err(TryRecvError::Empty | TryRecvError::Disconnected) => return,
@@ -540,7 +549,8 @@ mod tests {
             })
             .init_resource::<FloorBounds>()
             .init_resource::<UpperFloors>()
-            .init_resource::<Families>();
+            .init_resource::<Families>()
+            .init_resource::<crate::buses::Relations>();
         for events in batches {
             for e in events {
                 tx.send(e).unwrap();
