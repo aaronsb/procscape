@@ -177,7 +177,10 @@ pub enum FdState {
     Cut,
     /// The descriptor table could not be read.
     Unreadable,
-    /// The process started after the last scan.
+    /// No scan has read the descriptors since the process started or changed: it started,
+    /// became the user's own, or had its stored descriptors dropped (after an exec, an
+    /// identity change or the cap on what is stored), and no scan since produced its ends,
+    /// as one cut short by its operation budget does not. Its other counts stand.
     NotYetRead,
 }
 
