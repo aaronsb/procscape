@@ -20,6 +20,15 @@ observable:
 agent:
   name: claude
   model: claude-opus-5-5
+considered:
+  - operator: advisor
+    said: "Yes, provisional: your own processes first under every cap, as long as each left-out link stays counted on its ends and #61's privileged run sets the per-process cap so the system bus is not cut at normal scale."
+    via: skeptic subagent (claude-opus-5-5) as advisor during the operator's overnight /goal run, 2026-10-15, judging quotes in ADR-200, ADR-400 and ADR-401
+    covers: [own-first]
+  - operator: advisor
+    said: "Yes, acceptable: under --conceal, pair only among my own processes, and let a link into a namespace only other users are in count as off-host; its tooltip should say 'off host, or a namespace not read'."
+    via: skeptic subagent (claude-opus-5-5) as advisor during the operator's overnight /goal run, 2026-10-15, judging quotes in ADR-200, ADR-400 and ADR-401
+    covers: [conceal]
 status: proposed
 date: 2026-10-15
 deciders:
