@@ -162,19 +162,19 @@
 <text x="520.4" y="808.8" font-size="17.6" fill="#d8dee6">unplaced socket</text>
 <text x="520.4" y="832.8" font-size="17.6" fill="#d8dee6">off host ×37</text>
 <text x="262.8" y="531.2" font-size="17.6" fill="#d8dee6" font-weight="bold">Strata</text>
-<rect x="263.6" y="542.4" width="14.4" height="14.4" fill="none" stroke="#9aa6b2" stroke-width="1.6"/>
+<rect x="263.6" y="542.4" width="14.4" height="14.4" fill="none" stroke="#1c3c4c" stroke-width="1.6"/>
 <text x="291.6" y="556" font-size="17.6" fill="#666666">sky</text>
-<rect x="263.6" y="566.4" width="14.4" height="14.4" fill="none" stroke="#9aa6b2" stroke-width="1.6"/>
+<rect x="263.6" y="566.4" width="14.4" height="14.4" fill="none" stroke="#1c3c4c" stroke-width="1.6"/>
 <text x="291.6" y="580" font-size="17.6" fill="#666666">horizon</text>
-<rect x="263.6" y="590.4" width="14.4" height="14.4" fill="#1c3c4c" stroke="#9aa6b2" stroke-width="1.6"/>
+<rect x="263.6" y="590.4" width="14.4" height="14.4" fill="#020609" stroke="#1c3c4c" stroke-width="1.6"/>
 <text x="291.6" y="604" font-size="17.6" fill="#d8dee6">ground</text>
-<rect x="263.6" y="614.4" width="14.4" height="14.4" fill="none" stroke="#9aa6b2" stroke-width="1.6"/>
+<rect x="263.6" y="614.4" width="14.4" height="14.4" fill="none" stroke="#1c3c4c" stroke-width="1.6"/>
 <text x="291.6" y="628" font-size="17.6" fill="#666666">machine</text>
-<rect x="263.6" y="638.4" width="14.4" height="14.4" fill="none" stroke="#9aa6b2" stroke-width="1.6"/>
+<rect x="263.6" y="638.4" width="14.4" height="14.4" fill="none" stroke="#1c3c4c" stroke-width="1.6"/>
 <text x="291.6" y="652" font-size="17.6" fill="#666666">storage</text>
-<rect x="263.6" y="662.4" width="14.4" height="14.4" fill="none" stroke="#9aa6b2" stroke-width="1.6"/>
+<rect x="263.6" y="662.4" width="14.4" height="14.4" fill="none" stroke="#1c3c4c" stroke-width="1.6"/>
 <text x="291.6" y="676" font-size="17.6" fill="#666666">bedrock</text>
-<text x="262.8" y="698.4" font-size="16.0" fill="#666666" font-style="italic">dimmed: not yet collected</text>
+<text x="262.8" y="698.4" font-size="16.0" fill="#666666" font-style="italic">dimmed: not yet drawn</text>
 <line x1="258.8" y1="340.8" x2="230" y2="325.8" stroke="#5f7584" stroke-width="1"/>
 <circle cx="258.8" cy="340.8" r="2.2" fill="#5f7584"/>
 <text x="226" y="330" font-size="12" fill="#d8dee6" text-anchor="end">Processes: the 13</text>
@@ -207,8 +207,7 @@
 <circle cx="258.8" cy="611.2" r="2.2" fill="#5f7584"/>
 <text x="226" y="600" font-size="12" fill="#d8dee6" text-anchor="end">Strata: the 6 levels from</text>
 <text x="226" y="615.6" font-size="12" fill="#d8dee6" text-anchor="end">sky to bedrock (ADR-308),</text>
-<text x="226" y="631.2" font-size="12" fill="#d8dee6" text-anchor="end">dimmed where not yet</text>
-<text x="226" y="646.8" font-size="12" fill="#d8dee6" text-anchor="end">collected</text>
+<text x="226" y="631.2" font-size="12" fill="#d8dee6" text-anchor="end">dimmed where not yet drawn</text>
 <rect x="16" y="883.6" width="968" height="246" rx="6" fill="#06121a" stroke="#1c3c4c"/>
 <text x="30" y="905.6" font-size="14" fill="#d8dee6" font-weight="bold">Processes</text>
 <text x="30" y="924.6" font-size="12" fill="#8a9aa8">A process's category colours its tower's lid and label in full, and tints its cards.</text>
@@ -2476,17 +2475,17 @@
 <text x="376" y="2432.9" font-size="4.6" fill="#d8dee6">unplaced socket</text>
 <text x="376" y="2439.2" font-size="4.6" fill="#d8dee6">off host ×37</text>
 <text x="308.4" y="2360" font-size="4.6" fill="#d8dee6" font-weight="bold">Strata</text>
-<rect x="308.61" y="2362.92" width="3.78" height="3.78" fill="none" stroke="#9aa6b2" stroke-width="0.42"/>
+<rect x="308.61" y="2362.92" width="3.78" height="3.78" fill="none" stroke="#1c3c4c" stroke-width="0.42"/>
 <text x="316" y="2366.5" font-size="4.6" fill="#666666">sky</text>
-<rect x="308.61" y="2369.22" width="3.78" height="3.78" fill="none" stroke="#9aa6b2" stroke-width="0.42"/>
+<rect x="308.61" y="2369.22" width="3.78" height="3.78" fill="none" stroke="#1c3c4c" stroke-width="0.42"/>
 <text x="316" y="2372.8" font-size="4.6" fill="#666666">horizon</text>
-<rect x="308.61" y="2375.52" width="3.78" height="3.78" fill="#1c3c4c" stroke="#9aa6b2" stroke-width="0.42"/>
+<rect x="308.61" y="2375.52" width="3.78" height="3.78" fill="#020609" stroke="#1c3c4c" stroke-width="0.42"/>
 <text x="316" y="2379.1" font-size="4.6" fill="#d8dee6">ground</text>
-<rect x="308.61" y="2381.82" width="3.78" height="3.78" fill="none" stroke="#9aa6b2" stroke-width="0.42"/>
+<rect x="308.61" y="2381.82" width="3.78" height="3.78" fill="none" stroke="#1c3c4c" stroke-width="0.42"/>
 <text x="316" y="2385.4" font-size="4.6" fill="#666666">machine</text>
-<rect x="308.61" y="2388.12" width="3.78" height="3.78" fill="none" stroke="#9aa6b2" stroke-width="0.42"/>
+<rect x="308.61" y="2388.12" width="3.78" height="3.78" fill="none" stroke="#1c3c4c" stroke-width="0.42"/>
 <text x="316" y="2391.7" font-size="4.6" fill="#666666">storage</text>
-<rect x="308.61" y="2394.42" width="3.78" height="3.78" fill="none" stroke="#9aa6b2" stroke-width="0.42"/>
+<rect x="308.61" y="2394.42" width="3.78" height="3.78" fill="none" stroke="#1c3c4c" stroke-width="0.42"/>
 <text x="316" y="2398" font-size="4.6" fill="#666666">bedrock</text>
-<text x="308.4" y="2403.9" font-size="4.2" fill="#666666" font-style="italic">dimmed: not yet collected</text>
+<text x="308.4" y="2403.9" font-size="4.2" fill="#666666" font-style="italic">dimmed: not yet drawn</text>
 </svg>

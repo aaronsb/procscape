@@ -7,7 +7,7 @@ from .values import (
     LEGEND_MARGIN, LEGEND_SWATCH, LID_HEIGHT, LID_OVERHANG, LIFT, MARK, MARKS, MARK_GROUND,
     MAX_CARDS, MAX_WIDTH, MIB, MIN_CARD_HEIGHT, MIN_WIDTH, NOMINAL_HEIGHT, OUTLINE_LIFT,
     OUTLINE_MARGIN, PAGE, PANEL_EDGE, PATTERN_NAMES, RESERVATION_BYTES, ROLE, ROLES, SOLID_HEIGHT,
-    STRATUM_NAMES, TEXT, TOWER_CAP, NOT_COLLECTED,
+    NOT_DRAWN, STRATUM_NAMES, TEXT, TOWER_CAP,
 )
 from .colour import bus_colour, card_colour
 from .svg import Svg, View, callout, frac, frame, g, header, pct, size_text, wrap
@@ -340,7 +340,7 @@ def sheet_legend():
         "Terminals": (wrap("Terminals: each class's end-piece, then the landscape's connections off the host",
                            190, 12), 700),
         "Strata": (wrap(f"Strata: the {len(STRATUM_NAMES)} levels from sky to bedrock (ADR-308), dimmed where "
-                        f"{NOT_COLLECTED}", 190, 12), 600),
+                        f"{NOT_DRAWN}", 190, 12), 600),
     }
     for title, (rows, ty) in notes.items():
         cx, top, bottom = places[title]

@@ -1,4 +1,4 @@
-//! Colors from SPEC §6, §8 and §13.
+//! Colors from SPEC §6, §8 and §13, and the strata frame's steel (ADR-308).
 
 use std::collections::HashMap;
 
@@ -33,6 +33,10 @@ pub const CATEGORIES: [Color; 13] = [
     Color::srgb_u8(0x8b, 0xe9, 0xfd), // apps
     Color::srgb_u8(0xbe, 0xf6, 0xe8), // other
 ];
+
+/// The neutral for what no category classifies: the strata frame's labels and plates
+/// (ADR-308).
+pub const STEEL: Color = Color::srgb_u8(0x9a, 0xa6, 0xb2);
 
 /// Slabs under stacked floors: a shade above the floor so they read against it.
 pub const SLAB: Color = Color::srgb_u8(0x10, 0x26, 0x33);

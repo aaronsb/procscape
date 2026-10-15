@@ -5,12 +5,13 @@
 //! Labels are drawn in screen space with egui each frame. A process label fades out between
 //! 90 and 140 units from the camera; a tower inside a hull shows its label only within 45,
 //! since the hull's label names it. Hull labels reach farther, and stratum labels never fade,
-//! though one the floor hides from above is not drawn. A terminal is labelled within
-//! 45 of the camera, and every terminal of the selected process at any distance. The selected
-//! tower's label is always drawn in full and placed first, then its terminals'. Otherwise
-//! process and hull labels are placed before terminal labels, and among each nearer labels
-//! win: a label that would overlap one already placed is skipped, and the same text is drawn
-//! at most once per 120 pixels.
+//! though one the floor hides from above, or too wide for the view, is not drawn. A terminal
+//! is labelled within 45 of the camera, and every terminal of the selected process at any
+//! distance. The selected tower's label is always drawn in full and placed first, then its
+//! terminals'. Otherwise process and hull labels are placed before terminal labels, and the
+//! strata frame's after every other, so the frame never displaces a label; among each, nearer
+//! labels win: a label that would overlap one already placed is skipped, and the same text is
+//! drawn at most once per 120 pixels.
 //!
 //! Text is laid out without a color, so egui's layout cache keeps each galley across frames
 //! while the fade changes; the color and fade are applied when painting.
@@ -55,9 +56,8 @@ const TOWER_FONT: f32 = 12.0;
 const HULL_FONT: f32 = 14.0;
 const TERMINAL_FONT: f32 = 11.0;
 const STRATUM_FONT: f32 = 14.0;
-/// A stratum's label stands at a corner at least this far inside the view, across and up or
-/// down, so the label centred on it reads whole.
-const STRATUM_INSET: Vec2 = Vec2::new(200.0, 30.0);
+/// Space a stratum's label keeps from every edge of the view.
+const STRATUM_EDGE_PX: f32 = 12.0;
 
 /// Draws the labels every frame.
 pub struct LabelPlugin;
@@ -77,13 +77,15 @@ impl Plugin for LabelPlugin {
 }
 
 /// Which labels are placed first, in order: the selected tower's, its terminals', every
-/// other process and hull label, then every other terminal's.
+/// other process and hull label, every other terminal's, then the strata frame's, so the
+/// frame never displaces a label of the scene's objects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Tier {
     SelectedTower,
     SelectedTerminals,
     Landscape,
     Terminals,
+    Frame,
 }
 
 /// When a label is placed: by its tier, then nearest first.
@@ -184,6 +186,15 @@ fn terminal_label(distance: f32, selected: bool) -> Option<Depth> {
     })
 }
 
+/// Where a stratum label's anchor, its bottom centre, may stand for a label of `size` to
+/// read whole inside `viewport` with [`STRATUM_EDGE_PX`] to spare on every side; `None` when
+/// the viewport is too small for it.
+fn stratum_sight(viewport: Rect, size: Vec2) -> Option<Rect> {
+    let min = viewport.min + Vec2::new(size.x * 0.5, size.y) + STRATUM_EDGE_PX;
+    let max = viewport.max - Vec2::new(size.x * 0.5, 0.0) - STRATUM_EDGE_PX;
+    min.cmple(max).all().then_some(Rect { min, max })
+}
+
 fn text_hash(text: &str) -> u64 {
     let mut h = DefaultHasher::new();
     text.hash(&mut h);
@@ -222,6 +233,7 @@ fn draw(
     selected: Res<Selected>,
     bounds: Res<FloorBounds>,
     horizon: Res<HeldHorizon>,
+    frame_labels: Local<strata::Labels>,
     mut scratch: Local<Scratch>,
 ) -> Result {
     let Ok((camera, view)) = cameras.single() else {
@@ -244,6 +256,17 @@ fn draw(
     items.clear();
     slots.clear();
 
+    let layout = |text: &str, font: f32| {
+        let galley = ctx.fonts_mut(|f| {
+            f.layout_no_wrap(
+                text.to_owned(),
+                egui::FontId::proportional(font),
+                egui::Color32::PLACEHOLDER,
+            )
+        });
+        let size = Vec2::new(galley.size().x, galley.size().y) * zoom;
+        (galley, size)
+    };
     // `depth` orders placement.
     let mut consider =
         |text: &str, anchor: Vec3, depth: Depth, color: Color, alpha: f32, font: f32| {
@@ -253,14 +276,7 @@ fn draw(
             if !reach.contains(at) {
                 return;
             }
-            let galley = ctx.fonts_mut(|f| {
-                f.layout_no_wrap(
-                    text.to_owned(),
-                    egui::FontId::proportional(font),
-                    egui::Color32::PLACEHOLDER,
-                )
-            });
-            let size = Vec2::new(galley.size().x, galley.size().y) * zoom;
+            let (galley, size) = layout(text, font);
             let slot = Slot::new(at, size, depth, text_hash(text));
             if slot.rect.intersect(viewport).is_empty() {
                 return;
@@ -308,14 +324,14 @@ fn draw(
         }
     }
     let project = |p: Vec3| camera.world_to_viewport(view, p).ok();
-    let sight = Rect::from_corners(viewport.min + STRATUM_INSET, viewport.max - STRATUM_INSET);
-    for (text, anchor) in strata::labels(&bounds, horizon.0, eye, project, sight) {
+    let sight = |text: &str| stratum_sight(viewport, layout(text, STRATUM_FONT).1);
+    for (text, anchor) in frame_labels.placed(&bounds, horizon.0, eye, project, sight) {
         let anchor = anchor + Vec3::Y * LIFT;
         let depth = Depth {
-            tier: Tier::Landscape,
+            tier: Tier::Frame,
             distance: eye.distance(anchor),
         };
-        consider(&text, anchor, depth, strata::STEEL, 1.0, STRATUM_FONT);
+        consider(text, anchor, depth, palette::STEEL, 1.0, STRATUM_FONT);
     }
 
     place(slots, order, placed);
@@ -378,6 +394,60 @@ mod tests {
         assert_eq!(
             placed(&[slot("far", 10.0, 80.0), slot("near", 30.0, 20.0)]),
             [1]
+        );
+    }
+
+    #[test]
+    fn should_draw_a_tower_label_a_nearer_stratum_label_overlaps() {
+        let text = "machine · cores, memory, device nodes · not yet drawn";
+        let stratum = tiered(text, 20.0, Tier::Frame, 5.0);
+        let tower = slot("zsh", 30.0, 80.0);
+        let terminal = tiered(":443", 400.0, Tier::Terminals, 90.0);
+        assert_eq!(
+            placed(&[stratum, tower, terminal]),
+            [1, 2],
+            "the frame gives way"
+        );
+        let clear = tiered(text, 700.0, Tier::Frame, 5.0);
+        assert_eq!(
+            placed(&[clear, tower, terminal]),
+            [1, 2, 0],
+            "and is drawn last"
+        );
+    }
+
+    #[test]
+    fn should_stand_a_stratum_label_whole_inside_the_view_or_not_at_all() {
+        let view = Rect::new(0.0, 0.0, 1600.0, 900.0);
+        let label = Vec2::new(400.0, 17.0);
+        let edge = STRATUM_EDGE_PX;
+        assert_eq!(
+            stratum_sight(view, label),
+            Some(Rect::new(
+                200.0 + edge,
+                17.0 + edge,
+                1400.0 - edge,
+                900.0 - edge
+            ))
+        );
+        // At twice the zoom the label is twice the size, and stands further in.
+        assert_eq!(
+            stratum_sight(view, label * 2.0),
+            Some(Rect::new(
+                400.0 + edge,
+                34.0 + edge,
+                1200.0 - edge,
+                900.0 - edge
+            ))
+        );
+        // A view narrower than the label, or too short for it, has no room for it.
+        assert_eq!(
+            stratum_sight(Rect::new(0.0, 0.0, 410.0, 900.0), label),
+            None
+        );
+        assert_eq!(
+            stratum_sight(Rect::new(0.0, 0.0, 1600.0, 30.0), label),
+            None
         );
     }
 

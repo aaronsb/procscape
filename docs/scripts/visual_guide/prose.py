@@ -2,8 +2,8 @@
 tell when the prose and the viewer part."""
 
 from .values import (
-    ARROW_OFFSET, ARROW_PERIOD, DECK_PITCHES, HORIZON_CLEARANCE, HORIZON_PITCHES, MUTE, PLATE_ALPHA,
-    STRATUM_PITCH, TERM_LABEL_REACH, TERM_LINGER, TRUNK_AT,
+    ARROW_OFFSET, ARROW_PERIOD, DECK_PITCHES, HORIZON_CLEARANCE, HORIZON_PITCHES, MUTE, NOT_DRAWN,
+    PLATE_ALPHA, STRATUM_PITCH, TERM_LABEL_REACH, TERM_LINGER, TRUNK_AT,
 )
 from .svg import g, pct
 
@@ -15,6 +15,7 @@ PHRASES = [
      "ARROW_OFFSET, ARROW_PERIOD"),
     (f"holds its last count for {g(TERM_LINGER)} s", "TERM_LINGER"),
     (f"labelled within {g(TERM_LABEL_REACH)} of the camera", "TERM_LABEL_REACH"),
+    (f'every other label ends "{NOT_DRAWN}"', "NOT_DRAWN"),
     (f"steel at {pct(PLATE_ALPHA)}", "PLATE_ALPHA"),
     (f"the plates {g(STRATUM_PITCH)} apart: the machine's at −{g(STRATUM_PITCH)}, storage's at "
      f"−{g(2 * STRATUM_PITCH)} and bedrock's at −{g(3 * STRATUM_PITCH)}", "STRATUM_PITCH"),

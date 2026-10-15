@@ -1,11 +1,11 @@
-"""The Strata sheet: the frame ADR-308 draws around the landscape before anything is collected to
-stand in its strata, and the rules that set its heights."""
+"""The Strata sheet: the frame ADR-308 draws around the landscape before the viewer draws anything
+to stand in its strata, and the rules that set its heights."""
 
 import math
 from .values import (
-    COLLECTED, DECK_PITCHES, DIM, FLOOR, FLOOR_HEIGHT, FLOOR_MARGIN, GRID, GRID_CELL,
-    HORIZON_CLEARANCE, HORIZON_PITCHES, LABEL_LIFT, NOMINAL_HEIGHT, NOT_COLLECTED, OBJECT_BAND, PANEL,
-    PLATE_ALPHA, STEEL, STRATUM_FONT, STRATUM_HOLDS, STRATUM_INSET_X, STRATUM_INSET_Y, STRATUM_NAMES,
+    DECK_PITCHES, DIM, DRAWN, FLOOR, FLOOR_HEIGHT, FLOOR_MARGIN, GRID, GRID_CELL,
+    HORIZON_CLEARANCE, HORIZON_PITCHES, LABEL_LIFT, NOMINAL_HEIGHT, NOT_DRAWN, OBJECT_BAND, PANEL,
+    PLATE_ALPHA, STEEL, STRATUM_EDGE, STRATUM_FONT, STRATUM_HOLDS, STRATUM_NAMES,
     STRATUM_PITCH, TEXT, CAT,
 )
 from .colour import rgb, to_linear, to_srgb
@@ -45,7 +45,7 @@ def admit(held, floor):
 def label(name):
     """A stratum's label as strata.rs `label` writes it."""
     text = f"{name} · {HOLDS[name]}"
-    return text if name in COLLECTED else f"{text} · {NOT_COLLECTED}"
+    return text if name in DRAWN else f"{text} · {NOT_DRAWN}"
 
 
 def floor_extent(lo, hi):
@@ -112,7 +112,7 @@ def frame_view(svg, top):
          f"a plate for each stratum below the ground, {g(STRATUM_PITCH)} apart: the floor's extent in steel "
          f"at {pct(PLATE_ALPHA)}, outlined in grid colour, seen past the floor's near edges")
     note(v.p(x0, level("bedrock", 0), z1), top + 600,
-         "nothing stands on a plate: each stratum's objects are not yet collected")
+         f"nothing stands on a plate: each stratum's objects are {NOT_DRAWN}")
 
 
 def elevation(svg, ox, oy, s, held, floors, title, title_y):
@@ -246,13 +246,13 @@ def sheet_strata():
     svg = Svg(1000, 2000)
     header(svg, "Strata", [
         "Height orders the landscape from data at rest below to leaving the host above. The frame marks where "
-        "each stratum stands before anything is collected to stand in it; of the six, only the ground holds "
-        "anything yet (ADR-308)."])
+        "each stratum stands before the viewer draws anything to stand in it; of the six, only the ground "
+        "holds anything yet (ADR-308)."])
     top = 102
     frame(svg, 16, top, 968, 760, "The frame around a landscape",
           "Six processes on one floor (F = 0), heights to scale. Each stratum's label stands at the floor's "
-          f"rightmost corner in view, at least {g(STRATUM_INSET_X)} points in from either side and "
-          f"{g(STRATUM_INSET_Y)} from the top and bottom; one the floor hides from above is not drawn.")
+          f"rightmost corner in view, whole and {g(STRATUM_EDGE)} points clear of every edge, and gives way to "
+          "tower and hull labels; one the floor hides is not drawn.")
     frame_view(svg, top + 50)
     y = top + 772
     frame(svg, 16, y, 968, 430, "Heights in floor pitches",
@@ -270,7 +270,8 @@ def sheet_strata():
     y += 347
     strata = [grp for grp in legend_groups() if grp[1] == "Strata"]
     end = legend_strip(svg, y, "In the legend: Strata", strata, k=1.6, cols=3,
-                       note="Under the categories, top to bottom; a stratum not yet collected is dimmed beside an "
-                            "empty swatch. What each will hold is on its label in the scene.")
+                       note=f"Under the categories, top to bottom, outlined in grid colour as the scene outlines each level; "
+                            f"a stratum {NOT_DRAWN} is dimmed beside an empty swatch, and the ground's is filled in "
+                            "the floor's colour. What each will hold is on its label in the scene.")
     svg.h = end + 16
     return svg

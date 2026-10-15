@@ -205,16 +205,16 @@ STRATUM_HOLDS = [  # procscape-layout/src/strata.rs:fn holds
     "remote endpoints", "network interfaces", "processes", "cores, memory, device nodes",
     "disks, filesystems", "firmware, EFI variables, TPM",
 ]
-# Mirrored from procscape/src/strata.rs fn collected, not checked by drift.py: only the ground's
+# Mirrored from procscape/src/strata.rs fn drawn, not checked by drift.py: only the ground's
 # objects are drawn.
-COLLECTED = {"ground"}
-NOT_COLLECTED_TEXT = ["not yet collected"]  # procscape/src/strata.rs:NOT_COLLECTED[]
-NOT_COLLECTED = NOT_COLLECTED_TEXT[0]
-STEEL = "#9aa6b2"  # procscape/src/strata.rs:STEEL
+DRAWN = {"ground"}
+NOT_DRAWN_TEXT = ["not yet drawn"]  # procscape/src/strata.rs:NOT_DRAWN[]
+NOT_DRAWN = NOT_DRAWN_TEXT[0]
+# The neutral for what no category classifies: the strata frame, and ADR-303's terminals.
+STEEL = "#9aa6b2"  # procscape/src/palette.rs:STEEL
 PLATE_ALPHA = 0.04  # procscape/src/strata.rs:PLATE_ALPHA
 STRATUM_FONT = 14.0  # procscape/src/labels.rs:STRATUM_FONT
-STRATUM_INSET_X = 200.0  # procscape/src/labels.rs:STRATUM_INSET(0)
-STRATUM_INSET_Y = 30.0  # procscape/src/labels.rs:STRATUM_INSET(1)
+STRATUM_EDGE = 12.0  # procscape/src/labels.rs:STRATUM_EDGE_PX
 STRATA_DIM = "#666666"  # procscape/src/strata.rs:fn legend_rows/from_gray(grey)
 STRATA_NOTE_FONT = 10.0  # procscape/src/strata.rs:NOTE_FONT
 

@@ -1,13 +1,13 @@
-//! The strata frame (ADR-308): the level of each stratum of the landscape, drawn before anything is
-//! collected to stand in them.
+//! The strata frame (ADR-308): the level of each stratum of the landscape, drawn before the
+//! viewer draws anything to stand in them.
 //!
 //! The ground is today's floor. Above it the horizon is the floor's outline at the held
 //! horizon's height; the sky deck has no surface of its own, only its label, until clouds
 //! stand on it. Below it each stratum is a plate at its slab's top, the floor's extent
 //! drawn as a faint double-sided fill and an outline, so it shows from below in fly mode
 //! and through the gap past the floor's edge from above, while the floor stays opaque.
-//! Each stratum is labelled with its name and what it holds; one whose objects are not
-//! collected yet says so, and nothing stands in for them.
+//! Each stratum is labelled with its name and what it holds; one whose objects the viewer
+//! does not draw yet says so, and nothing stands in for them.
 //!
 //! The horizon and the deck follow [`Horizon`]: set at each [`FullLayout`] the feed
 //! announces, moved only when a newcomer comes within reach of the horizon.
@@ -22,39 +22,69 @@ use bevy_egui::egui;
 use procscape_layout::{Horizon, Stratum};
 
 use crate::{
-    palette,
+    palette::{self, STEEL},
     scene::FloorBounds,
     towers::{FeedApplied, FullLayout, Tower},
 };
 
-/// The neutral of objects no category classifies: the frame's labels and plates.
-pub const STEEL: Color = Color::srgb_u8(0x9a, 0xa6, 0xb2);
 /// Opacity of an empty stratum's plate.
 const PLATE_ALPHA: f32 = 0.04;
 /// Height of an outline over its plate.
 const OUTLINE_LIFT: f32 = 0.01;
-/// What an empty stratum's label and legend row say.
-pub const NOT_COLLECTED: &str = "not yet collected";
+/// What the label and legend row of a stratum whose objects are not drawn say. It holds
+/// whether or not the collector reads them, since the viewer is what draws them.
+pub const NOT_DRAWN: &str = "not yet drawn";
 /// Text size of the note under the legend's Strata rows.
 const NOTE_FONT: f32 = 10.0;
 
-/// Whether the viewer draws a stratum's objects yet. Only the ground's are collected; each
+/// Whether the viewer draws a stratum's objects yet. Only the ground's are drawn; each
 /// object family that is built turns its stratum on (ADR-308).
 #[must_use]
-pub fn collected(stratum: Stratum) -> bool {
+pub fn drawn(stratum: Stratum) -> bool {
     stratum == Stratum::Ground
 }
 
 /// A stratum's label, on one line so the strata's labels stack close: its name, what it
-/// holds, and that nothing is collected there yet when that is so.
+/// holds, and that nothing is drawn there yet when that is so.
 #[must_use]
-pub fn label(stratum: Stratum) -> String {
+fn label(stratum: Stratum) -> String {
     let mut text = format!("{} · {}", stratum.name(), stratum.holds());
-    if !collected(stratum) {
+    if !drawn(stratum) {
         text.push_str(" · ");
-        text.push_str(NOT_COLLECTED);
+        text.push_str(NOT_DRAWN);
     }
     text
+}
+
+/// Every stratum's label, written once and kept.
+pub struct Labels([(Stratum, String); 6]);
+
+impl Default for Labels {
+    fn default() -> Self {
+        Self(Stratum::ALL.map(|stratum| (stratum, label(stratum))))
+    }
+}
+
+impl Labels {
+    /// Each stratum's label and its anchor, for a camera at `eye` seeing through `project`.
+    /// `sight` gives the part of the view a label's anchor must stand in for the label to
+    /// read whole, or `None` when the view is too small for it. A stratum with no corner in
+    /// sight has none.
+    pub fn placed(
+        &self,
+        bounds: &FloorBounds,
+        held: Horizon,
+        eye: Vec3,
+        project: impl Fn(Vec3) -> Option<Vec2>,
+        sight: impl Fn(&str) -> Option<Rect>,
+    ) -> impl Iterator<Item = (&str, Vec3)> {
+        let floor = bounds.floor();
+        self.0.iter().filter_map(move |(stratum, text)| {
+            let view = sight(text)?;
+            let at = label_anchor(stratum.level(held.floor()), floor, eye, &project, view)?;
+            Some((text.as_str(), at))
+        })
+    }
 }
 
 /// The horizon as held now; the frame above the ground follows it.
@@ -230,47 +260,30 @@ fn label_anchor(
         .map(|(_, at)| at)
 }
 
-/// Each stratum's label and its anchor, for a camera at `eye` drawing into `view` through
-/// `project`; a stratum with no corner in sight has none.
-pub fn labels(
-    bounds: &FloorBounds,
-    held: Horizon,
-    eye: Vec3,
-    project: impl Fn(Vec3) -> Option<Vec2>,
-    view: Rect,
-) -> Vec<(String, Vec3)> {
-    let floor = bounds.floor();
-    Stratum::ALL
-        .into_iter()
-        .filter_map(|stratum| {
-            let at = label_anchor(stratum.level(held.floor()), floor, eye, &project, view)?;
-            Some((label(stratum), at))
-        })
-        .collect()
-}
-
-/// The legend's Strata rows: each stratum's name, top to bottom, those not collected yet
-/// dimmed beside an empty swatch, the outline the scene draws for them. What each holds is on
-/// its label in the scene.
+/// The legend's Strata rows: each stratum's name, top to bottom, outlined in grid colour as
+/// the scene outlines its level. The ground's swatch is filled in the floor's colour; those
+/// whose objects are not drawn yet are empty and dimmed. What each holds is on its label in
+/// the scene.
 pub fn legend_rows(ui: &mut egui::Ui) {
-    let [r, g, b, _] = STEEL.to_srgba().to_u8_array();
-    let steel = egui::Color32::from_rgb(r, g, b);
-    let [r, g, b, _] = palette::GRID.to_srgba().to_u8_array();
-    let grid = egui::Color32::from_rgb(r, g, b);
+    let egui_rgb = |color: Color| {
+        let [r, g, b, _] = color.to_srgba().to_u8_array();
+        egui::Color32::from_rgb(r, g, b)
+    };
+    let (grid, floor) = (egui_rgb(palette::GRID), egui_rgb(palette::FLOOR));
     let dim = egui::Color32::from_gray(0x66);
     ui.label(egui::RichText::new("Strata").strong().size(11.0));
     for stratum in Stratum::ALL {
-        let here = collected(stratum);
+        let here = drawn(stratum);
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
             let painter = ui.painter();
             if here {
-                painter.rect_filled(rect, 0.0, grid);
+                painter.rect_filled(rect, 0.0, floor);
             }
             painter.rect_stroke(
                 rect,
                 0.0,
-                egui::Stroke::new(1.0, steel),
+                egui::Stroke::new(1.0, grid),
                 egui::StrokeKind::Inside,
             );
             let text = egui::RichText::new(stratum.name()).size(11.0);
@@ -278,7 +291,7 @@ pub fn legend_rows(ui: &mut egui::Ui) {
         });
     }
     ui.label(
-        egui::RichText::new(format!("dimmed: {NOT_COLLECTED}"))
+        egui::RichText::new(format!("dimmed: {NOT_DRAWN}"))
             .size(NOTE_FONT)
             .italics()
             .color(dim),
@@ -288,6 +301,10 @@ pub fn legend_rows(ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::{
+        light::{NotShadowCaster, NotShadowReceiver},
+        render::render_resource::Face,
+    };
     use procscape_layout::{OBJECT_BAND, Point, Spot};
 
     fn spot(floor: u32) -> Spot {
@@ -303,18 +320,104 @@ mod tests {
     }
 
     #[test]
-    fn should_say_which_strata_are_not_collected_yet() {
-        assert_eq!(label(Stratum::Ground), "ground · processes");
+    fn should_label_each_stratum_saying_which_are_not_drawn_yet() {
+        let Labels(labels) = Labels::default();
         assert_eq!(
-            label(Stratum::Machine),
-            "machine · cores, memory, device nodes · not yet collected"
+            labels.map(|(_, text)| text),
+            [
+                "sky · remote endpoints · not yet drawn",
+                "horizon · network interfaces · not yet drawn",
+                "ground · processes",
+                "machine · cores, memory, device nodes · not yet drawn",
+                "storage · disks, filesystems · not yet drawn",
+                "bedrock · firmware, EFI variables, TPM · not yet drawn",
+            ]
         );
-        let empty: Vec<&str> = Stratum::ALL
-            .into_iter()
-            .filter(|&s| !collected(s))
-            .map(Stratum::name)
+    }
+
+    /// What the frame spawns and fits over a floor, the horizon held at floor 1: each part's
+    /// stratum, whether it is an outline, its mesh's topology, its height, and its scale.
+    #[test]
+    fn should_frame_the_floor_with_the_horizon_and_a_plate_under_each_level_below() {
+        let bounds = FloorBounds {
+            lo: Vec2::new(-30.0, -10.0),
+            hi: Vec2::new(50.0, 10.0),
+        };
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .insert_resource(bounds)
+            .insert_resource(HeldHorizon(Horizon::laid_out(1)))
+            .add_systems(Startup, spawn_frame)
+            .add_systems(Update, fit_frame);
+        app.update();
+
+        let world = app.world_mut();
+        let mut parts: Vec<_> = world
+            .query::<(
+                &FramePart,
+                &Mesh3d,
+                &MeshMaterial3d<StandardMaterial>,
+                &Transform,
+                Has<NotShadowCaster>,
+                Has<NotShadowReceiver>,
+            )>()
+            .iter(world)
+            .map(|(part, mesh, material, t, no_cast, no_take)| {
+                let meshes = world.resource::<Assets<Mesh>>();
+                let materials = world.resource::<Assets<StandardMaterial>>();
+                let topology = meshes.get(&mesh.0).unwrap().primitive_topology();
+                let material = materials.get(&material.0).unwrap().clone();
+                (
+                    part.stratum,
+                    part.outline,
+                    topology,
+                    *t,
+                    material,
+                    no_cast && no_take,
+                )
+            })
             .collect();
-        assert_eq!(empty, ["sky", "horizon", "machine", "storage", "bedrock"]);
+        parts.sort_by(|a, b| b.3.translation.y.total_cmp(&a.3.translation.y));
+
+        let (outline, plate) = (
+            PrimitiveTopology::LineStrip,
+            PrimitiveTopology::TriangleList,
+        );
+        let lift = OUTLINE_LIFT;
+        assert_eq!(
+            parts
+                .iter()
+                .map(|p| (p.0, p.1, p.2, p.3.translation.y))
+                .collect::<Vec<_>>(),
+            [
+                (Stratum::Horizon, true, outline, 72.0 + lift),
+                (Stratum::Machine, true, outline, -36.0 + lift),
+                (Stratum::Machine, false, plate, -36.0),
+                (Stratum::Storage, true, outline, -72.0 + lift),
+                (Stratum::Storage, false, plate, -72.0),
+                (Stratum::Bedrock, true, outline, -108.0 + lift),
+                (Stratum::Bedrock, false, plate, -108.0),
+            ]
+        );
+        let (centre, half) = bounds.floor();
+        for (stratum, _, _, t, _, shadowless) in &parts {
+            assert_eq!(t.translation.xz(), centre, "{stratum:?}");
+            assert_eq!(t.scale, Vec3::new(half.x * 2.0, 1.0, half.y * 2.0));
+            assert!(shadowless, "{stratum:?} casts or takes a shadow");
+        }
+        for (_, is_outline, _, _, material, _) in &parts {
+            assert!(material.unlit);
+            if *is_outline {
+                assert_eq!(material.base_color, palette::GRID);
+                assert_eq!(material.alpha_mode, AlphaMode::Opaque);
+            } else {
+                assert_eq!(material.base_color, STEEL.with_alpha(0.04));
+                assert_eq!(material.alpha_mode, AlphaMode::Blend);
+                assert_eq!(material.cull_mode, None::<Face>);
+                assert!(material.double_sided);
+            }
+        }
     }
 
     /// An app with the horizon rule and a tower feed of our own.

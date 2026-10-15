@@ -2,8 +2,8 @@
 
 import math
 from .values import (
-    ARROW_INK, BALL_ICON, CATEGORIES, CLASS_NAMES, COLLECTED, DIM, GRID, KINDS, LEGEND_EDGE, LEGEND_FILL,
-    LEGEND_FONT, LEGEND_PERIOD, LEGEND_SWATCH, MARKS, MARK_GROUND, NOT_COLLECTED, ROLES, STEEL, STRATA_DIM,
+    ARROW_INK, BALL_ICON, CATEGORIES, CLASS_NAMES, DIM, DRAWN, FLOOR_ALBEDO, GRID, KINDS, LEGEND_EDGE,
+    LEGEND_FILL, LEGEND_FONT, LEGEND_PERIOD, LEGEND_SWATCH, MARKS, MARK_GROUND, NOT_DRAWN, ROLES, STRATA_DIM,
     STRATA_NOTE_FONT, STRATUM_NAMES, SWATCH_OUTLINE, TERM_CLOUD_GREY, TEXT,
 )
 from .colour import bus_ink
@@ -95,13 +95,14 @@ def arrow_swatch(svg, x, y, k, two_way):
         hd(3.0, -3.0)
 
 
-def stratum_swatch(svg, x, y, k, collected):
-    """A Strata row's swatch (strata.rs `legend_rows`): square, outlined in steel, filled in grid
-    colour only for a stratum whose objects are drawn."""
+def stratum_swatch(svg, x, y, k, drawn):
+    """A Strata row's swatch (strata.rs `legend_rows`): square, outlined in grid colour as the
+    scene outlines a level, filled in the floor's colour only for a stratum whose objects are
+    drawn."""
     size = LEGEND_SWATCH * k
-    fill = GRID if collected else "none"
+    fill = FLOOR_ALBEDO if drawn else "none"
     svg.add(f'<rect x="{num(x + k / 2, 2)}" y="{num(y + k / 2, 2)}" width="{num(size - k, 2)}" '
-            f'height="{num(size - k, 2)}" fill="{fill}" stroke="{STEEL}" stroke-width="{num(k, 2)}"/>')
+            f'height="{num(size - k, 2)}" fill="{fill}" stroke="{GRID}" stroke-width="{num(k, 2)}"/>')
 
 
 def terminal_icon(svg, x, y, k, cls):
@@ -140,8 +141,8 @@ def legend_groups():
     terminals = [("terminal", None, cls, None, name)
                  for cls, name in zip(("listening", "unpaired", "unplaced"), CLASS_NAMES)]
     terminals.append(("blank", None, None, None, f"off host ×{OFF_HOST_EXAMPLE}"))
-    strata = [("stratum", None, name in COLLECTED, None, name) for name in STRATUM_NAMES]
-    strata.append(("note", None, None, None, f"dimmed: {NOT_COLLECTED}"))
+    strata = [("stratum", None, name in DRAWN, None, name) for name in STRATUM_NAMES]
+    strata.append(("note", None, None, None, f"dimmed: {NOT_DRAWN}"))
     return [(0, "Processes", processes), (1, "Memory", memory), (1, "Marked", marked), (1, "Buses", buses),
             (1, "Terminals", terminals), (0, "Strata", strata)]
 
