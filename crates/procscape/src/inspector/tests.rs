@@ -160,6 +160,43 @@ fn should_project_the_anchor_into_the_window_or_to_its_edge_toward_it() {
     assert!(near(behind, edge), "{behind:?}");
 }
 
+#[test]
+fn should_move_the_panel_on_without_a_jump_as_its_anchor_leaves_the_window() {
+    let (camera, view) = camera();
+    // An 8 × 2 × 2 box on the floor, slid right in 0.02 steps until it has left the window.
+    let (mut held, mut last, mut crossed) = (None, None::<Rect>, (false, false));
+    for step in 0..=550 {
+        #[allow(clippy::cast_precision_loss)]
+        let x = 15.0 + step as f32 * 0.02;
+        let bounds = (Vec3::new(x - 4.0, 0.0, -1.0), Vec3::new(x + 4.0, 2.0, 1.0));
+        let sight = sight_of(&camera, &view, Vec3::new(x, 2.0, 0.0), VIEW);
+        match sight {
+            Sight::In(_) => crossed.0 = true,
+            Sight::Out { .. } => crossed.1 = true,
+        }
+        let spot = spot_of(&camera, &view, sight, bounds, VIEW);
+        let (rect, side) = place(spot, PANEL, VIEW, LAND, held);
+        if let Some(last) = last {
+            let moved = (rect.min - last.min).abs().max_element();
+            assert!(moved < 16.0, "at {x}: {last:?} to {rect:?}, {moved} px");
+        }
+        (held, last) = (Some(side), Some(rect));
+    }
+    assert_eq!(
+        crossed,
+        (true, true),
+        "the anchor crossed the window's edge"
+    );
+    // Gone from the window, its lid at (1970, 360): left of the point 12 inside the right edge
+    // toward it, 788 right of the centre and 90 × 788 / 1170 up, its header level with that.
+    let last = last.expect("placed");
+    assert!(
+        last.min
+            .abs_diff_eq(Vec2::new(1228.0, 450.0 - 60.615_38 - 14.0), 1e-3),
+        "{last:?}"
+    );
+}
+
 /// A tower on screen whose lid's centre is `anchor`: 40 wide, from 10 above the anchor to 90
 /// below it.
 fn tower_at(x: f32, y: f32) -> Spot {

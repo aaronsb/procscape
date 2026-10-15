@@ -271,7 +271,7 @@ fn show(
         place::docked(size_px, viewport)
     } else {
         let keep = held.filter(|(s, _)| *s == selection).map(|(_, side)| side);
-        let spot = spot_of(camera, view, sight, shown.bounds);
+        let spot = spot_of(camera, view, sight, shown.bounds, viewport);
         let (rect, side) = place::place(spot, size_px, viewport, land, keep);
         *held = Some((selection, side));
         rect
@@ -314,17 +314,25 @@ fn show(
     Ok(())
 }
 
-/// What the floating panel stands beside: the anchor where it is seen, and the outline on
-/// screen of the box `bounds` around it; an anchor out of view stands for its own outline.
-fn spot_of(camera: &Camera, view: &GlobalTransform, sight: Sight, bounds: (Vec3, Vec3)) -> Spot {
+/// What the floating panel stands beside in `viewport`: the anchor where it is seen, or the
+/// window's edge toward it, and the part in the window of the outline on screen of the box
+/// `bounds` around it. The outline is clipped rather than dropped as the anchor crosses the
+/// edge, so the panel moves on without a jump; with none of it in the window, the anchor
+/// stands for it.
+fn spot_of(
+    camera: &Camera,
+    view: &GlobalTransform,
+    sight: Sight,
+    bounds: (Vec3, Vec3),
+    viewport: Rect,
+) -> Spot {
     let at = sight.point();
-    let object = match sight {
-        Sight::In(_) => outline(camera, view, bounds),
-        Sight::Out { .. } => None,
-    };
+    let seen = outline(camera, view, bounds)
+        .map(|o| o.intersect(viewport))
+        .filter(|o| !o.is_empty());
     Spot {
         anchor: at,
-        object: object.map_or(Rect::from_center_size(at, Vec2::ZERO), |o| {
+        object: seen.map_or(Rect::from_center_size(at, Vec2::ZERO), |o| {
             o.union_point(at)
         }),
     }
