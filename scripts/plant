@@ -51,8 +51,8 @@ def main() -> int:
 
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, interrupted)
-    path.write_bytes(original.replace(old, new))
     try:
+        path.write_bytes(original.replace(old, new))
         print(f"planted in {path}: running {' '.join(command)}")
         red = not run(command)
     finally:

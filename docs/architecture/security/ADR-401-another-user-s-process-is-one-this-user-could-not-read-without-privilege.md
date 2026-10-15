@@ -11,7 +11,7 @@ basis:
   - evidence: "Security and code reviews of PR #44: systemd --user on the operator's host holds CAP_WAKE_ALARM in CapPrm, is dumpable with every id the operator's, and its maps are unreadable to the operator; the ids-and-owner rule judged it the operator's own"
   - precedent: ADR-400
 observable:
-  - 'run: cargo test -p procscape-collector -- wholly kernel_shields non_dumpable_process'
+  - 'run: cargo test -p procscape-collector -- wholly kernel_shields non_dumpable_process kernel_keeps'
   - 'see: in a privileged run with --conceal, the operator''s own ssh-agent or gpg-agent shows a concealed map in --dump'
 agent:
   name: claude-code
@@ -43,14 +43,14 @@ related: []
 2. The baseline is the collector's own uid and gid, standing for every client of its socket: clients are the operator's processes, which hold no capabilities. A client running under another group (after `newgrp`) is treated as the collector's group.
 3. Dumpability is read as the owner of the process's `/proc/PID/status` file, which the kernel reports as root of the process's user namespace while it is not dumpable. The `/proc/PID` directory cannot serve, since it always shows the effective uid. A setuid, setgid or file-capability exec, or a change of credentials, makes a process non-dumpable until its next exec or `PR_SET_DUMPABLE`, so a program that drops back to the user's ids stays concealed.
 4. The user namespace is compared by the inode of `/proc/PID/ns/user`. A namespace that cannot be read counts as different. A namespace the operator created is readable to the operator, but it is treated as another user's all the same: telling it from one root created needs the namespace's owner, which can follow later.
-5. The identity (ids, capabilities, owner, namespace) is read before and after the map, and so are the addresses an exec replaces (the stack's and heap's starts, the argument and environment areas). If any differ, or a read fails, the map is treated as another user's: an exec that changed identity and changed it back between the reads still shows.
+5. The identity (ids, capabilities, owner, namespace) is read before and after the map, and so are the addresses an exec replaces (the stack's and heap's starts, the argument area's bounds and the environment's start). If any differ, or a read fails, the map is treated as another user's: an exec that changed identity and changed it back between the reads still shows.
 
 ## Consequences
 
 ### Positive
 
 - Under `--conceal`, no map goes out absolute that the user's own processes could not read from `/proc` themselves, short of a Linux security module confining the client.
-- The rule reads what the kernel itself checks (ids, capabilities, dumpability, namespace), with no list of program kinds to keep current. A test compares it with the running kernel's answer for every process on the machine.
+- The rule reads what the kernel itself checks (ids, capabilities, dumpability, namespace), with no list of program kinds to keep current. A test compares it with the running kernel's answer for every process on the machine, standing in for the collector's privilege where the namespace is unreadable.
 
 ### Negative
 

@@ -628,6 +628,10 @@ mod tests {
     #[test]
     fn should_conceal_a_same_user_process_the_kernel_shields() {
         let mut state = State::new(1, true);
+        if state.reader.uid == 0 {
+            eprintln!("skipped: as root, uid 0 stands for another user here");
+            return;
+        }
         let own = identity(state.reader);
         let shielded = [
             (

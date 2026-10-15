@@ -25,8 +25,9 @@ pub struct Stat {
     pub stats: ProcessStats,
     /// Resident pages.
     pub rss_pages: u64,
-    /// Addresses an exec always replaces: the stack's start, the heap's start, and the
-    /// argument and environment areas' bounds (fields 28 and 47 to 50; zero where hidden).
+    /// Addresses an exec always replaces: the stack's start (field 28), the heap's start, the
+    /// argument area's bounds and the environment's start (fields 47 to 50); zero where
+    /// hidden.
     /// Two reads that agree on them saw no exec between them, even one that changed
     /// identity and changed it back.
     pub exec: [u64; 5],
@@ -188,8 +189,9 @@ pub struct Observed {
     /// the last known uids should be kept.
     pub identity: Option<Identity>,
     /// Whether the identity read after `maps` matches the one read before it. When they
-    /// differ, the process changed identity mid-read (a setuid exec, or it became
-    /// non-dumpable), and the map read between must be treated as another user's (SPEC §2).
+    /// differ, or the process exec'd in between, it may have changed identity mid-read (a
+    /// setuid exec, or it became non-dumpable), and the map read between must be treated as
+    /// another user's (SPEC §2).
     pub identity_stable: bool,
     /// Parent pid, to resolve into an identity.
     pub ppid: u32,
@@ -237,7 +239,8 @@ fn read_file(file: File, buf: &mut Vec<u8>, limit: usize) -> io::Result<bool> {
 }
 
 /// Reads `pid`'s identity from its `status` file, that file's owner and its user
-/// namespace. The kernel reports root as the owner of a non-dumpable process's files,
+/// namespace. The kernel reports root of the process's user namespace as the owner of a
+/// non-dumpable process's files,
 /// though not of its `/proc/PID` directory, which always shows the effective uid.
 fn read_identity(pid: u32, buf: &mut Vec<u8>) -> Option<Identity> {
     // Unreadable without privilege once the process is not dumpable; zero matches no reader.
@@ -610,11 +613,27 @@ mod tests {
     }
 
     /// Against the running kernel: every process judged wholly this user's must be one this
-    /// unprivileged test can read the map of. Processes that change or exit meanwhile are
-    /// skipped, judged again after the attempt.
+    /// unprivileged test can read the map of. The collector, privileged, reads every
+    /// process's user namespace; this test cannot read a shielded one, which would reject
+    /// it before any other check, so an unreadable namespace is taken as ours to let the
+    /// other checks answer. Processes that change or exit meanwhile are skipped.
     #[test]
     fn should_judge_no_process_ours_that_the_kernel_keeps_from_us() {
         let reader = Reader::current();
+        if reader.uid == 0 {
+            eprintln!("skipped: as root, this process holds capabilities and is never ours");
+            return;
+        }
+        let as_collector = |i: Option<Identity>| {
+            i.map(|i| Identity {
+                user_ns: if i.user_ns == 0 {
+                    reader.user_ns
+                } else {
+                    i.user_ns
+                },
+                ..i
+            })
+        };
         let mut buf = Vec::new();
         let (mut ours, mut wrong) = (0, Vec::new());
         for entry in std::fs::read_dir("/proc").unwrap().flatten() {
@@ -625,7 +644,7 @@ mod tests {
             else {
                 continue;
             };
-            let Some(before) = read_identity(pid, &mut buf) else {
+            let Some(before) = as_collector(read_identity(pid, &mut buf)) else {
                 continue;
             };
             if !before.is_wholly(reader) {
@@ -634,7 +653,7 @@ mod tests {
             let readable = File::open(format!("/proc/{pid}/maps"))
                 .and_then(|mut f| f.read(&mut [0; 1]))
                 .is_ok();
-            let after = read_identity(pid, &mut buf);
+            let after = as_collector(read_identity(pid, &mut buf));
             if after != Some(before) {
                 continue;
             }
