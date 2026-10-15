@@ -246,8 +246,8 @@ Parent→child lines run on the child's floor with right-angle bends (via the mi
 From the knowledge-graph explorer this project borrows its look, re-implemented here:
 
 - **Two-tone faceted solids:** opaque, lit, with the principal edges (dihedral angle above ~25°) darkened to 45% of the face color, about 1.5 px wide at any zoom. Face diagonals of a box never show.
-- **Lighting:** ambient fill plus a key light that follows the camera, so faces toward the viewer are lit and far sides shade off.
-- **New in procscape:** hard specular highlights on flat faces (PBR with low roughness on lids and cards), real shadows from the key light onto floors and neighbors, a subtle dark skybox in the current palette (background `#03090e`), a grid floor, and a translucent slab under each floor of a stacked block above the ground.
+- **Lighting:** ambient light plus two lights fixed in the world, so shading and shadows hold still while the camera orbits, pans or flies: a sun raised about 49°, standing to the left of the default view and a little toward the viewer, and a weaker fill from the opposite side, lower and casting no shadow, so every side face takes some light. No light follows the camera.
+- **New in procscape:** hard specular highlights on flat faces (PBR with low roughness on lids and cards), real shadows from the sun onto floors and neighbors, a subtle dark skybox in the current palette (background `#03090e`), a grid floor, and a translucent slab under each floor of a stacked block above the ground.
 - Antialiasing (MSAA) on; render scale adapts downward only if FPS falls.
 
 ## 14. Labels
