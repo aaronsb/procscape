@@ -2,9 +2,15 @@
 //! user-private Unix socket (SPEC §2–3). It holds whatever capabilities it was started with
 //! and never listens on the network.
 
+#[allow(dead_code)] // read by the relations scan, wired in a later commit
+mod fds;
 mod maps;
+#[allow(dead_code)] // read by the relations scan, wired in a later commit
+mod nettables;
 mod procfs;
 mod server;
+#[allow(dead_code)] // read by the relations scan, wired in a later commit
+mod sockdiag;
 mod state;
 
 use std::{
