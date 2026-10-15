@@ -50,6 +50,9 @@ observable:
   - "run: a memory request whose offset plus length overflows, or ends past its region, is refused unread (a unit test with u64::MAX)"
   - "run: a read of a region on a FUSE or network filesystem is refused; a read that blocks past 250 ms is abandoned while the collector keeps sending deltas"
   - "run: cargo test -p procscape-collector peer and memory, for privilege detection failing closed, the child's drop of privilege, the socket pair, the code (on request, expiry, single use, one peer, attempt limits, pre-code timeout), the region allowlist, the 128-byte bound with checked arithmetic, one pending request, the rate limit, identity checked before and after with a pidfd, zeroed buffers, and no bytes, codes or absolute addresses in any log line; cargo test -p procscape link and dev, for memory frames kept out of captures and the dev socket kept closed"
+  - "run: a dev client connects to a dev build's viewer-dev.sock before the viewer is admitted by code; once the viewer sends the code, that client's connection is shut down, its later requests get no reply, and the socket file is gone"
+  - "run: the collector started privileged without --viewer inside tmux, screen, WezTerm or kitty refuses the fallback and names --viewer; under sudo, its socket is /run/user/<SUDO_UID>/procscape/collector.sock owned by that uid, and a peer of any other uid is refused"
+  - "run: with a user-writable Vulkan ICD or implicit-layer manifest under ~/.local/share/vulkan, a privileged viewer loads only system manifests, or refuses where the loader cannot be pinned; on a hybrid laptop, DRI_PRIME and __NV_PRIME_RENDER_OFFLOAD still select the GPU"
   - "review: a security review of the implementation, covering the privileged socket, the launch of the viewer, the dev socket and the memory reads, recorded on its pull request before it merges"
 agent:
   name: claude
@@ -105,6 +108,20 @@ concern:
     answer:
       operator: claude
       said: "Each fixed where a sentence does it; see Revisions"
+      via: this record, revised before landing, 2026-10-15
+  - said: "N1 to N3 (re-review at 904b037, significant): a terminal multiplexer lets a program type `code` and read the fallback code; closing the dev socket did not cover connections already accepted; the fallback was unspecified for a uid-0 collector"
+    resolve: "Refuse the fallback under a detected multiplexer; close the accept thread, accepted connections and request servicing before sending a code; place and own the socket under /run/user/<SUDO_UID>, admit only that uid, and have the viewer accept a server of its own uid or 0"
+    raised: 2026-10-15
+    answer:
+      operator: claude
+      said: "Decided in decision 3 and observable; see Revisions"
+      via: this record, revised before landing, 2026-10-15
+  - said: "M-a to M-h (re-review at 904b037, minor): impostor via a handed-off socket and a setuid exec; user ICD manifests and old loaders; GPU selection on hybrid laptops; the display lost under plain sudo; further not-stopped examples; a privileged collector run from a user-writable path; group and ACL write access; denial of service under sudo"
+    resolve: "One sentence or bullet each in decision 3 and Consequences"
+    raised: 2026-10-15
+    answer:
+      operator: claude
+      said: "Each folded in; see Revisions"
       via: this record, revised before landing, 2026-10-15
 status: accepted
 date: 2026-10-15
@@ -173,19 +190,41 @@ A design security review of this record, before it landed, found that the viewer
        - it sets `PR_SET_NO_NEW_PRIVS`;
        - it clears the ambient and inheritable capability sets;
        - it refuses to exec if any uid or gid is still 0 or any capability remains;
-       - it execs the viewer with an allowlisted environment: `WAYLAND_DISPLAY`, `DISPLAY`, `XDG_RUNTIME_DIR`, `LANG`, `LC_*`, `TERM`, and `HOME` and `USER` taken from the user's own entry. No `VK_*`, `MESA_*`, `WGPU_*`, `LD_*`, `XDG_DATA_*` or `XDG_CONFIG_*` is passed, and `VK_LOADER_LAYERS_DISABLE=~implicit~` is set, so no user-installed Vulkan implicit layer loads. The implementation confirms GPU selection still works, or the review decides.
+       - it execs the viewer with an allowlisted environment:
+         - **Session:** `LANG`, `LC_*`, `TERM`, and `HOME` and `USER` taken from the user's own entry.
+         - **Runtime directory:** `XDG_RUNTIME_DIR` is derived as `/run/user/<uid>`, after checking that it is a directory owned by that uid with mode `0700`, because plain `sudo` drops it.
+         - **Display:** `WAYLAND_DISPLAY`, `DISPLAY` and `XAUTHORITY` pass only when the launch preserved them. The documented launch is `sudo --preserve-env=WAYLAND_DISPLAY,DISPLAY,XAUTHORITY procscape-collector --viewer …`, and `XAUTHORITY` passes only when it names a file owned by the user and writable by no one else. Without a display the viewer says so and exits.
+         - **GPU selectors:** the name-or-number selectors pass: `WGPU_BACKEND`, `WGPU_POWER_PREF`, `WGPU_ADAPTER_NAME`, `DRI_PRIME`, `__NV_PRIME_RENDER_OFFLOAD`, `__GLX_VENDOR_LIBRARY_NAME` and `MESA_VK_DEVICE_SELECT`.
+         - **Dropped:** every other `VK_*`, `MESA_*` or `WGPU_*` variable, every `LD_*`, and every `XDG_DATA_*` or `XDG_CONFIG_*`.
+       - it pins the Vulkan loader to root-owned manifests rather than disabling implicit layers: `VK_DRIVER_FILES`, and `VK_ICD_FILENAMES` for older loaders, list only the ICD manifests in the system directories (`/usr/share/vulkan/icd.d`, `/etc/vulkan/icd.d`). The implicit layers are pinned to the system directories through the loader's implicit-layer path override (`VK_IMPLICIT_LAYER_PATH`) where the installed loader honours it. Where it does not, and a user-writable implicit-layer or ICD manifest exists under the user's `~/.config/vulkan` or `~/.local/share/vulkan`, the viewer refuses the privileged link and says why. Mesa's `device_select` and NVIDIA's own system layers stay loaded, so GPU selection and PRIME offload on hybrid laptops work as they do unprivileged.
+     - **Checks the path with the kernel:** the writable check is made by the kernel, not from mode bits. The dropped child calls `faccessat(W_OK, AT_EACCESS)` on the viewer file and each directory above it before exec, which counts the user's groups and POSIX ACLs, and refuses if any is writable.
+     - **Checks its own binary:** a privileged collector applies the same rule to its own `/proc/self/exe` at startup, and refuses to run privileged from a path the invoking user can write, such as `sudo ~/.cargo/bin/procscape-collector`. Anything that can write there already has root once `sudo` runs it, and a replaced binary would skip the check. So this guards the honest path, and teaches the install step, rather than stopping an attacker.
      - **Serves:** it binds no socket file, serves that end alone, and exits when it closes.
    - **The viewer's side.**
      - **First statements:** making itself non-dumpable (`PR_SET_DUMPABLE` 0) is the first statement in `main`. Marking `--collector-fd` close-on-exec is the next, as soon as the argument is read.
-     - **Dev socket:** a viewer started with `--collector-fd`, or about to be admitted by code to a privileged collector, never opens its dev socket. A dev build closes any dev socket it holds before it sends a code, and refuses to send one if it cannot.
+     - **Dev socket:** a viewer started with `--collector-fd`, or about to be admitted by code to a privileged collector, never opens its dev socket. Before a dev build sends a code, it closes all of the dev socket, and refuses to send the code if any step fails:
+       - it stops the accept thread, shutting down the listener clone that thread holds;
+       - it shuts down every connection already accepted, whose threads would otherwise live until their 5-minute idle timeout;
+       - it stops servicing queued `Requests`;
+       - it removes the socket file.
      - **X11:** under X11 or XWayland, where any client can read keystrokes, capture windows and inject input, the viewer shows a standing warning on a privileged link and refuses the fallback code.
    - **(b) The code, the fallback,** for a privileged collector started without `--viewer`: a viewer started by other means, or one restarted while the collector runs.
      - **Socket:** the collector binds the usual filesystem socket, and a connection receives only `Hello`, saying a code is required, until it is admitted.
      - **No standing code:** the collector prints no code until the operator types `code` on its standard input. It then prints one code: 8 characters from a 32-symbol alphabet (40 bits) drawn from `getrandom` (through `rustix`, no new crate), good for 60 s and for one admission. It never writes the code to a file or log.
      - **One peer:** one connection is admitted at a time. While it is open, others are refused.
      - **Unadmitted limits:** at most two unadmitted connections are held at once, apart from the cap of eight that applies unprivileged. Each is closed after 10 s without a correct code or after three wrong ones. Ten wrong codes in all stop admission until the collector restarts, which it says on its terminal.
-     - **Before prompting:** before the viewer asks the operator for a code, it verifies the server. The `SO_PEERCRED` pid of the socket must equal `Hello.collector_pid`, and that pid's `/proc/<pid>/status` must show `CAP_SYS_PTRACE` in `CapEff`. Otherwise the viewer refuses, which defeats an impostor socket.
+     - **Before prompting:** before the viewer asks the operator for a code, it verifies the server, and refuses if any check fails. This defeats an impostor socket, including one whose owner listens, hands the socket off, and then execs a setuid binary to borrow its credentials.
+       - The `SO_PEERCRED` pid of the socket must equal `Hello.collector_pid`.
+       - That pid's `/proc/<pid>/status` must show `CAP_SYS_PTRACE` in `CapEff`.
+       - Its `/proc/<pid>/exe` must be a file named `procscape-collector`, owned by root and not writable by the user.
+       - Its `SO_PEERCRED` uid must be the viewer's own (the `setpriv` form) or 0 (the `sudo` form).
      - **Holding the code:** the viewer holds the code only in memory, and its dev socket stays closed.
+     - **Under `sudo` (uid 0):** `XDG_RUNTIME_DIR` is unset, so the collector derives `/run/user/<SUDO_UID>`, checked as above. It creates `procscape/` and the socket there, owned by `SUDO_UID` with modes `0700` and `0600`, and admits only peers whose `SO_PEERCRED` uid is `SUDO_UID`.
+     - **Terminal multiplexers:** a program running as the user can drive a multiplexer or a terminal with remote control: tmux (`send-keys`, `capture-pane`), screen, WezTerm (`wezterm cli send-text` and `get-text`, on by default) and kitty remote control. Through them it can type `code` into the collector's terminal, read the reply, and connect within the 60 s. So the collector refuses the fallback, rather than warning, when its process ancestry in `/proc` includes `tmux`, `screen`, `wezterm-gui`, `wezterm-mux-server` or `kitty`.
+       - It reads the ancestry from `/proc`, not from `TMUX` or `STY`, which `sudo` drops.
+       - A warning would leave the code just as readable; refusing points the operator to `--viewer`, which prints no code at all.
+       - Other terminals with remote control, such as Konsole's D-Bus `sendText`, are not detected, and `--viewer` is the safe launch there too.
+     - **Denial of service:** under `sudo` the user cannot kill the collector. A program of the user can still hold the two unadmitted slots or spend the ten wrong codes, which stops admission until a restart. That denial of service is accepted: it reveals nothing, and `--viewer` does not depend on admission.
    - **Not chosen as guards:** matching the peer's PID (c) and serving the first connection (d); see Alternatives.
 
 4. **What a privileged run reads.** Any process its privilege reaches, root's and other users' included. The viewer says so plainly where it reports what reading is available: "privileged: any process can be read, root's included". ADR-400's raw-by-default maps stand, and now go only to the restricted peer.
@@ -274,7 +313,12 @@ A design security review of this record, before it landed, found that the viewer
 
 - **The real bar.** Code that runs as the user and can write the user's files, at any earlier time, still gets in.
   - **Stopped:** a program that merely connects, a viewer replaced earlier in `PATH` (`~/.cargo/bin`, `~/.local/bin`), user-installed Vulkan layers, and preserved `VK_*`, `MESA_*` and `WGPU_*` variables.
-  - **Not stopped:** npm `postinstall` scripts, editor extensions, or anything else running as the user that can rewrite the user's shell startup files. Such code can wrap the operator's own `sudo` and take root without procscape. Under X11 or XWayland, any client can also read keystrokes, capture the viewer's window and inject input into it, which the viewer only warns about.
+  - **Not stopped:**
+    - npm `postinstall` scripts, editor extensions, or anything else running as the user that can rewrite the user's shell startup files. Such code can wrap the operator's own `sudo` and take root without procscape.
+    - Under X11 or XWayland, any client can also read keystrokes, capture the viewer's window and inject input into it, which the viewer only warns about.
+    - A program can rename `$XDG_RUNTIME_DIR/wayland-0` and stand a proxy in its place, which then sees every frame the viewer draws, memory bytes as pixels included, under the socket pair too.
+    - A program can rename the collector's fallback socket and stand a proxy at its path. The viewer's server check refuses a proxy that holds no privilege, but a program that can also capture what the operator types still gets a code.
+    - A terminal with remote control that the collector does not detect can still type and read the fallback code (decision 3 (b)).
   - **Sandboxes:** a sandboxed program (Flatpak, a browser renderer) can reach the socket only if its sandbox exposes `$XDG_RUNTIME_DIR/procscape`.
 - **Coupled lifetimes:** a privileged collector and its viewer start and stop together. A restarted viewer needs the fallback code, typed after asking the collector, or a new collector.
 - **Installed viewer:** `--viewer` needs a root-owned viewer, so a development build is installed before a privileged run.
@@ -334,3 +378,19 @@ A design security review of the accepted record found two glaring problems, four
 | M9: captures of a privileged run | Decision 5, tied to #79 |
 
 The review named `make run` among the dev builds; the Makefile has none, and the dev builds are `make preview`, `make headless`, `scripts/capture`, `scripts/shots` and `scripts/scenario-fly`.
+
+The re-review at 904b037 found nothing glaring, and three significant and eight minor points, folded in the same day before landing:
+
+| Finding | Where the record now handles it |
+|---|---|
+| N1: a terminal multiplexer (tmux, screen, WezTerm, kitty) lets a program type `code` and read the reply | Decision 3 (b): the collector refuses the fallback when its ancestry in `/proc` includes one, and points to `--viewer`; undetected terminals (Konsole's D-Bus) named; Consequences |
+| N2: closing the dev socket must cover connections already accepted (proven from dev.rs) | Decision 3, the viewer's side: stop the accept thread, shut down accepted connections, stop servicing `Requests`, remove the file; `observable` |
+| N3: the fallback under a uid-0 collector | Decision 3 (b): the socket under `/run/user/<SUDO_UID>`, owned by that uid; only peers with that uid admitted; the viewer accepts a server of its own uid or 0 |
+| M-a: an impostor that hands off its socket and execs a setuid binary | Decision 3 (b): `/proc/<pid>/exe` must be the root-owned `procscape-collector`, plus the uid check |
+| M-b: user ICD manifests, and loaders that ignore `~implicit~` | Decision 3 (a): `VK_DRIVER_FILES` (and `VK_ICD_FILENAMES`) pinned to system manifests, the implicit-layer path pinned where supported, refused otherwise |
+| M-c: GPU selection on hybrid laptops | Decision 3 (a): implicit layers are pinned, not disabled, so Mesa `device_select` and NVIDIA's layers stay; the name-or-number selectors are allowlisted |
+| M-d: plain `sudo` loses the display, and `XAUTHORITY` | Decision 3 (a): `XDG_RUNTIME_DIR` derived and checked; the `--preserve-env` launch documented; `XAUTHORITY` passed only when the user owns it |
+| M-e: further examples not stopped | Consequences: a proxy at `wayland-0`, a proxy at the collector's socket |
+| M-f: a privileged collector run from a user-writable path | Decision 3 (a): it refuses, as a guard on the honest path |
+| M-g: the writable check must count groups and ACLs | Decision 3 (a): `faccessat(W_OK, AT_EACCESS)` in the dropped child |
+| M-h: denial of service under `sudo` | Decision 3 (b): named and accepted |
