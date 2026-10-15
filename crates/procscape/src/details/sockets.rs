@@ -25,6 +25,10 @@ pub struct Sockets {
     /// only the user's own descriptors: the collector sends it no ends, so its empty ends say
     /// nothing about whether they were read.
     pub concealed: bool,
+    /// The collector runs under `--conceal` and sent this process no ends, though it is not
+    /// caught by the uid rule: a sandbox, setgid or capabilities keep it from being wholly
+    /// the user's, and its sockets are not read. No ends then is not "descriptors read".
+    pub unreported: bool,
 }
 
 /// A process's buses of one kind.
@@ -69,6 +73,7 @@ impl Sockets {
             ends,
             buses,
             concealed: false,
+            unreported: false,
         }
     }
 }
@@ -135,6 +140,8 @@ fn notes(s: &Sockets) -> Vec<String> {
     let e = &s.ends;
     let read = if s.concealed {
         "Another user's process: its sockets are not read under --conceal."
+    } else if s.unreported {
+        "No sockets reported. Under --conceal, sockets of a process that isn't wholly yours (another user, a sandbox, setgid or capabilities) are not read."
     } else {
         descriptors(e.fds)
     };
@@ -311,6 +318,20 @@ mod tests {
             notes(&concealed),
             ["Another user's process: its sockets are not read under --conceal."],
             "not that its descriptors were read"
+        );
+    }
+
+    #[test]
+    fn should_not_claim_descriptors_were_read_when_conceal_sent_no_ends() {
+        let unreported = Sockets {
+            unreported: true,
+            ..Sockets::default()
+        };
+        assert_eq!(
+            notes(&unreported),
+            [
+                "No sockets reported. Under --conceal, sockets of a process that isn't wholly yours (another user, a sandbox, setgid or capabilities) are not read."
+            ]
         );
     }
 

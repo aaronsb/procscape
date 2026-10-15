@@ -623,6 +623,40 @@ fn should_say_another_users_process_is_not_read_under_conceal() {
 }
 
 #[test]
+fn should_not_say_descriptors_were_read_for_a_concealed_scan_with_no_ends() {
+    let mut mirror = Mirror {
+        processes: [record(2, None, "zsh"), record(4, None, "chrome")]
+            .into_iter()
+            .map(|r| (r.info.id, r))
+            .collect(),
+        conceal: Some(1000),
+        ..Mirror::default()
+    };
+    mirror.ends.insert(
+        pid(2),
+        Ends {
+            unplaced: 1,
+            ..Ends::default()
+        },
+    );
+    let users = HashMap::new();
+    let unreported = |mirror: &Mirror, n| {
+        mirror
+            .details(Some(pid(n)), &users)
+            .expect("selected")
+            .sockets
+            .unreported
+    };
+    assert!(unreported(&mirror, 4), "no ends under --conceal");
+    assert!(!unreported(&mirror, 2), "ends arrived");
+    mirror.conceal = None;
+    assert!(
+        !unreported(&mirror, 4),
+        "without --conceal no ends is nothing to report"
+    );
+}
+
+#[test]
 fn should_detail_the_selected_process_until_it_exits() {
     let mut mirror = Mirror {
         processes: [record(1, None, "init"), record(2, Some(1), "shell")]

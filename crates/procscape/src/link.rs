@@ -141,8 +141,9 @@ impl Mirror {
         let id = selected?;
         let record = self.processes.get(&id)?;
         let mut details = Details::new(record, |id| self.path(id), users);
+        let ends = self.ends.get(&id);
         details.sockets = Sockets::new(
-            self.ends.get(&id).cloned().unwrap_or_default(),
+            ends.cloned().unwrap_or_default(),
             self.relations
                 .values()
                 .filter(|r| r.a == id || r.b == id)
@@ -151,6 +152,10 @@ impl Mirror {
         details.sockets.concealed = self
             .conceal
             .is_some_and(|own| record.info.uid != own || record.info.euid != own);
+        // Under --conceal the collector sends no ends for a process that isn't wholly the
+        // user's, which the uid rule alone misses (sandbox, setgid, capabilities; GH #66).
+        details.sockets.unreported =
+            self.conceal.is_some() && ends.is_none() && !details.sockets.concealed;
         Some(details)
     }
 
