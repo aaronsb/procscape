@@ -641,6 +641,50 @@ fn highlighted(app: &mut App) -> Option<(u32, usize)> {
     drawn.first().map(|(tag, _)| (*tag, vertices))
 }
 
+/// How far along x the highlight reaches.
+fn highlight_reach(app: &mut App) -> f32 {
+    let drawn: Vec<Handle<Mesh>> = app
+        .world_mut()
+        .query_filtered::<&Mesh3d, With<highlight::Highlight>>()
+        .iter(app.world())
+        .map(|mesh| mesh.0.clone())
+        .collect();
+    let meshes = app.world().resource::<Assets<Mesh>>();
+    drawn
+        .iter()
+        .filter_map(|h| {
+            meshes
+                .get(h)?
+                .attribute(Mesh::ATTRIBUTE_POSITION)?
+                .as_float3()
+        })
+        .flatten()
+        .map(|p| p[0])
+        .fold(f32::MIN, f32::max)
+}
+
+#[test]
+fn should_redraw_the_highlight_when_only_the_routing_changes() {
+    let mut app = bus_app();
+    app.world_mut()
+        .write_message(SelectRequest::Bus(7, 9, None));
+    app.update();
+    assert!((highlight_reach(&mut app) - 5.0).abs() < 0.1);
+    let before = selected_bus(&app);
+    // Rerouted longer: the tie at its middle stays put, so only the routing changed.
+    let mut longer = bus(7, 9, -3.0, 0.0);
+    longer.corners[1].x = 8.0;
+    longer.drawn[1].x = 8.0;
+    route(&mut app, vec![longer]);
+    app.update();
+    assert_eq!(selected_bus(&app), before, "the selection did not change");
+    assert!(
+        (highlight_reach(&mut app) - 8.0).abs() < 0.1,
+        "the highlight follows the new route: {}",
+        highlight_reach(&mut app)
+    );
+}
+
 /// How many vertices one of [`bus`]'s bands sweeps into.
 fn band_vertices() -> usize {
     let mut data = crate::sweep::MeshData::default();
