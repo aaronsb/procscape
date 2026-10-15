@@ -12,6 +12,7 @@ from .strata_sheet import sheet_strata
 from .inspector_sheet import sheet_inspector
 from .slots_sheet import sheet_slots
 from .ghosts_sheet import sheet_ghosts
+from .routing_sheet import sheet_routing
 from .terminal_sheets import sheet_terminals
 
 
@@ -31,7 +32,8 @@ GUIDE_SHEETS = {
     "strata": sheet_strata,
     "inspector": sheet_inspector,
 }
-OTHER_SHEETS = {"adr-303": sheet_adr_303, "adr-311": sheet_slots, "adr-313": sheet_ghosts}
+OTHER_SHEETS = {"adr-303": sheet_adr_303, "adr-311": sheet_slots, "adr-313": sheet_ghosts,
+                "adr-314": sheet_routing}
 EVERY = {**GUIDE_SHEETS, **OTHER_SHEETS}
 
 
@@ -42,6 +44,8 @@ def destination(name):
         return ADR_DIR / "ADR-311-panel-slots.svg"
     if name == "adr-313":
         return ADR_DIR / "ADR-313-ghosts.svg"
+    if name == "adr-314":
+        return ADR_DIR / "ADR-314-routing.svg"
     return GUIDE_DIR / f"{name}.svg"
 
 
@@ -61,7 +65,7 @@ def check(names):
 def main():
     parser = argparse.ArgumentParser(
         prog=ENTRY, description="Draw the visual guide's sheets as SVG.",
-        epilog="With no SHEET, every guide sheet; adr-303, adr-311 and adr-313 (concept sheets) only "
+        epilog="With no SHEET, every guide sheet; adr-303, adr-311, adr-313 and adr-314 (concept sheets) only "
                "when named.")
     parser.add_argument("sheets", nargs="*", metavar="SHEET", help=", ".join(EVERY))
     parser.add_argument("--check", action="store_true",
