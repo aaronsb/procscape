@@ -66,7 +66,10 @@ considered:
     said: "Drop, keep counts"
     via: session multiple-choice prompt on 2026-10-14, question "Under --conceal, what happens to relations that touch another user's process?"; the operator selected this label, whose agent-written description was to send only relations between the operator's own processes, each end that talks to a hidden process carrying a per-end count instead
     covers: [conceal]
-status: proposed
+  - operator: aaronsb
+    said: "let's accept adr 200"
+    via: written, in the Claude Code session, 2026-10-14, after the cadence, privileged measurement and terminals amendments
+status: accepted
 date: 2026-10-14
 deciders:
   - aaronsb

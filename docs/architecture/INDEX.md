@@ -18,7 +18,7 @@ _Reading /proc, state, deltas, the collector's limits_
 
 | ADR | Title | Status |
 |-----|-------|--------|
-| [ADR-200](./collector/ADR-200-relations-pair-sockets-pipes-and-shared-memory-by-kernel-object-and-travel-as-process-pairs.md) | Relations pair sockets, pipes and shared memory by kernel object and travel as process pairs | proposed |
+| [ADR-200](./collector/ADR-200-relations-pair-sockets-pipes-and-shared-memory-by-kernel-object-and-travel-as-process-pairs.md) | Relations pair sockets, pipes and shared memory by kernel object and travel as process pairs | accepted |
 
 ## Viewer
 _Layout, rendering, interaction_
