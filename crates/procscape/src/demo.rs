@@ -407,8 +407,14 @@ pub(crate) fn relations(nodes: &[Node]) -> Vec<Relation> {
         link(kwin, Some(konsole), Kind::Unix);
         for zsh in children(konsole) {
             link(Some(konsole), Some(zsh), Kind::Pipe);
-            for tool in children(zsh) {
-                link(Some(zsh), Some(tool), Kind::Pipe);
+            // Made-up directions until the collector reports them: a shell feeds some of
+            // its tools and reads from the others.
+            for (i, tool) in children(zsh).enumerate() {
+                if i % 2 == 0 {
+                    link(Some(zsh), Some(tool), Kind::Pipe);
+                } else {
+                    link(Some(tool), Some(zsh), Kind::Pipe);
+                }
             }
         }
     }

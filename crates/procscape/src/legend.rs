@@ -120,6 +120,34 @@ fn inked_row(
     });
 }
 
+/// One row showing a bus's direction marks as `ArchiMate` draws them (ADR-302): a filled
+/// arrowhead pointing right, or two pointing apart.
+fn arrow_row(ui: &mut egui::Ui, two_way: bool, name: &str) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        let painter = ui.painter();
+        painter.rect_filled(rect, 0.0, MARK_GROUND);
+        let ink = egui::Color32::from_gray(0xe8);
+        let (c, h) = (rect.center(), rect.height() * 0.32);
+        // A filled arrowhead with its tip at `tip` and its base at `base`, along x.
+        let head = |tip: f32, base: f32| {
+            let points = vec![
+                egui::pos2(c.x + tip, c.y),
+                egui::pos2(c.x + base, c.y - h),
+                egui::pos2(c.x + base, c.y + h),
+            ];
+            painter.add(egui::Shape::convex_polygon(points, ink, egui::Stroke::NONE));
+        };
+        if two_way {
+            head(4.5, 1.0);
+            head(-4.5, -1.0);
+        } else {
+            head(3.0, -3.0);
+        }
+        ui.label(egui::RichText::new(name).size(11.0));
+    });
+}
+
 fn show(mut contexts: EguiContexts) -> Result {
     legend(contexts.ctx_mut()?);
     Ok(())
@@ -168,6 +196,8 @@ fn legend(ctx: &egui::Context) {
                             for kind in Kind::ALL {
                                 inked_row(ui, MARK_GROUND, buses::pattern(kind), ink, kind.label());
                             }
+                            arrow_row(ui, false, "pipe: one way");
+                            arrow_row(ui, true, "socket: both ways");
                         });
                     });
                 });
