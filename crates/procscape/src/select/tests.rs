@@ -887,3 +887,33 @@ fn should_keep_the_bus_filter_until_another_click_however_its_bus_moves() {
     app.update();
     assert_eq!(filter(&app), "", "the panel closed");
 }
+
+#[test]
+fn should_build_the_bus_panel_when_the_selection_or_the_routing_changes() {
+    let mut app = bus_app();
+    app.add_plugins(crate::inspector::InspectorPlugin);
+    let title = |app: &App| {
+        app.world()
+            .resource::<crate::inspector::BusPanelCache>()
+            .title()
+            .map(str::to_owned)
+    };
+    assert_eq!(title(&app), None, "no bus selected");
+    click_shared(&mut app);
+    assert_eq!(
+        title(&app).as_deref(),
+        Some("2 buses"),
+        "built in the click's frame"
+    );
+    app.world_mut()
+        .write_message(SelectRequest::Carried(key(7, 10)));
+    app.update();
+    assert_eq!(title(&app).as_deref(), Some("unix socket · 7 ↔ 10"));
+    // 7 to 10 is routed again elsewhere: the chosen bus is followed, the panel rebuilt.
+    route(&mut app, vec![bus(7, 10, -3.0, 2.0)]);
+    app.update();
+    assert_eq!(title(&app).as_deref(), Some("unix socket · 7 ↔ 10"));
+    route(&mut app, vec![bus(7, 9, -3.0, 0.0)]);
+    app.update();
+    assert_eq!(title(&app), None, "its bus no longer routed");
+}

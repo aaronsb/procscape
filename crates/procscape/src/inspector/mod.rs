@@ -34,8 +34,8 @@ use crate::{
     palette,
     routes::BusKey,
     select::{
-        BusSelection, Focus, Panel, SelectRequest, Selected, SelectedBus, Selection,
-        SelectionSettled, enter, tower_box,
+        Focus, Panel, SelectRequest, Selected, SelectedBus, Selection, SelectionSettled, enter,
+        tower_box,
     },
     terminals::{Class, DrawnTerminal, DrawnTerminals},
     towers::{Extent, Tower},
@@ -78,12 +78,18 @@ impl Plugin for InspectorPlugin {
         app.init_resource::<Docked>()
             .init_resource::<Reserved>()
             .init_resource::<BusFilter>()
+            .init_resource::<BusPanelCache>()
             .add_systems(
                 Update,
                 (
                     toggle_dock.run_if(not_flying).run_if(keyboard_free),
                     clear_filter
                         .run_if(resource_changed::<SelectedBus>)
+                        .after(SelectionSettled),
+                    cache_bus_panel
+                        .run_if(
+                            resource_changed::<SelectedBus>.or_else(resource_changed::<BusLines>),
+                        )
                         .after(SelectionSettled),
                 ),
             )
@@ -287,8 +293,8 @@ enum Tie {
 enum Body {
     /// The process's details, or with a terminal that terminal's section.
     Process(ProcessId, Option<(Class, u32)>),
-    /// The bus's panel.
-    Bus(bus::BusPanel),
+    /// The bus's panel, as [`BusPanelCache`] holds it.
+    Bus,
 }
 
 /// The open panel: what it shows, its title, its body, and what it is tied to.
@@ -325,33 +331,50 @@ fn opened_process(
     })
 }
 
-/// The selected bus's panel, while it is routed.
-fn opened_bus(
-    selection: BusSelection,
-    buses: &BusLines,
-    towers: &Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
-) -> Option<Opened> {
-    let i = buses.find(selection.key)?;
-    let names: HashMap<ProcessId, &str> = towers
-        .iter()
-        .map(|(t, _, name, _)| (t.id, name.as_str()))
-        .collect();
-    let panel = bus::panel(&buses.0, i, selection.at, selection.chosen, |id| {
-        names.get(&id).map(|n| (*n).to_owned())
+/// The selected bus's panel, built when the selection or the routing changes rather than
+/// every frame: its contents, and the panel it opens.
+#[derive(Resource, Default)]
+pub(crate) struct BusPanelCache(Option<(bus::BusPanel, Inspected, String, Tie)>);
+
+impl BusPanelCache {
+    /// The cached panel's title, while a bus panel is open.
+    #[cfg(test)]
+    pub(crate) fn title(&self) -> Option<&str> {
+        self.0.as_ref().map(|(_, _, title, _)| title.as_str())
+    }
+}
+
+/// Rebuilds the bus panel's cache from the selected bus, once the frame's selection has
+/// settled; empties it while no bus is selected or its bus is not routed.
+fn cache_bus_panel(
+    selected: Res<SelectedBus>,
+    buses: Res<BusLines>,
+    towers: Query<(&Tower, &Name)>,
+    mut cache: ResMut<BusPanelCache>,
+) {
+    cache.0 = selected.0.and_then(|selection| {
+        let i = buses.find(selection.key)?;
+        let names: HashMap<ProcessId, &str> = towers
+            .iter()
+            .map(|(t, name)| (t.id, name.as_str()))
+            .collect();
+        let panel = bus::panel(&buses.0, i, selection.at, selection.chosen, |id| {
+            names.get(&id).map(|n| (*n).to_owned())
+        });
+        let title = bus::title(&panel);
+        Some((
+            panel,
+            inspected_bus(&buses.0[i], selection.at),
+            title,
+            Tie::Bus(selection.click),
+        ))
     });
-    Some(Opened {
-        shown: inspected_bus(&buses.0[i], selection.at),
-        title: bus::title(&panel),
-        body: Body::Bus(panel),
-        tie: Tie::Bus(selection.click),
-    })
 }
 
 /// The open panels, one for each slot that holds a selection, in [`Panel::ALL`]'s order.
 fn opened(
     selected: &Selected,
-    selected_bus: &SelectedBus,
-    buses: &BusLines,
+    cache: &BusPanelCache,
     towers: &Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
     terminals: &[DrawnTerminal],
 ) -> Vec<(Panel, Opened)> {
@@ -362,7 +385,12 @@ fn opened(
                 Panel::Process => selected
                     .0
                     .and_then(|s| opened_process(s, towers, terminals)),
-                Panel::Bus => selected_bus.0.and_then(|s| opened_bus(s, buses, towers)),
+                Panel::Bus => cache.0.as_ref().map(|(_, shown, title, tie)| Opened {
+                    shown: *shown,
+                    title: title.clone(),
+                    body: Body::Bus,
+                    tie: *tie,
+                }),
             }?;
             Some((panel, opened))
         })
@@ -386,18 +414,21 @@ fn clear_filter(
 #[allow(clippy::too_many_arguments)]
 fn show(
     mut contexts: EguiContexts,
-    (selected, selected_bus): (Res<Selected>, Res<SelectedBus>),
+    (selected, cache): (Res<Selected>, Res<BusPanelCache>),
     (mut docked, mut reserved, mut filter): (ResMut<Docked>, ResMut<Reserved>, ResMut<BusFilter>),
     link: Res<Link>,
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
     towers: Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
-    (terminals, buses): (Res<DrawnTerminals>, Res<BusLines>),
+    terminals: Res<DrawnTerminals>,
     mut requests: MessageWriter<SelectRequest>,
     mut held: Local<HashMap<Panel, (Tie, Side)>>,
 ) -> Result {
     reserved.0.clear();
-    let opened = opened(&selected, &selected_bus, &buses, &towers, &terminals.0);
+    let opened = opened(&selected, &cache, &towers, &terminals.0);
     held.retain(|panel, _| opened.iter().any(|(p, _)| p == panel));
+    if opened.is_empty() {
+        return Ok(());
+    }
     let Ok((camera, view)) = cameras.single() else {
         return Ok(());
     };
@@ -444,7 +475,11 @@ fn show(
         let mut carried = None;
         let (response, open, toggle) = window(ctx, frame, |ui| match &opened.body {
             Body::Process(id, terminal) => details::contents(ui, &link, *id, *terminal),
-            Body::Bus(panel) => carried = bus::contents(ui, panel, &mut filter.0),
+            Body::Bus => {
+                if let Some((panel, ..)) = &cache.0 {
+                    carried = bus::contents(ui, panel, &mut filter.0);
+                }
+            }
         });
         if toggle {
             docked.0 = !docked.0;

@@ -69,8 +69,10 @@ pub struct Entry {
     pub hub: End,
     /// What the list shows for it under that end: which way it runs, and its other end.
     pub label: String,
-    /// Its whole text, kind and both ends, which the filter matches against.
+    /// Its whole text, kind and both ends, shown when the pointer rests on it.
     pub text: String,
+    /// That text in lower case, which the filter matches against.
+    pub needle: String,
     /// Whether it is the chosen bus.
     pub chosen: bool,
 }
@@ -133,6 +135,7 @@ fn entries(
                 b.label()
             );
             Entry {
+                needle: text.to_lowercase(),
                 key,
                 hub: if hub_is_a { a } else { b },
                 label,
@@ -210,7 +213,7 @@ pub struct Section {
 #[must_use]
 pub fn sections(entries: &[Entry], filter: &str) -> Vec<Section> {
     let needle = filter.trim().to_lowercase();
-    let found = |e: &Entry| e.text.to_lowercase().contains(&needle);
+    let found = |e: &Entry| e.needle.contains(&needle);
     let mut out: Vec<Section> = Vec::new();
     for kind in Kind::ALL {
         let mut groups: Vec<Group> = Vec::new();
