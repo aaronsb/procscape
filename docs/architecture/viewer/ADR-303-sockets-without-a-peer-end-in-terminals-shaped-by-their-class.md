@@ -24,7 +24,7 @@ basis:
     level: directed
     said: "Listening ports too"
     via: "session multiple-choice prompt, 2026-10-14; the operator selected this label, whose description (listening terminals can be labelled with their protocol and port, such as tcp/22) was the agent's wording"
-  - upstream: "ADR-200 (collector relations, proposed, draft PR #54 at a6d91f2, decisions 8-10): each process's Ends counts listening {unix, inet}, off_host, unpaired {unix, pipe, inet} and unplaced sockets, with each inet listener as Port {proto: Tcp|Tcp6|Udp|Udp6, port, scope: Loopback|Any|Specific}, at most 64 sorted by protocol, port and scope, and ports_left for the rest; unpaired also covers pipe ends and relations withheld under --conceal; an unconnected UDP client counts as listening, so ephemeral ports can change between scans; no remote address travels. Cited as upstream until ADR-200 lands on main"
+  - precedent: ADR-200
   - standard: "UML 2 ball-and-socket (lollipop) notation: a provided interface is drawn as a circle (ball) on a line from its classifier, a required interface as a half-circle (socket). Read from IBM's Rational modeler documentation; ArchiMate 3.2's own interface notation was not reached"
   - standard: "Technical drawing hidden lines: ISO 128 draws hidden outlines and edges, ones that exist but cannot be seen from the view, as a dashed narrow line (line type 02.1). Read from an excerpt of ISO 128-23 and secondary sources, not the standard's full text"
   - standard: "Network diagram cloud: a cloud stands for a network whose inside the diagram does not show (Cisco's topology icons and network diagrams generally). A de facto convention, not a published standard, and most often used for the internet"
@@ -69,7 +69,7 @@ considered:
 
 ## Context
 
-A bus joins two processes (ADR-301). Many sockets join none: a server's listening sockets, connections to other machines, connections whose peer the collector could not see, and sockets in a network namespace it could not read. On a desktop of about 1,000 processes these run to hundreds, and they say what a process exposes and whom it talks to off the host. The collector reports them per process as counts in four classes, with each listening inet socket's protocol, port and bind scope, and no remote address (ADR-200, proposed). The operator asked for them to be drawn as shapes of their own rather than as marks on the buses.
+A bus joins two processes (ADR-301). Many sockets join none: a server's listening sockets, connections to other machines, connections whose peer the collector could not see, and sockets in a network namespace it could not read. On a desktop of about 1,000 processes these run to hundreds, and they say what a process exposes and whom it talks to off the host. The collector reports them per process as counts in four classes, with each listening inet socket's protocol, port and bind scope, and no remote address (ADR-200). The operator asked for them to be drawn as shapes of their own rather than as marks on the buses.
 
 ## Decision
 
@@ -120,7 +120,6 @@ A bus joins two processes (ADR-301). Many sockets join none: a server's listenin
 
 - SPEC §9 gains a terminals paragraph, §14 the terminal labels, and §15 the Sockets section and the legend's Terminals group, when this is accepted.
 - The demo needs synthetic ends for every class until the collector reports them.
-- ADR-200's basis entry becomes `precedent: ADR-200` once ADR-200 is on main.
 - Light pipes (SPEC §10) can light an off-host bus and its trunk at the gateway with traffic, like any bus.
 
 ## Alternatives Considered
