@@ -571,6 +571,25 @@ fn should_keep_the_last_selection_and_collapse_rearranges() {
 }
 
 #[test]
+fn should_send_a_connections_first_relations_even_when_there_are_none() {
+    // A fresh connection's mirror: the scene may still hold another connection's buses.
+    let mut mirror = desktop();
+    mirror.take_relations(Vec::new(), Vec::new());
+    let [
+        Some(FeedEvent::Relations(buses)),
+        Some(FeedEvent::Ends(ends)),
+    ] = mirror.relations_changed()
+    else {
+        panic!("a first snapshot sends its relations and ends, empty or not");
+    };
+    assert!(buses.is_empty() && ends.is_empty());
+    assert!(
+        mirror.relations_changed().iter().all(Option::is_none),
+        "and only once"
+    );
+}
+
+#[test]
 fn should_say_another_users_process_is_not_read_under_conceal() {
     let mut root = record(1, None, "sshd");
     root.info.uid = 0;

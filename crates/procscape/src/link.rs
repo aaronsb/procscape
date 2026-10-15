@@ -114,8 +114,10 @@ struct Mirror {
     relations: BTreeMap<RelationKey, Relation>,
     /// Each process's ends that have something to say.
     ends: HashMap<ProcessId, Ends>,
-    /// Buses last sent to the scene.
-    buses: Vec<routes::Relation>,
+    /// Buses last sent to the scene on this connection; none before the first are sent, so
+    /// a connection's first snapshot always sends them and the scene drops another
+    /// connection's.
+    buses: Option<Vec<routes::Relation>>,
     /// The ends changed since they were last sent.
     ends_stale: bool,
     /// Under `--conceal`, the viewer's own user: the collector reads no other user's

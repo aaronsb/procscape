@@ -43,9 +43,10 @@ impl Mirror {
         self.ends_stale = true;
     }
 
-    /// The buses and the ends, each when it differs from what was last sent. A relation
-    /// whose end the mirror no longer holds is left out: the collector ends it in the same
-    /// delta, so this only guards a stream that broke that promise.
+    /// The buses and the ends, each when it differs from what was last sent on this
+    /// connection, and both the first time. A relation whose end the mirror no longer holds
+    /// is left out: the collector ends it in the same delta, so this only guards a stream
+    /// that broke that promise.
     pub(super) fn relations_changed(&mut self) -> [Option<FeedEvent>; 2] {
         let buses: Vec<routes::Relation> = self
             .relations
@@ -53,8 +54,8 @@ impl Mirror {
             .filter(|r| self.processes.contains_key(&r.a) && self.processes.contains_key(&r.b))
             .map(bus)
             .collect();
-        let buses = (buses != self.buses).then(|| {
-            self.buses.clone_from(&buses);
+        let buses = (self.buses.as_ref() != Some(&buses)).then(|| {
+            self.buses = Some(buses.clone());
             FeedEvent::Relations(buses)
         });
         let ends = std::mem::take(&mut self.ends_stale).then(|| {
