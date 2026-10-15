@@ -347,13 +347,33 @@ mod tests {
     use super::*;
     use procscape_protocol::framing::{MAX_FRAME, read_frame, write_frame};
 
-    fn next(stream: &mut UnixStream, buf: &mut Vec<u8>) -> ServerFrame {
-        read_frame(stream, buf, MAX_FRAME).unwrap()
+    /// How long any one test may wait on the collector before it fails, so a loaded host
+    /// slows these tests down without ever hanging them.
+    const DEADLINE: Duration = Duration::from_mins(2);
+
+    /// The collector's private directory, removed however the test ends.
+    struct Dir(std::path::PathBuf);
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The next frame, failing once `deadline` passes.
+    fn next(stream: &mut UnixStream, buf: &mut Vec<u8>, deadline: Instant) -> ServerFrame {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !left.is_zero(),
+            "the collector sent nothing before the deadline"
+        );
+        stream.set_read_timeout(Some(left)).unwrap();
+        read_frame(stream, buf, MAX_FRAME).expect("a frame before the deadline")
     }
 
     /// Starts a collector on a private socket ticking every 200 ms. It scans relations on
-    /// its first tick only: these tests time the serving loop, not the scan.
-    fn start(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    /// its first tick only: these tests exercise the serving loop, not the scan.
+    fn start(name: &str) -> (Dir, std::path::PathBuf) {
         let dir =
             std::env::temp_dir().join(format!("procscape-server-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -368,16 +388,44 @@ mod tests {
                 false,
             )
         });
-        (dir, path)
+        (Dir(dir), path)
+    }
+
+    /// Reads `stream` until it has seen deltas up to sequence `seq`, following any
+    /// snapshot the collector sends (one follows a compaction of its path table).
+    fn wait_for_seq(stream: &mut UnixStream, buf: &mut Vec<u8>, seq: u64, deadline: Instant) {
+        loop {
+            match next(stream, buf, deadline) {
+                ServerFrame::Delta(d) if d.seq >= seq => return,
+                ServerFrame::Snapshot(s) if s.seq >= seq => return,
+                _ => {}
+            }
+        }
+    }
+
+    /// The sequence of the snapshot a new viewer starts from.
+    fn connect_at(
+        path: &std::path::Path,
+        buf: &mut Vec<u8>,
+        deadline: Instant,
+    ) -> (UnixStream, u64) {
+        let mut stream = local_socket::connect(path).unwrap();
+        assert!(matches!(
+            next(&mut stream, buf, deadline),
+            ServerFrame::Hello { .. }
+        ));
+        let ServerFrame::Snapshot(snapshot) = next(&mut stream, buf, deadline) else {
+            panic!("a snapshot follows hello");
+        };
+        (stream, snapshot.seq)
     }
 
     #[test]
     fn should_keep_ticking_while_a_viewer_floods_requests() {
-        let (dir, path) = start("flood");
-        let mut stream = local_socket::connect(&path).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        let deadline = Instant::now() + DEADLINE;
+        let (_dir, path) = start("flood");
+        let mut buf = Vec::new();
+        let (mut stream, mut seq) = connect_at(&path, &mut buf, deadline);
         let mut flood = stream.try_clone().unwrap();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flooding = Arc::clone(&stop);
@@ -389,51 +437,60 @@ mod tests {
                 }
             }
         });
-        let mut buf = Vec::new();
-        let started = Instant::now();
+        // Every tick the collector makes while the flood runs reaches this viewer as the
+        // next delta: the flood postpones none of them, however slow the host.
         let mut deltas = 0;
-        while started.elapsed() < Duration::from_secs(2) {
-            if matches!(next(&mut stream, &mut buf), ServerFrame::Delta(_)) {
-                deltas += 1;
+        while deltas < 6 {
+            match next(&mut stream, &mut buf, deadline) {
+                ServerFrame::Delta(d) => {
+                    assert_eq!(d.base, seq, "a tick was skipped or a delta lost");
+                    (seq, deltas) = (d.seq, deltas + 1);
+                }
+                ServerFrame::Snapshot(s) => seq = s.seq,
+                other => panic!("unexpected {other:?}"),
             }
         }
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(
-            deltas >= 6,
-            "only {deltas} deltas in 2 s at a 200 ms interval"
-        );
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
     fn should_disconnect_a_viewer_that_stops_reading() {
-        let (dir, path) = start("stall");
-        let mut stream = local_socket::connect(&path).unwrap();
-        // Read nothing while the queue fills, then drain: the stream must end.
-        thread::sleep(Duration::from_secs(4));
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        let mut sink = Vec::new();
-        let drained = std::io::Read::read_to_end(&mut stream, &mut sink);
-        assert!(drained.is_ok(), "expected end of stream, got {drained:?}");
-        std::fs::remove_dir_all(dir).ok();
+        let deadline = Instant::now() + DEADLINE;
+        let (_dir, path) = start("stall");
+        let mut buf = Vec::new();
+        // This viewer reads nothing. A snapshot of the whole system fills the socket's
+        // buffers, so its writer blocks and its queue fills one frame a tick.
+        let mut stalled = local_socket::connect(&path).unwrap();
+        // A second viewer counts the collector's ticks: once more have passed than the
+        // queue holds, the stalled viewer has been evicted, however long that took.
+        let (mut observer, seq) = connect_at(&path, &mut buf, deadline);
+        wait_for_seq(&mut observer, &mut buf, seq + QUEUE as u64 + 2, deadline);
+        // Drain: the stream must end.
+        let mut chunk = vec![0; 1 << 16];
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "the stalled viewer was never disconnected");
+            stalled.set_read_timeout(Some(left)).unwrap();
+            match std::io::Read::read(&mut stalled, &mut chunk) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) => panic!("expected end of stream, got {e}"),
+            }
+        }
     }
 
     #[test]
     fn should_greet_snapshot_stream_deltas_and_resync() {
-        let (dir, path) = start("protocol");
+        let deadline = Instant::now() + DEADLINE;
+        let (_dir, path) = start("protocol");
         let mut stream = local_socket::connect(&path).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
         let mut buf = Vec::new();
 
-        let ServerFrame::Hello { version, .. } = next(&mut stream, &mut buf) else {
+        let ServerFrame::Hello { version, .. } = next(&mut stream, &mut buf, deadline) else {
             panic!("first frame must be Hello");
         };
         assert_eq!(version, PROTOCOL_VERSION);
-        let ServerFrame::Snapshot(snapshot) = next(&mut stream, &mut buf) else {
+        let ServerFrame::Snapshot(snapshot) = next(&mut stream, &mut buf, deadline) else {
             panic!("second frame must be a snapshot");
         };
         assert!(
@@ -443,25 +500,29 @@ mod tests {
                 .any(|p| p.info.id.pid == std::process::id())
         );
 
-        // Deltas chain from the snapshot's sequence.
+        // Deltas chain from the snapshot's sequence; a snapshot the collector sends after
+        // compacting its path table restarts the chain.
         let mut seq = snapshot.seq;
-        for _ in 0..2 {
-            let ServerFrame::Delta(delta) = next(&mut stream, &mut buf) else {
-                panic!("expected a delta");
-            };
-            assert_eq!(delta.base, seq);
-            seq = delta.seq;
+        let mut deltas = 0;
+        while deltas < 2 {
+            match next(&mut stream, &mut buf, deadline) {
+                ServerFrame::Delta(delta) => {
+                    assert_eq!(delta.base, seq);
+                    (seq, deltas) = (delta.seq, deltas + 1);
+                }
+                ServerFrame::Snapshot(s) => seq = s.seq,
+                other => panic!("unexpected {other:?}"),
+            }
         }
 
         write_frame(&mut stream, &ClientFrame::Resync, &mut Vec::new()).unwrap();
         let resync = loop {
-            match next(&mut stream, &mut buf) {
+            match next(&mut stream, &mut buf, deadline) {
                 ServerFrame::Snapshot(s) => break s,
                 ServerFrame::Delta(d) => seq = d.seq,
                 other => panic!("unexpected {other:?}"),
             }
         };
         assert_eq!(resync.seq, seq, "a resync snapshot is the current state");
-        std::fs::remove_dir_all(dir).ok();
     }
 }
