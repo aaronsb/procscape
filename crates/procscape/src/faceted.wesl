@@ -16,10 +16,14 @@
 // A mesh with a second UV channel (a bus) carries in its x how many buses the face holds;
 // a trunk's wide faces are ruled into that many lanes with lines like its edges. Its y is
 // the distance along the band in band widths: a single band's pattern runs along it, one
-// repeat across its width, centred on its centre line. The buses sharing a trunk each sweep its faces, counting their
-// distance from different starts, so a trunk's pattern is anchored to the world instead,
-// as a box's is, and every copy draws it alike. Either way it is inked in a lighter tone of
-// the bus's own color. Narrow faces and caps carry zero lanes and no pattern.
+// repeat across its width, centred on its centre line. The buses sharing a trunk each sweep
+// its faces, counting their distance from different starts, so a trunk's pattern is drawn
+// in world units on the face plane, like a box's, but from the world's origin (a bus keeps
+// the identity transform), and every copy draws it alike. Where a trunk bends between
+// level and upright, the projection switches partway round, leaving a short seam; the
+// pattern also changes phase where a band leaves its trunk. Either way it is inked in a
+// lighter tone of the bus's own color. Narrow faces and caps carry zero lanes and no
+// pattern.
 
 import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
@@ -81,8 +85,8 @@ fn band(t: f32, half: f32, aa: f32) -> f32 {
 }
 
 // How much of this point the pattern covers, at `q` in repeats on the face plane or, on a
-// single band, across and along it; `q` changes by `fw` per pixel. Derivatives are taken by the caller, outside this branch, since
-// a pattern is chosen per instance.
+// single band, across and along it; `q` changes by `fw` per pixel. Derivatives are taken by
+// the caller, outside this branch, since a pattern is chosen per instance.
 fn pattern_coverage(kind: u32, q: vec2<f32>, fw: vec2<f32>) -> f32 {
     let aa = max(0.5 * (fw.x + fw.y), 1e-5);
     switch kind {
