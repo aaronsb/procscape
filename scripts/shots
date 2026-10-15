@@ -3,6 +3,8 @@
 # Usage: scripts/shots [--demo] [--size WIDTHxHEIGHT] OUTDIR < SHOTS
 # Each line of SHOTS is `NAME <dev request words>...`: the request runs, the scene settles,
 # and OUTDIR/NAME.png is written. A line whose name is `-` runs its request with no shot.
+# Names are letters, digits, `.`, `_` and `-`. Without --demo the shots show this machine's
+# processes and command lines; keep them out of commits.
 # Blank lines and lines starting with # are skipped.
 set -euo pipefail
 
@@ -38,10 +40,11 @@ state=$("$bin" dev state)
 [[ $state == *"\"pid\":$viewer,"* ]] || { echo "unexpected viewer answered: $state" >&2; exit 1; }
 "$bin" dev wait 30 >/dev/null
 
-while read -r name request; do
+while read -r name line; do
     [[ -z $name || $name == \#* ]] && continue
-    # shellcheck disable=SC2086 # the request is words for the dev client
-    [[ -n $request ]] && "$bin" dev $request
+    [[ $name == - || $name =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "bad shot name: $name" >&2; exit 2; }
+    read -ra request <<<"$line"
+    [[ ${#request[@]} -gt 0 ]] && "$bin" dev "${request[@]}"
     "$bin" dev wait 30 >/dev/null
     [[ $name == - ]] || "$bin" dev screenshot "$outdir/$name.png"
 done
