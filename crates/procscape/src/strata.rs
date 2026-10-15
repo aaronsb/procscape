@@ -35,6 +35,8 @@ const PLATE_ALPHA: f32 = 0.04;
 const OUTLINE_LIFT: f32 = 0.01;
 /// What an empty stratum's label and legend row say.
 pub const NOT_COLLECTED: &str = "not yet collected";
+/// Text size of the note under the legend's Strata rows.
+const NOTE_FONT: f32 = 10.0;
 
 /// Whether the viewer draws a stratum's objects yet. Only the ground's are collected; each
 /// object family that is built turns its stratum on (ADR-308).
@@ -293,7 +295,7 @@ pub fn legend_rows(ui: &mut egui::Ui) {
     }
     ui.label(
         egui::RichText::new(format!("dimmed: {NOT_COLLECTED}"))
-            .size(10.0)
+            .size(NOTE_FONT)
             .italics()
             .color(dim),
     );
