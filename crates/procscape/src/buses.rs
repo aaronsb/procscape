@@ -650,4 +650,77 @@ mod tests {
             );
         }
     }
+
+    /// Two towers wide enough that the column tray beside each lies between a port's drop
+    /// and its face, joined by a bus of each kind that draws a different pattern. A band
+    /// whose lane lies nearer the face than the drop leaves its port, drops, and runs back
+    /// under the stub along the floor, as where a merged tray lands beside a live tower.
+    fn doubling_back() -> (
+        HashMap<procscape_protocol::ProcessId, Endpoint>,
+        Vec<Relation>,
+    ) {
+        let id = |pid| procscape_protocol::ProcessId {
+            pid,
+            start_ticks: u64::from(pid),
+        };
+        let end = |x: f32, z: f32| Endpoint {
+            at: Vec3::new(x, 0.0, z),
+            floor: 0,
+            half: 4.6,
+            top: 8.3,
+            category: 0,
+        };
+        let towers = HashMap::from([(id(1), end(0.0, 0.0)), (id(2), end(28.8, 39.0))]);
+        let relations = [Kind::Unix, Kind::Pipe, Kind::Shared]
+            .into_iter()
+            .map(|kind| Relation {
+                a: id(1),
+                b: id(2),
+                kind,
+                candidate: false,
+            })
+            .collect();
+        (towers, relations)
+    }
+
+    /// Whether the band heads one way along the floor into a climb and the other way out of
+    /// it.
+    fn doubles_back(points: &[Vec3]) -> bool {
+        points.windows(4).any(|w| {
+            let (before, climb, after) = (w[1] - w[0], w[2] - w[1], w[3] - w[2]);
+            climb.x.abs() + climb.z.abs() < 1e-3
+                && climb.y.abs() > 1e-3
+                && before.y.abs() < 1e-3
+                && after.y.abs() < 1e-3
+                && before.dot(after) < 0.0
+        })
+    }
+
+    #[test]
+    fn should_keep_every_band_face_up_where_it_doubles_back_at_a_port() {
+        let (towers, relations) = doubling_back();
+        let routing = routes::route(&towers, &relations, TRUNK_AT);
+        let doubled: Vec<Group> = routing
+            .strands
+            .iter()
+            .filter(|s| doubles_back(&s.points))
+            .map(|s| s.group)
+            .collect();
+        assert!(
+            !doubled.is_empty(),
+            "the fixture no longer doubles a band back at a port, so it tests nothing"
+        );
+        for strand in &routing.strands {
+            let mut data = MeshData::default();
+            sweep_strand(&mut data, strand);
+            let inward = sweep::backwards(&data);
+            assert!(
+                inward.is_empty(),
+                "{:?} turns {} triangles inward: {:?}",
+                strand.group,
+                inward.len(),
+                strand.points
+            );
+        }
+    }
 }

@@ -43,6 +43,9 @@ pub struct MeshData {
 const FLATWISE_RADIUS: f32 = 0.2;
 /// Straight pieces each curve is drawn with.
 const WEDGES: u16 = 5;
+// At least two, so a corner (under 180°) turns less than 90° between samples, which
+// `frames` relies on to keep the width axis's side.
+const _: () = assert!(WEDGES >= 2);
 /// How far a band takes to change width where its count changes, half each side.
 const TAPER: f32 = 0.3;
 
@@ -191,16 +194,28 @@ pub(crate) fn samples(points: &[Vec3], counts: &[u32], radii: &[f32]) -> Vec<Sam
 
 /// The band's frame at each sample: across its width (always horizontal) and up through its
 /// thickness. A vertical tangent keeps the previous width axis, which is what makes a bend
-/// that climbs flatwise.
+/// that climbs flatwise. The width axis also keeps its side from one sample to the next: a
+/// band that doubles back over a climb, as where a port's tray lies between its drop and
+/// its face, heads one way before the climb and the other way after it, and taking its side
+/// afresh from the heading there would turn the band over between two samples. Consecutive
+/// non-vertical samples turn less than 90° (see `WEDGES`), so on a band that never doubles
+/// back the nearer side is always the heading's own, and the axis is `Y × tangent` there.
+/// The exception is a heading that turns 90° across a vertical leg, an edgewise twist the
+/// sweep cannot express (#86): there either side is as near, and float noise picks one.
 pub(crate) fn frames(samples: &[Sample]) -> Vec<(Vec3, Vec3)> {
-    let mut width = Vec3::Z;
+    let mut width: Option<Vec3> = None;
     samples
         .iter()
         .map(|s| {
             let w = Vec3::Y.cross(s.tangent);
             if w.length_squared() > 1e-8 {
-                width = w.normalize();
+                let w = w.normalize();
+                width = Some(match width {
+                    Some(last) if w.dot(last) < 0.0 => -w,
+                    _ => w,
+                });
             }
+            let width = *width.get_or_insert(Vec3::Z);
             (width, s.tangent.cross(width).normalize())
         })
         .collect()
@@ -265,14 +280,16 @@ impl MeshData {
             q = end + 1;
         }
         // Each long face: which way it faces, the two corners that are its edges, their UVs,
-        // and whether it is a wide face the shader rules into lanes.
+        // and whether it is a wide face the shader rules into lanes. A wide face's u rises
+        // along its normal × the tangent, so the two read alike from outside and a pattern
+        // leans the same way whichever is up, as it is after a band doubles back.
         for face in 0..4 {
             let mut prev: Option<(u32, u32, Vec3)> = None;
             for (k, (s, &(w, n))) in samples.iter().zip(&frames).enumerate() {
                 let c = s.corners(w, n);
                 let (normal, p0, p1, uv0, uv1, wide) = match face {
                     0 => (n, c[3], c[2], [0.0, 0.5], [1.0, 0.5], true),
-                    1 => (-n, c[0], c[1], [0.0, 0.5], [1.0, 0.5], true),
+                    1 => (-n, c[0], c[1], [1.0, 0.5], [0.0, 0.5], true),
                     2 => (w, c[1], c[2], [0.5, 0.0], [0.5, 1.0], false),
                     _ => (-w, c[0], c[3], [0.5, 0.0], [0.5, 1.0], false),
                 };
@@ -335,7 +352,7 @@ pub(crate) fn fold_steps(points: &[Vec3], counts: &[u32], radii: &[f32]) -> Vec<
 /// Every triangle of `mesh` with real area whose winding faces away from its vertices'
 /// normals, so it would be culled.
 #[cfg(test)]
-fn backwards(mesh: &MeshData) -> Vec<[u32; 3]> {
+pub(crate) fn backwards(mesh: &MeshData) -> Vec<[u32; 3]> {
     let at = |i: u32| Vec3::from_array(mesh.positions[i as usize]);
     let normal = |i: u32| Vec3::from_array(mesh.normals[i as usize]);
     mesh.indices
@@ -405,6 +422,141 @@ mod tests {
                 backwards(&mesh).is_empty(),
                 "{name}: {:?}",
                 backwards(&mesh)
+            );
+        }
+    }
+
+    #[test]
+    fn should_keep_a_band_face_up_where_it_doubles_back_over_a_climb() {
+        // A port whose tray lies between its drop and its face: the floor run heads away
+        // from the face, climbs, and the stub heads back into it, both bends flatwise.
+        // Into a port and out of one, facing either way, with a long and a short floor run.
+        let mut cases: Vec<Case> = Vec::new();
+        for face in [1.0, -1.0] {
+            for run in [1.0, 0.1] {
+                let into = vec![
+                    Vec3::new(-face * 3.0, 0.15, 3.0),
+                    Vec3::new(-face * 3.0, 0.15, 0.0),
+                    Vec3::new(-face * 3.0 - face * run, 0.15, 0.0),
+                    Vec3::new(-face * 3.0 - face * run, 5.0, 0.0),
+                    Vec3::new(-face * 3.0 - face * run + face * 0.4, 5.0, 0.0),
+                ];
+                let mut out = into.clone();
+                out.reverse();
+                for (way, points) in [("into", into), ("out of", out)] {
+                    cases.push((
+                        format!("{way} a port facing {face}, run {run}"),
+                        points,
+                        vec![1; 4],
+                        Vec::new(),
+                    ));
+                }
+            }
+        }
+        let mut torn = Vec::new();
+        for (name, points, counts, radii) in cases {
+            let f = frames(&samples(&points, &counts, &radii));
+            let reversed: Vec<usize> = (1..f.len())
+                .filter(|&k| f[k].0.dot(f[k - 1].0) < 0.0)
+                .collect();
+            let mut mesh = MeshData::default();
+            mesh.sweep(&points, &counts, &radii);
+            let culled = backwards(&mesh).len();
+            if !reversed.is_empty() || culled > 0 {
+                torn.push(format!(
+                    "{name}: width axis reverses at samples {reversed:?}, {culled} triangles face inward"
+                ));
+            }
+        }
+        assert!(torn.is_empty(), "{torn:#?}");
+    }
+
+    #[test]
+    fn should_take_the_width_axis_from_the_heading_on_a_band_that_never_doubles_back() {
+        let cases: [(&str, Vec<Vec3>); 3] = [
+            (
+                "floor U-turn",
+                vec![
+                    Vec3::ZERO,
+                    Vec3::new(3.0, 0.0, 0.0),
+                    Vec3::new(3.0, 0.0, 3.0),
+                    Vec3::new(0.0, 0.0, 3.0),
+                ],
+            ),
+            (
+                "S-jog",
+                vec![
+                    Vec3::ZERO,
+                    Vec3::new(3.0, 0.0, 0.0),
+                    Vec3::new(3.0, 0.0, 2.0),
+                    Vec3::new(6.0, 0.0, 2.0),
+                ],
+            ),
+            (
+                "riser keeping its heading",
+                vec![
+                    Vec3::new(-3.0, 0.0, 0.0),
+                    Vec3::ZERO,
+                    Vec3::new(0.0, 18.0, 0.0),
+                    Vec3::new(3.0, 18.0, 0.0),
+                ],
+            ),
+        ];
+        for (name, points) in cases {
+            let s = samples(&points, &vec![1; points.len() - 1], &[]);
+            for (k, (sample, (w, _))) in s.iter().zip(frames(&s)).enumerate() {
+                let heading = Vec3::Y.cross(sample.tangent);
+                if heading.length_squared() > 1e-8 {
+                    assert!(
+                        w.distance(heading.normalize()) < 1e-5,
+                        "{name}, sample {k}: {w:?} against {heading:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_lay_u_across_the_upward_face_alike_before_and_after_a_band_doubles_back() {
+        // The hairpin into a port: the floor run heads -x·face, climbs, and the stub heads
+        // +x·face. Whichever wide face is up, its u rises along Y × tangent on both, so an
+        // asymmetric pattern leans the same way on either side of the climb.
+        for face in [1.0_f32, -1.0] {
+            let points = [
+                Vec3::new(-face * 3.0, 0.15, 3.0),
+                Vec3::new(-face * 3.0, 0.15, 0.0),
+                Vec3::new(-face * 4.0, 0.15, 0.0),
+                Vec3::new(-face * 4.0, 5.0, 0.0),
+                Vec3::new(-face * 3.6, 5.0, 0.0),
+            ];
+            let mut mesh = MeshData::default();
+            mesh.sweep(&points, &[1; 4], &[]);
+            let at = |i: usize| Vec3::from_array(mesh.positions[i]);
+            let mut checked = [0, 0];
+            // Each long face's two edges at a sample are pushed as a pair.
+            for i in (0..mesh.positions.len() - 1).step_by(2) {
+                let (a, b) = (i, i + 1);
+                let up = mesh.normals[a][1] > 0.99 && mesh.normals[b][1] > 0.99;
+                let across = at(b) - at(a);
+                let wide = (mesh.uvs[a][1] - 0.5).abs() < 1e-6;
+                // Pairs lying across an x-heading band: the floor run and the stub.
+                if !up || !wide || across.x.abs() > 1e-4 || across.z.abs() < 0.1 {
+                    continue;
+                }
+                let stub = at(a).y > 2.5;
+                let heading = Vec3::X * if stub { face } else { -face };
+                let du = mesh.uvs[b][0] - mesh.uvs[a][0];
+                assert!(
+                    du * across.dot(Vec3::Y.cross(heading)) > 0.0,
+                    "facing {face}, {}: u falls along Y × tangent at {:?}",
+                    if stub { "stub" } else { "floor run" },
+                    at(a)
+                );
+                checked[usize::from(stub)] += 1;
+            }
+            assert!(
+                checked[0] > 0 && checked[1] > 0,
+                "facing {face}: no upward face found on {checked:?}"
             );
         }
     }
