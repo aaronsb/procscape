@@ -267,8 +267,8 @@ def sheet_inspector():
         "The selected object's panel stands beside it in screen space, moves with it as the camera moves, "
         "and is joined to it by a hairline that ends where the object is drawn (ADR-309). A tower and a "
         "terminal each open their own panel.",
-        "The memory page inspector comes next, proposed in ADR-311 as a second panel for one memory slice, "
-        "tied to its stripe and to this panel."])
+        "The memory and bus panels come next, proposed in ADR-311 as panels open beside this one: a memory "
+        "slice's tied to its stripe and to this panel, a bus's standing alone."])
     tower_frame(svg, 134)
     rows = rows_layout(svg, 666, [
         ("A terminal's panel", "A click on a terminal's end-piece selects its process and opens the "

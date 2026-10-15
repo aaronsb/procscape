@@ -8,8 +8,8 @@
 <text x="24" y="36" font-size="22" fill="#d8dee6" font-weight="bold">Inspector</text>
 <text x="24" y="60" font-size="13" fill="#8a9aa8">The selected object's panel stands beside it in screen space, moves with it as the camera moves, and is joined to it by a</text>
 <text x="24" y="78" font-size="13" fill="#8a9aa8">hairline that ends where the object is drawn (ADR-309). A tower and a terminal each open their own panel.</text>
-<text x="24" y="96" font-size="13" fill="#8a9aa8">The memory page inspector comes next, proposed in ADR-311 as a second panel for one memory slice, tied to its stripe and</text>
-<text x="24" y="114" font-size="13" fill="#8a9aa8">to this panel.</text>
+<text x="24" y="96" font-size="13" fill="#8a9aa8">The memory and bus panels come next, proposed in ADR-311 as panels open beside this one: a memory slice's tied to its</text>
+<text x="24" y="114" font-size="13" fill="#8a9aa8">stripe and to this panel, a bus's standing alone.</text>
 <rect x="16" y="134" width="968" height="520" rx="6" fill="#06121a" stroke="#1c3c4c"/>
 <text x="30" y="156" font-size="14" fill="#d8dee6" font-weight="bold">A selected tower's panel</text>
 <text x="30" y="175" font-size="12" fill="#8a9aa8">Selecting a tower opens its process's details beside it. The panel stands off the tower's outline on screen, on the side with the</text>

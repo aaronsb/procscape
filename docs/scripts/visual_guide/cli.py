@@ -10,7 +10,7 @@ from .bus_sheets import sheet_buses, sheet_direction, sheet_trunks
 from .adr_sheets import sheet_terminals as sheet_adr_303
 from .strata_sheet import sheet_strata
 from .inspector_sheet import sheet_inspector
-from .slice_sheet import sheet_slice
+from .slots_sheet import sheet_slots
 from .terminal_sheets import sheet_terminals
 
 
@@ -30,7 +30,7 @@ GUIDE_SHEETS = {
     "strata": sheet_strata,
     "inspector": sheet_inspector,
 }
-OTHER_SHEETS = {"adr-303": sheet_adr_303, "adr-311": sheet_slice}
+OTHER_SHEETS = {"adr-303": sheet_adr_303, "adr-311": sheet_slots}
 EVERY = {**GUIDE_SHEETS, **OTHER_SHEETS}
 
 
@@ -38,7 +38,7 @@ def destination(name):
     if name == "adr-303":
         return ADR_DIR / "ADR-303-terminals.svg"
     if name == "adr-311":
-        return ADR_DIR / "ADR-311-slice-panel.svg"
+        return ADR_DIR / "ADR-311-panel-slots.svg"
     return GUIDE_DIR / f"{name}.svg"
 
 
