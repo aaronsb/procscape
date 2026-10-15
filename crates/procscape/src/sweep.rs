@@ -200,6 +200,8 @@ pub(crate) fn samples(points: &[Vec3], counts: &[u32], radii: &[f32]) -> Vec<Sam
 /// afresh from the heading there would turn the band over between two samples. Consecutive
 /// non-vertical samples turn less than 90° (see `WEDGES`), so on a band that never doubles
 /// back the nearer side is always the heading's own, and the axis is `Y × tangent` there.
+/// The exception is a heading that turns 90° across a vertical leg, an edgewise twist the
+/// sweep cannot express (#86): there either side is as near, and float noise picks one.
 pub(crate) fn frames(samples: &[Sample]) -> Vec<(Vec3, Vec3)> {
     let mut width: Option<Vec3> = None;
     samples
