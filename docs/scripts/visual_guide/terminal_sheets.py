@@ -26,14 +26,14 @@ SHAPE_SIZE = {
     "unpaired": (TERM_BOX_W, TERM_BOX_H, TERM_BOX_D),
     "unplaced": (TERM_CLOUD_W, TERM_CLOUD_H, TERM_CLOUD_D),
 }
-# The cloud's three flattened spheres at one socket (terminals/mod.rs CLOUD_LOBES and
+# The cloud's three flattened spheres at one socket (terminals/draw.rs CLOUD_LOBES and
 # CLOUD_SQUASH): centre from the base centre and radius.
 CLOUD_LOBES = [((-0.3, 0.24, 0.05), 0.32), ((0.3, 0.26, -0.08), 0.32), ((0.0, 0.34, 0.12), 0.36)]
 CLOUD_SQUASH = 0.75
 
 
 def scale(n):
-    """An end-piece's scale for n sockets (terminals/mod.rs `scale`)."""
+    """An end-piece's scale for n sockets (terminals/class.rs `scale`)."""
     return min(1 + TERM_SCALE_STEP * math.floor(math.log2(max(n, 1))), TERM_SCALE_MAX)
 
 
