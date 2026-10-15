@@ -14,10 +14,18 @@
 //! changes: a relation's object count moves the details panel and nothing else, so it never
 //! reroutes the landscape. The ends go to the terminals ([`FeedEvent::Ends`]) when any change
 //! ([`relations`]).
+//!
+//! What the collector's `Hello` says about its peer rule (ADR-402) is checked against how it
+//! was reached. A viewer a privileged collector started (`--collector-fd`) links over that
+//! socket pair once and never reconnects. A collector reached by path is either open
+//! (unprivileged, this user's) or asks for a code: the viewer then verifies it is a
+//! privileged collector ([`peer::verify_server`]), refuses under X11, closes its own dev
+//! socket for good, and only then asks the operator for the code on its terminal.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{self, BufReader},
+    os::unix::net::UnixStream,
     sync::{
         Arc, Mutex,
         mpsc::{self, Receiver, Sender},
@@ -29,8 +37,8 @@ use std::{
 use bevy::prelude::*;
 use procscape_layout::{Family, Node, Placement, UpperFloor};
 use procscape_protocol::{
-    ClientFrame, Delta, Ends, MapState, PROTOCOL_VERSION, PathId, ProcessId, ProcessRecord,
-    Relation, RelationKey, ServerFrame, Snapshot,
+    ClientFrame, Delta, Ends, MapState, PROTOCOL_VERSION, PathId, PeerRule, ProcessId,
+    ProcessRecord, Refusal, Relation, RelationKey, ServerFrame, Snapshot,
     framing::{self, MAX_FRAME},
     local_socket,
 };
@@ -40,7 +48,9 @@ use crate::{
     cards::{self, Card},
     category,
     details::{self, Details, DetailsSlot, Sockets},
-    palette, routes,
+    palette,
+    peer::{self, DevGate},
+    routes,
     slots::{Layout, Stacked},
     towers::{FeedEvent, TowerSpec},
 };
@@ -64,6 +74,9 @@ pub enum LinkStatus {
         processes: usize,
         /// Processes placed outside their own block since the last full layout.
         outside: usize,
+        /// Whether the collector is privileged, so any process can be read, root's
+        /// included, and this viewer is its restricted peer.
+        privileged: bool,
     },
     /// Not connected; retrying.
     Down(String),
@@ -88,6 +101,8 @@ pub struct Link {
     pub details: DetailsSlot,
     /// Commands to the link thread, or to the demo's.
     pub commands: Sender<LinkCommand>,
+    /// Whether the dev socket may be open; closed for good before a privileged link.
+    pub dev_gate: Arc<DevGate>,
 }
 
 /// The collector's state as mirrored here, and where each process stands.
@@ -438,21 +453,33 @@ impl Mirror {
     }
 }
 
-/// Starts the link thread.
-pub fn spawn(feed: Sender<FeedEvent>, link: Link, commands: Receiver<LinkCommand>) {
+/// Starts the link thread: over `launched`, the socket pair of the collector that started
+/// this viewer, once; otherwise to the collector's socket, again whenever it is lost.
+pub fn spawn(
+    feed: Sender<FeedEvent>,
+    link: Link,
+    commands: Receiver<LinkCommand>,
+    mut launched: Option<UnixStream>,
+) {
     let spawned = thread::Builder::new()
         .name("collector-link".into())
         .spawn(move || {
             // The selection outlives a connection; its details do not.
             let mut selected = None;
             loop {
-                let reason = match stream(&feed, &link, &commands, &mut selected) {
+                let once = launched.is_some();
+                let reason = match stream(&feed, &link, &commands, &mut selected, launched.take()) {
                     Ok(()) => "collector closed the connection".to_owned(),
                     Err(e) => e.to_string(),
                 };
                 link.details.publish(None);
                 if let Ok(mut status) = link.status.lock() {
                     *status = LinkStatus::Down(reason);
+                }
+                // The collector that started this viewer is gone, and no other may take
+                // its place.
+                if once {
+                    return;
                 }
                 thread::sleep(RETRY);
             }
@@ -487,15 +514,114 @@ fn check_version(version: u32) -> io::Result<()> {
     }
 }
 
-/// Connects once and mirrors until the connection ends.
+fn refused(why: impl std::fmt::Display) -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, why.to_string())
+}
+
+/// Checks the peer rule a collector's `Hello` states against how it was reached, and
+/// presents the code where it asks for one. Returns whether the link is privileged.
+fn admit(
+    writer: &mut UnixStream,
+    reader: &mut BufReader<UnixStream>,
+    peer: PeerRule,
+    collector_pid: u32,
+    launched: bool,
+    link: &Link,
+) -> io::Result<bool> {
+    match (peer, launched) {
+        (PeerRule::Launched, true) => Ok(true),
+        (_, true) => Err(invalid(
+            "the collector that started this viewer does not say it did",
+        )),
+        (PeerRule::Launched, false) => Err(invalid(
+            "a collector reached by its socket says it started this viewer",
+        )),
+        (PeerRule::Open, false) => {
+            // Only a code-asking collector may run as root; an open one must be this user's.
+            if local_socket::peer_is_current_user(writer) {
+                Ok(false)
+            } else {
+                Err(refused("a root collector that does not ask for a code"))
+            }
+        }
+        (PeerRule::CodeRequired, false) => {
+            present_code(writer, reader, collector_pid, link)?;
+            Ok(true)
+        }
+    }
+}
+
+/// The fallback (ADR-402 decision 3 (b)): verify the server, refuse under X11, close the
+/// dev socket, then ask the operator for the code until it admits this viewer or the
+/// collector refuses for good.
+fn present_code(
+    writer: &mut UnixStream,
+    reader: &mut BufReader<UnixStream>,
+    collector_pid: u32,
+    link: &Link,
+) -> io::Result<()> {
+    peer::verify_server(writer, collector_pid).map_err(refused)?;
+    if peer::x11_session() {
+        return Err(refused(
+            "under X11 any client can read what is typed here and what this window shows; this viewer sends no code. Start the collector with --viewer instead",
+        ));
+    }
+    link.dev_gate.close().map_err(|e| {
+        refused(format!(
+            "cannot close the dev socket, so no code is sent: {e}"
+        ))
+    })?;
+    if let Ok(mut status) = link.status.lock() {
+        *status = LinkStatus::Down("waiting for the collector's code on the terminal".into());
+    }
+    let (mut buf, mut out) = (Vec::new(), Vec::new());
+    let mut note = String::new();
+    loop {
+        let code = peer::prompt_code(collector_pid, &note).map_err(refused)?;
+        framing::write_frame(writer, &ClientFrame::Code(code), &mut out)?;
+        out.fill(0);
+        match framing::read_frame(reader, &mut buf, MAX_FRAME)? {
+            ServerFrame::Admitted { ok: true, .. } => return Ok(()),
+            ServerFrame::Admitted {
+                attempts_left,
+                refusal: Some(Refusal::Wrong),
+                ..
+            } if attempts_left > 0 => {
+                note = format!(
+                    " That code was refused; {attempts_left} tries left on this connection."
+                );
+            }
+            ServerFrame::Admitted { refusal, .. } => {
+                return Err(refused(match refusal {
+                    Some(Refusal::Busy) => "the collector already serves a viewer",
+                    Some(Refusal::Stopped) => {
+                        "the collector stopped admitting viewers after ten wrong codes; restart it"
+                    }
+                    _ => "the code was refused",
+                }));
+            }
+            _ => return Err(invalid("the collector did not answer the code")),
+        }
+    }
+}
+
+/// Connects once, over `launched` or to the collector's socket, and mirrors until the
+/// connection ends.
 fn stream(
     feed: &Sender<FeedEvent>,
     link: &Link,
     commands: &Receiver<LinkCommand>,
     selected: &mut Option<ProcessId>,
+    launched: Option<UnixStream>,
 ) -> io::Result<()> {
-    let path = local_socket::default_path("PROCSCAPE_SOCKET", "collector.sock")?;
-    let mut writer = local_socket::connect(&path)?;
+    let by_pair = launched.is_some();
+    let mut writer = if let Some(pair) = launched {
+        pair
+    } else {
+        let path = local_socket::default_path("PROCSCAPE_SOCKET", "collector.sock")?;
+        // A root server is admitted here only to be verified: see [`admit`].
+        local_socket::connect_allowing_root(&path, true)?
+    };
     let mut reader = BufReader::new(writer.try_clone()?);
     let mut buf = Vec::new();
     let mut out = Vec::new();
@@ -505,11 +631,13 @@ fn stream(
         version,
         collector_pid,
         raw_addresses,
+        peer,
     } = framing::read_frame(&mut reader, &mut buf, MAX_FRAME)?
     else {
         return Err(invalid("collector did not say hello"));
     };
     check_version(version)?;
+    let privileged = admit(&mut writer, &mut reader, peer, collector_pid, by_pair, link)?;
 
     let users = details::users();
     let mut mirror = Mirror {
@@ -562,7 +690,9 @@ fn stream(
                 }
                 true
             }
-            ServerFrame::Hello { .. } | ServerFrame::Focus(_) => true,
+            ServerFrame::Hello { .. } | ServerFrame::Focus(_) | ServerFrame::Admitted { .. } => {
+                true
+            }
         };
         let rearrange = drain(commands, selected) && laid_out;
         link.details.publish(mirror.details(*selected, &users));
@@ -579,6 +709,7 @@ fn stream(
                 seq: mirror.seq,
                 processes: mirror.processes.len(),
                 outside: mirror.placement.outside(),
+                privileged,
             };
         }
     }
@@ -597,11 +728,18 @@ fn drain(commands: &Receiver<LinkCommand>, selected: &mut Option<ProcessId>) -> 
     rearrange
 }
 
-/// Shows the link status in the window title.
-fn show_status(link: Res<Link>, mut windows: Query<&mut Window>, mut last: Local<String>) {
+/// Shows the link status in the window title, with what a privileged link means: every
+/// process can be read, and under X11 other clients can see this window.
+fn show_status(
+    link: Res<Link>,
+    mut windows: Query<&mut Window>,
+    mut last: Local<String>,
+    mut x11: Local<Option<bool>>,
+) {
     let Ok(status) = link.status.lock().map(|s| s.clone()) else {
         return;
     };
+    let x11 = *x11.get_or_insert_with(peer::x11_session);
     let title = match status {
         LinkStatus::Starting => "procscape".to_owned(),
         LinkStatus::Live {
@@ -609,8 +747,19 @@ fn show_status(link: Res<Link>, mut windows: Query<&mut Window>, mut last: Local
             seq,
             processes,
             outside,
+            privileged,
         } => format!(
-            "procscape · {processes} processes · {outside} outside their block (R to rearrange) · seq {seq} · collector {collector_pid}"
+            "procscape · {processes} processes · {outside} outside their block (R to rearrange) · seq {seq} · collector {collector_pid}{}{}",
+            if privileged {
+                " · privileged: any process can be read, root's included"
+            } else {
+                ""
+            },
+            if privileged && x11 {
+                " · X11: other programs can read this window and its input"
+            } else {
+                ""
+            }
         ),
         LinkStatus::Down(reason) => format!("procscape · collector unavailable: {reason}"),
     };
@@ -622,19 +771,26 @@ fn show_status(link: Res<Link>, mut windows: Query<&mut Window>, mut last: Local
     }
 }
 
-/// The feed channel for the tower system, wired to the collector or the demo field.
-pub fn start(demo: bool) -> (Receiver<FeedEvent>, Link) {
+/// The feed channel for the tower system, wired to the demo field, to the collector that
+/// started this viewer over `launched`, or to the collector's socket.
+pub fn start(demo: bool, launched: Option<UnixStream>) -> (Receiver<FeedEvent>, Link) {
     let (tx, rx) = mpsc::channel();
     let (commands, commands_rx) = mpsc::channel();
     let link = Link {
         status: Arc::default(),
         details: DetailsSlot::default(),
         commands,
+        // A viewer a privileged collector started never opens its dev socket.
+        dev_gate: Arc::new(if launched.is_some() {
+            DevGate::closed()
+        } else {
+            DevGate::open()
+        }),
     };
     if demo {
         crate::demo::feed(&tx, link.details.clone(), commands_rx);
     } else {
-        spawn(tx, link.clone(), commands_rx);
+        spawn(tx, link.clone(), commands_rx, launched);
     }
     (rx, link)
 }

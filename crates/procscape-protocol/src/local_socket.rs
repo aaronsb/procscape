@@ -4,6 +4,11 @@
 //! `0700`. The socket is `0600` and held under an exclusive lock on `<path>.lock`, so a
 //! second server fails instead of stealing it, and a stale socket is removed only while
 //! the lock is held and only if it really is a socket. Both ends check the other's uid.
+//!
+//! [`bind_for`] binds the socket of a privileged collector on behalf of another user
+//! (ADR-402 decision 3 (b)): it works through descriptors, never following a link the user
+//! could plant in the directory the user owns, and gives the directory, the socket and its
+//! lock to that user.
 
 use std::{
     fs::{self, File},
@@ -127,11 +132,147 @@ pub fn bind(path: &Path) -> io::Result<Bound> {
     })
 }
 
+/// `/proc/self/fd/<fd>`: the file a descriptor holds, reached without following any link
+/// put in its place since it was opened.
+fn through(fd: &impl std::os::fd::AsRawFd) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+}
+
+/// Binds `path` for the user `uid` (group `gid`), as a privileged collector does under
+/// `sudo` (ADR-402 decision 3 (b)). The directory is created if missing and must then be a
+/// real directory, never a link, owned by `uid` with mode 0700; the socket and its lock are
+/// given to `uid` and the socket made 0600. Every step after opening the directory goes
+/// through its descriptor, and the socket's mode and owner are set through a descriptor of
+/// the socket itself, so a link the user plants meanwhile is never followed. Run by the user
+/// itself (unprivileged, or in tests), giving a file to oneself changes nothing.
+///
+/// # Errors
+/// Fails where [`bind`] does, if the directory's parent cannot be opened, if any name in
+/// the directory turns out to be a link, or if a file cannot be given to `uid`.
+pub fn bind_for(path: &Path, uid: u32, gid: u32) -> io::Result<Bound> {
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+    let refused = |what: String| io::Error::new(io::ErrorKind::PermissionDenied, what);
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(refused(format!("{} has no directory", path.display())));
+    };
+    let (Some(parent), Some(dir_name)) = (dir.parent(), dir.file_name()) else {
+        return Err(refused(format!("{} has no parent", dir.display())));
+    };
+    let (owner, group) = (
+        rustix::fs::Uid::from_raw(uid),
+        rustix::fs::Gid::from_raw(gid),
+    );
+    let parent = rustix::fs::open(
+        parent,
+        OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    match rustix::fs::mkdirat(&parent, dir_name, Mode::RWXU) {
+        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+        Err(e) => return Err(e.into()),
+    }
+    let dirfd = rustix::fs::openat(
+        &parent,
+        dir_name,
+        OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::RDONLY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|e| refused(format!("{}: {e}", dir.display())))?;
+    rustix::fs::fchown(&dirfd, Some(owner), Some(group))?;
+    let meta = rustix::fs::fstat(&dirfd)?;
+    if FileType::from_raw_mode(meta.st_mode) != FileType::Directory
+        || meta.st_uid != uid
+        || meta.st_mode & 0o077 != 0
+    {
+        return Err(refused(format!(
+            "{} must be a directory owned by uid {uid} with mode 0700",
+            dir.display()
+        )));
+    }
+
+    let mut lock_name = name.to_owned();
+    lock_name.push(".lock");
+    let lock = rustix::fs::openat(
+        &dirfd,
+        lock_name.as_os_str(),
+        OFlags::CREATE | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?;
+    rustix::fs::fchown(&lock, Some(owner), Some(group))?;
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
+        |_| {
+            io::Error::new(
+                io::ErrorKind::AddrInUse,
+                format!("another process holds {}", path.display()),
+            )
+        },
+    )?;
+
+    match rustix::fs::statat(&dirfd, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::Socket => {
+            rustix::fs::unlinkat(&dirfd, name, AtFlags::empty())?;
+        }
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{} exists and is not a socket", path.display()),
+            ));
+        }
+        Err(rustix::io::Errno::NOENT) => {}
+        Err(e) => return Err(e.into()),
+    }
+    // Bound through the opened directory, so a directory renamed or replaced since is not
+    // the one used.
+    let listener = UnixListener::bind(through(&dirfd).join(name))?;
+    // The socket's own inode, never a link put in its place since the bind.
+    let socket = rustix::fs::openat(
+        &dirfd,
+        name,
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    if FileType::from_raw_mode(rustix::fs::fstat(&socket)?.st_mode) != FileType::Socket {
+        return Err(refused(format!("{} was replaced", path.display())));
+    }
+    rustix::fs::chmod(through(&socket), Mode::RUSR | Mode::WUSR)?;
+    rustix::fs::chownat(&socket, "", Some(owner), Some(group), AtFlags::EMPTY_PATH)?;
+    let st = rustix::fs::fstat(&socket)?;
+    if st.st_uid != uid || st.st_mode & 0o777 != 0o600 {
+        return Err(refused(format!(
+            "{} must be owned by uid {uid} with mode 0600",
+            path.display()
+        )));
+    }
+    Ok(Bound {
+        listener,
+        path: path.to_path_buf(),
+        _lock: File::from(lock),
+    })
+}
+
+/// The process id, user id and group id of the process at the other end, as the kernel
+/// recorded them when that end connected or listened.
+#[must_use]
+pub fn peer_cred(stream: &UnixStream) -> Option<(u32, u32, u32)> {
+    rustix::net::sockopt::socket_peercred(stream).ok().map(|c| {
+        (
+            c.pid.as_raw_nonzero().get().unsigned_abs(),
+            c.uid.as_raw(),
+            c.gid.as_raw(),
+        )
+    })
+}
+
+/// Whether the process at the other end runs as `uid`.
+#[must_use]
+pub fn peer_is_user(stream: &UnixStream, uid: u32) -> bool {
+    peer_cred(stream).is_some_and(|(_, peer, _)| peer == uid)
+}
+
 /// Whether the process at the other end runs as the current user.
 #[must_use]
 pub fn peer_is_current_user(stream: &UnixStream) -> bool {
-    rustix::net::sockopt::socket_peercred(stream)
-        .is_ok_and(|cred| cred.uid.as_raw() == current_uid())
+    peer_is_user(stream, current_uid())
 }
 
 /// Connects to `path` and refuses a server running as another user.
@@ -139,9 +280,22 @@ pub fn peer_is_current_user(stream: &UnixStream) -> bool {
 /// # Errors
 /// Fails if connecting fails or the server is another user.
 pub fn connect(path: &Path) -> io::Result<UnixStream> {
+    connect_allowing_root(path, false)
+}
+
+/// Connects to `path` and refuses a server running as another user, or, when
+/// `allow_root`, as anyone but the current user or root. A root server is a privileged
+/// collector under `sudo` (ADR-402 decision 3 (b)); the caller must verify it before
+/// trusting what it says.
+///
+/// # Errors
+/// Fails if connecting fails or the server is another user.
+pub fn connect_allowing_root(path: &Path, allow_root: bool) -> io::Result<UnixStream> {
     let stream = UnixStream::connect(path)
         .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
-    if !peer_is_current_user(&stream) {
+    let admitted = peer_cred(&stream)
+        .is_some_and(|(_, uid, _)| uid == current_uid() || (allow_root && uid == 0));
+    if !admitted {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!("{} is served by another user", path.display()),
@@ -217,6 +371,69 @@ mod tests {
         assert_eq!(
             bind(&path).err().unwrap().kind(),
             io::ErrorKind::AlreadyExists
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn own_ids() -> (u32, u32) {
+        (current_uid(), rustix::process::getgid().as_raw())
+    }
+
+    #[test]
+    fn should_bind_for_a_user_through_the_directory() {
+        let dir = scratch();
+        let path = dir.join("s.sock");
+        let (uid, gid) = own_ids();
+        let bound = bind_for(&path, uid, gid).unwrap();
+        let meta = fs::symlink_metadata(&path).unwrap();
+        assert!(meta.file_type().is_socket());
+        assert_eq!((meta.uid(), meta.mode() & 0o777), (uid, 0o600));
+        assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
+        let client = connect(&path).unwrap();
+        let (server_side, _) = bound.listener.accept().unwrap();
+        let (pid, peer_uid, _) = peer_cred(&server_side).unwrap();
+        assert_eq!((pid, peer_uid), (std::process::id(), uid));
+        assert_eq!(
+            bind_for(&path, uid, gid).err().unwrap().kind(),
+            io::ErrorKind::AddrInUse
+        );
+        drop((client, bound));
+        assert!(!path.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn should_refuse_a_link_planted_in_place_of_the_directory() {
+        let dir = scratch();
+        let target = dir.with_extension("target");
+        let _ = fs::remove_dir_all(&target);
+        fs::create_dir_all(&target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(&target, &dir).unwrap();
+        let (uid, gid) = own_ids();
+        let err = bind_for(&dir.join("s.sock"), uid, gid).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!target.join("s.sock").exists());
+        fs::remove_file(&dir).unwrap();
+        fs::remove_dir_all(target).unwrap();
+    }
+
+    #[test]
+    fn should_refuse_a_link_planted_at_the_socket() {
+        let dir = scratch();
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let victim = dir.join("victim");
+        fs::write(&victim, b"x").unwrap();
+        fs::set_permissions(&victim, fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&victim, dir.join("s.sock")).unwrap();
+        let (uid, gid) = own_ids();
+        let err = bind_for(&dir.join("s.sock"), uid, gid).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            fs::metadata(&victim).unwrap().permissions().mode() & 0o777,
+            0o644,
+            "the link's target is untouched"
         );
         fs::remove_dir_all(dir).unwrap();
     }

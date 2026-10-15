@@ -4,6 +4,13 @@
 //! connected viewer. A viewer gets `Hello` and a snapshot on connect and a fresh snapshot
 //! when it asks to resync. A viewer that falls a whole queue behind is disconnected; it
 //! reconnects and starts again from a snapshot.
+//!
+//! Who is served follows the run's privilege (ADR-402, [`Peers`]). An unprivileged run serves
+//! any process of its user that connects. A privileged run serves only its restricted peer:
+//! the viewer it started over a socket pair, after which the collector returns once that
+//! viewer is gone; or, started without one, the one connection that presents the code the
+//! operator asked for ([`crate::gate`]). Until then a connection receives `Hello` and nothing
+//! of the view.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -18,12 +25,43 @@ use std::{
 };
 
 use procscape_protocol::{
-    ClientFrame, PROTOCOL_VERSION, ServerFrame,
+    ClientFrame, PROTOCOL_VERSION, PeerRule, Refusal, ServerFrame,
     framing::{self, MAX_CLIENT_FRAME},
     local_socket::{self, Bound},
 };
 
-use crate::state::State;
+use crate::{
+    gate::{Gate, Hold, Verdict},
+    state::State,
+};
+
+/// Who the collector serves (ADR-402).
+pub enum Peers {
+    /// Unprivileged: any process of this user that connects to the socket.
+    Open(Bound),
+    /// Privileged: the viewer this collector started, at the other end of a socket pair.
+    Launched(UnixStream),
+    /// Privileged, started without `--viewer`: one connection of user `uid`, admitted by
+    /// the code the operator asked for.
+    Code {
+        /// The socket.
+        bound: Bound,
+        /// The only user whose connections are held.
+        uid: u32,
+        /// The admission state the operator's terminal issues codes into.
+        gate: Arc<Mutex<Gate>>,
+    },
+}
+
+impl Peers {
+    fn rule(&self) -> PeerRule {
+        match self {
+            Self::Open(_) => PeerRule::Open,
+            Self::Launched(_) => PeerRule::Launched,
+            Self::Code { .. } => PeerRule::CodeRequired,
+        }
+    }
+}
 
 /// Frames queued per viewer before it counts as too slow.
 const QUEUE: usize = 8;
@@ -35,7 +73,10 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 type Frame = Arc<[u8]>;
 
 enum Event {
+    /// A connection to greet with `Hello` and serve.
     Connected(UnixStream),
+    /// A connection the gate admitted: it has had `Hello` and its `Admitted` answer.
+    Admitted(UnixStream),
     /// The viewer has requests waiting in its [`Pending`].
     Request(u64),
     Gone(u64),
@@ -57,11 +98,18 @@ struct Viewer {
     focus: Option<procscape_protocol::ProcessId>,
     /// Kept to shut the socket down on eviction, which ends both of its threads.
     stream: UnixStream,
+    /// The gate that admitted this viewer, told when it goes so another may be admitted.
+    gate: Option<Arc<Mutex<Gate>>>,
 }
 
 impl Drop for Viewer {
     fn drop(&mut self) {
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        if let Some(gate) = &self.gate
+            && let Ok(mut gate) = gate.lock()
+        {
+            gate.viewer_gone();
+        }
     }
 }
 
@@ -88,6 +136,132 @@ fn accept_loop(bound: &Bound, events: &Sender<Event>) {
     }
 }
 
+/// Accepts connections of user `uid` to a privileged collector's socket and holds each at
+/// the gate on its own thread, until it is admitted or closed. A connection past the gate's
+/// unadmitted slots is closed at once.
+fn gated_accept_loop(
+    bound: &Bound,
+    uid: u32,
+    gate: &Arc<Mutex<Gate>>,
+    hello: &Frame,
+    events: &Sender<Event>,
+) {
+    for stream in bound.listener.incoming() {
+        let Ok(stream) = stream else {
+            thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        if !local_socket::peer_is_user(&stream, uid) {
+            continue;
+        }
+        let Ok(place) = gate.lock().map(|mut g| g.hold()) else {
+            return;
+        };
+        if place == Hold::Full {
+            continue;
+        }
+        let (shared, hello, events) = (Arc::clone(gate), Arc::clone(hello), events.clone());
+        let spawned = thread::Builder::new()
+            .name("gate".into())
+            .spawn(move || admit(stream, place, &shared, &hello, &events));
+        if spawned.is_err()
+            && let Ok(mut g) = gate.lock()
+        {
+            g.release();
+        }
+    }
+}
+
+/// Holds one connection at the gate: sends `Hello`, then reads codes until one admits it,
+/// a refusal ends it, or its time runs out. An admitted connection goes to the state thread;
+/// any other is shut down and its place given back.
+fn admit(
+    stream: UnixStream,
+    hold: Hold,
+    gate: &Mutex<Gate>,
+    hello: &Frame,
+    events: &Sender<Event>,
+) {
+    if let Ok(true) = gate_loop(&stream, hold, gate, hello) {
+        let _ = events.send(Event::Admitted(stream));
+        return;
+    }
+    if let Ok(mut g) = gate.lock() {
+        g.release();
+    }
+    let _ = stream.shutdown(std::net::Shutdown::Both);
+}
+
+/// Whether the connection presented a code that admitted it.
+fn gate_loop(
+    stream: &UnixStream,
+    hold: Hold,
+    gate: &Mutex<Gate>,
+    hello: &Frame,
+) -> io::Result<bool> {
+    let answer = |ok: bool, attempts_left: u8, refusal| {
+        let mut buf = Vec::new();
+        framing::write_frame(
+            &mut &*stream,
+            &ServerFrame::Admitted {
+                ok,
+                attempts_left,
+                refusal,
+            },
+            &mut buf,
+        )
+    };
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    (&*stream).write_all(hello)?;
+    if hold == Hold::Busy {
+        answer(false, 0, Some(Refusal::Busy))?;
+        return Ok(false);
+    }
+    let limits = gate
+        .lock()
+        .map_err(|_| io::Error::other("gate poisoned"))?
+        .limits();
+    let deadline = Instant::now() + limits.pre_code;
+    let mut left = limits.per_connection;
+    let mut buf = Vec::new();
+    loop {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        if wait.is_zero() {
+            return Ok(false);
+        }
+        stream.set_read_timeout(Some(wait))?;
+        // Unbuffered, so nothing the viewer sends after its code is taken from the reader
+        // that serves it once admitted.
+        let ClientFrame::Code(code) =
+            framing::read_frame(&mut &*stream, &mut buf, MAX_CLIENT_FRAME)?
+        else {
+            return Ok(false);
+        };
+        let verdict = gate
+            .lock()
+            .map_err(|_| io::Error::other("gate poisoned"))?
+            .present(code, Instant::now());
+        match verdict {
+            Verdict::Admitted => {
+                stream.set_read_timeout(None)?;
+                answer(true, left, None)?;
+                return Ok(true);
+            }
+            Verdict::Refused(Refusal::Wrong) => {
+                left = left.saturating_sub(1);
+                answer(false, left, Some(Refusal::Wrong))?;
+                if left == 0 {
+                    return Ok(false);
+                }
+            }
+            Verdict::Refused(refusal) => {
+                answer(false, 0, Some(refusal))?;
+                return Ok(false);
+            }
+        }
+    }
+}
+
 /// Reads requests from one viewer until it disconnects, merging them into `pending` and
 /// signalling the state thread at most once until it has taken them.
 fn read_loop(id: u64, stream: UnixStream, pending: &Mutex<Pending>, events: &Sender<Event>) {
@@ -101,6 +275,8 @@ fn read_loop(id: u64, stream: UnixStream, pending: &Mutex<Pending>, events: &Sen
                 p.focus_requested = true;
                 p.focus = target;
             }
+            // Already admitted, or never asked to be: nothing to do.
+            ClientFrame::Code(_) => {}
         }
         let signal = !p.signalled;
         p.signalled = true;
@@ -132,6 +308,8 @@ struct Server {
     snapshot: Option<(u64, Frame)>,
     events_tx: Sender<Event>,
     verbose: bool,
+    /// The gate of a privileged collector started without `--viewer`.
+    gate: Option<Arc<Mutex<Gate>>>,
 }
 
 impl Server {
@@ -150,14 +328,17 @@ impl Server {
         Ok(frame)
     }
 
-    fn connect(&mut self, stream: UnixStream) -> io::Result<()> {
+    /// Serves a new viewer: `Hello` unless the gate already sent it, then a snapshot.
+    fn connect(&mut self, stream: UnixStream, greeted: bool) -> io::Result<()> {
         if self.viewers.len() >= MAX_VIEWERS {
             return Ok(());
         }
         let id = self.next_id;
         self.next_id += 1;
         let (queue, rx) = mpsc::sync_channel(QUEUE);
-        let _ = queue.try_send(Arc::clone(&self.hello));
+        if !greeted {
+            let _ = queue.try_send(Arc::clone(&self.hello));
+        }
         let _ = queue.try_send(self.snapshot()?);
         stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
         let reader = stream.try_clone()?;
@@ -178,6 +359,7 @@ impl Server {
                 pending,
                 focus: None,
                 stream,
+                gate: if greeted { self.gate.clone() } else { None },
             },
         );
         if self.verbose {
@@ -258,34 +440,49 @@ fn log_error(what: &str, result: io::Result<()>) {
     }
 }
 
-/// Runs the collector: advance `state` every `interval` and serve viewers. Returns only if
-/// the accept thread cannot start or exits.
+/// Runs the collector: advance `state` every `interval` and serve `peers`. Returns once the
+/// launched viewer is gone, or if the accept thread cannot start or exits.
 ///
 /// # Errors
 /// Fails if the accept thread cannot be started or the hello frame cannot be encoded.
 pub fn run(
-    bound: Bound,
+    peers: Peers,
     interval: Duration,
     state: State,
     conceal: bool,
     verbose: bool,
 ) -> io::Result<()> {
     let (events_tx, events) = mpsc::channel();
-    {
-        let events_tx = events_tx.clone();
-        thread::Builder::new()
-            .name("accept".into())
-            .spawn(move || accept_loop(&bound, &events_tx))?;
-    }
     let mut scratch = Vec::new();
     let hello = encode(
         &ServerFrame::Hello {
             version: PROTOCOL_VERSION,
             collector_pid: std::process::id(),
             raw_addresses: !conceal,
+            peer: peers.rule(),
         },
         &mut scratch,
     )?;
+    let launched = matches!(peers, Peers::Launched(_));
+    let mut admitting = None;
+    match peers {
+        Peers::Open(bound) => {
+            let events_tx = events_tx.clone();
+            thread::Builder::new()
+                .name("accept".into())
+                .spawn(move || accept_loop(&bound, &events_tx))?;
+        }
+        Peers::Code { bound, uid, gate } => {
+            admitting = Some(Arc::clone(&gate));
+            let (events_tx, hello) = (events_tx.clone(), Arc::clone(&hello));
+            thread::Builder::new()
+                .name("accept".into())
+                .spawn(move || gated_accept_loop(&bound, uid, &gate, &hello, &events_tx))?;
+        }
+        Peers::Launched(stream) => events_tx
+            .send(Event::Connected(stream))
+            .map_err(|_| io::Error::other("event channel closed"))?,
+    }
     let mut server = Server {
         state,
         viewers: HashMap::new(),
@@ -295,6 +492,7 @@ pub fn run(
         snapshot: None,
         events_tx,
         verbose,
+        gate: admitting,
     };
 
     server.state.tick();
@@ -310,7 +508,13 @@ pub fn run(
             }
         }
         match events.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
-            Ok(Event::Connected(stream)) => log_error("connect", server.connect(stream)),
+            Ok(Event::Connected(stream)) => log_error("connect", server.connect(stream, false)),
+            Ok(Event::Admitted(stream)) => {
+                if server.verbose {
+                    eprintln!("a viewer presented the code and is admitted");
+                }
+                log_error("connect", server.connect(stream, true));
+            }
             Ok(Event::Request(id)) => {
                 if server.take_requests(id) {
                     resyncs.insert(id);
@@ -324,6 +528,10 @@ pub fn run(
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+        // The launched viewer cannot come back: once it is gone, so is the collector.
+        if launched && server.viewers.is_empty() {
+            return Ok(());
         }
         // Resyncs requested since the last pass share one encoded snapshot.
         if !resyncs.is_empty() {
@@ -345,7 +553,10 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use procscape_protocol::framing::{MAX_FRAME, read_frame, write_frame};
+    use procscape_protocol::{
+        Refusal,
+        framing::{MAX_FRAME, read_frame, write_frame},
+    };
 
     /// How long any one test may wait on the collector before it fails, so a loaded host
     /// slows these tests down without ever hanging them.
@@ -381,7 +592,7 @@ mod tests {
         let bound = local_socket::bind(&path).unwrap();
         thread::spawn(move || {
             run(
-                bound,
+                Peers::Open(bound),
                 Duration::from_millis(200),
                 State::new(2, false).scan_every(u32::MAX),
                 false,
@@ -418,6 +629,237 @@ mod tests {
             panic!("a snapshot follows hello");
         };
         (stream, snapshot.seq)
+    }
+
+    /// A privileged collector started without `--viewer`, admitting this test's user by
+    /// code, with `limits` (ADR-402 decision 3 (b)).
+    fn start_code(
+        name: &str,
+        limits: crate::gate::Limits,
+    ) -> (Dir, std::path::PathBuf, Arc<Mutex<Gate>>) {
+        let dir =
+            std::env::temp_dir().join(format!("procscape-server-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("collector.sock");
+        let bound = local_socket::bind(&path).unwrap();
+        let gate = Arc::new(Mutex::new(Gate::new(limits)));
+        let peers = Peers::Code {
+            bound,
+            uid: rustix::process::getuid().as_raw(),
+            gate: Arc::clone(&gate),
+        };
+        thread::spawn(move || {
+            run(
+                peers,
+                Duration::from_millis(200),
+                State::new(2, false).scan_every(u32::MAX),
+                false,
+                false,
+            )
+        });
+        (Dir(dir), path, gate)
+    }
+
+    /// The next frame within `wait`; `None` when none arrives or the stream ends.
+    fn within(stream: &mut UnixStream, buf: &mut Vec<u8>, wait: Duration) -> Option<ServerFrame> {
+        stream.set_read_timeout(Some(wait)).unwrap();
+        read_frame(stream, buf, MAX_FRAME).ok()
+    }
+
+    /// Connects and reads the `Hello` of a code-admitted socket.
+    fn connect_unadmitted(path: &std::path::Path, buf: &mut Vec<u8>) -> UnixStream {
+        let mut stream = local_socket::connect(path).unwrap();
+        let hello = within(&mut stream, buf, DEADLINE);
+        assert!(
+            matches!(
+                hello,
+                Some(ServerFrame::Hello {
+                    peer: PeerRule::CodeRequired,
+                    ..
+                })
+            ),
+            "a privileged collector's socket says a code is required, got {hello:?}"
+        );
+        stream
+    }
+
+    fn present(stream: &mut UnixStream, code: [u8; procscape_protocol::CODE_LEN]) {
+        write_frame(stream, &ClientFrame::Code(code), &mut Vec::new()).unwrap();
+    }
+
+    /// GH #81's done-when: a second program of the user is refused on a privileged run.
+    /// Without a code, no connection gets anything past `Hello`; once one viewer is
+    /// admitted, every other connection is refused, its code included.
+    #[test]
+    fn peer_should_refuse_a_second_same_uid_client_on_a_privileged_run() {
+        let (_dir, path, gate) = start_code("second", crate::gate::Limits::RECORD);
+        let mut buf = Vec::new();
+        let mut viewer = connect_unadmitted(&path, &mut buf);
+        let mut other = connect_unadmitted(&path, &mut buf);
+        for stream in [&mut viewer, &mut other] {
+            let frame = within(stream, &mut buf, Duration::from_secs(1));
+            assert!(
+                !matches!(
+                    frame,
+                    Some(ServerFrame::Snapshot(_) | ServerFrame::Delta(_))
+                ),
+                "a privileged collector served its view to a same-uid client that gave no code"
+            );
+        }
+
+        let code = gate.lock().unwrap().issue(Instant::now()).unwrap();
+        present(&mut viewer, code);
+        assert!(matches!(
+            within(&mut viewer, &mut buf, DEADLINE),
+            Some(ServerFrame::Admitted {
+                ok: true,
+                refusal: None,
+                ..
+            })
+        ));
+        assert!(matches!(
+            within(&mut viewer, &mut buf, DEADLINE),
+            Some(ServerFrame::Snapshot(_))
+        ));
+
+        // The waiting program presents the same code: refused, another viewer is admitted.
+        present(&mut other, code);
+        assert!(matches!(
+            within(&mut other, &mut buf, DEADLINE),
+            Some(ServerFrame::Admitted {
+                ok: false,
+                refusal: Some(Refusal::Busy),
+                ..
+            })
+        ));
+        assert!(
+            within(&mut other, &mut buf, DEADLINE).is_none(),
+            "and closed"
+        );
+
+        // A program connecting now is told so at once, and gets nothing else.
+        let mut third = connect_unadmitted(&path, &mut buf);
+        assert!(matches!(
+            within(&mut third, &mut buf, DEADLINE),
+            Some(ServerFrame::Admitted {
+                ok: false,
+                refusal: Some(Refusal::Busy),
+                ..
+            })
+        ));
+        assert!(within(&mut third, &mut buf, DEADLINE).is_none());
+
+        // The admitted viewer is served as usual.
+        assert!(matches!(
+            within(&mut viewer, &mut buf, DEADLINE),
+            Some(ServerFrame::Delta(_) | ServerFrame::Snapshot(_))
+        ));
+    }
+
+    #[test]
+    fn peer_should_close_after_three_wrong_codes() {
+        let (_dir, path, gate) = start_code("wrong", crate::gate::Limits::RECORD);
+        let mut buf = Vec::new();
+        let mut stream = connect_unadmitted(&path, &mut buf);
+        let code = gate.lock().unwrap().issue(Instant::now()).unwrap();
+        let mut wrong = code;
+        wrong[0] = if code[0] == b'0' { b'1' } else { b'0' };
+        for left in [2, 1, 0] {
+            present(&mut stream, wrong);
+            assert_eq!(
+                within(&mut stream, &mut buf, DEADLINE),
+                Some(ServerFrame::Admitted {
+                    ok: false,
+                    attempts_left: left,
+                    refusal: Some(Refusal::Wrong),
+                })
+            );
+        }
+        assert!(within(&mut stream, &mut buf, DEADLINE).is_none(), "closed");
+        // The good code still admits a fresh connection: three wrong ones do not spend it.
+        let mut next = connect_unadmitted(&path, &mut buf);
+        present(&mut next, code);
+        assert!(matches!(
+            within(&mut next, &mut buf, DEADLINE),
+            Some(ServerFrame::Admitted { ok: true, .. })
+        ));
+    }
+
+    #[test]
+    fn peer_should_close_an_unadmitted_connection_after_its_timeout() {
+        let limits = crate::gate::Limits {
+            pre_code: Duration::from_millis(300),
+            ..crate::gate::Limits::RECORD
+        };
+        let (_dir, path, _gate) = start_code("timeout", limits);
+        let mut buf = Vec::new();
+        let mut stream = connect_unadmitted(&path, &mut buf);
+        let started = Instant::now();
+        assert!(within(&mut stream, &mut buf, DEADLINE).is_none());
+        assert!(
+            started.elapsed() < DEADLINE,
+            "closed by the collector, not by this test's wait"
+        );
+    }
+
+    #[test]
+    fn peer_should_close_connections_past_two_unadmitted_at_once() {
+        let (_dir, path, gate) = start_code("overflow", crate::gate::Limits::RECORD);
+        let mut buf = Vec::new();
+        let first = connect_unadmitted(&path, &mut buf);
+        let _second = connect_unadmitted(&path, &mut buf);
+        let mut third = local_socket::connect(&path).unwrap();
+        assert!(
+            within(&mut third, &mut buf, DEADLINE).is_none(),
+            "the third unadmitted connection is closed without a Hello"
+        );
+        // Once a slot frees, a connection is held again.
+        drop(first);
+        let deadline = Instant::now() + DEADLINE;
+        let code = gate.lock().unwrap().issue(Instant::now()).unwrap();
+        loop {
+            assert!(Instant::now() < deadline, "no slot freed");
+            let mut stream = local_socket::connect(&path).unwrap();
+            if let Some(ServerFrame::Hello { .. }) = within(&mut stream, &mut buf, DEADLINE) {
+                present(&mut stream, code);
+                assert!(matches!(
+                    within(&mut stream, &mut buf, DEADLINE),
+                    Some(ServerFrame::Admitted { ok: true, .. })
+                ));
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn peer_should_serve_the_launched_viewer_and_return_when_it_closes() {
+        let deadline = Instant::now() + DEADLINE;
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let served = thread::spawn(move || {
+            run(
+                Peers::Launched(ours),
+                Duration::from_millis(200),
+                State::new(2, false).scan_every(u32::MAX),
+                false,
+                false,
+            )
+        });
+        let mut viewer = theirs;
+        let mut buf = Vec::new();
+        assert!(matches!(
+            next(&mut viewer, &mut buf, deadline),
+            ServerFrame::Hello {
+                peer: PeerRule::Launched,
+                ..
+            }
+        ));
+        assert!(matches!(
+            next(&mut viewer, &mut buf, deadline),
+            ServerFrame::Snapshot(_)
+        ));
+        drop(viewer);
+        served.join().unwrap().unwrap();
     }
 
     #[test]

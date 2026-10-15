@@ -1,10 +1,17 @@
 //! `procscape-collector`: reads `/proc` and streams snapshots and deltas to the viewer over a
 //! user-private Unix socket (SPEC §2–3). It holds whatever capabilities it was started with
 //! and never listens on the network.
+//!
+//! A run sees what its privilege sees (ADR-402). Unprivileged, it serves any process of its
+//! user over the socket. Privileged, it serves only its restricted peer: the viewer it starts
+//! with `--viewer`, or one viewer admitted by a code the operator asks for.
 
 mod fds;
+mod gate;
+mod launch;
 mod maps;
 mod nettables;
+mod privilege;
 mod procfs;
 mod relation_table;
 mod relations;
@@ -14,8 +21,11 @@ mod sockdiag;
 mod state;
 
 use std::{
+    ffi::OsString,
     io,
+    path::PathBuf,
     process::ExitCode,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -26,7 +36,11 @@ use procscape_protocol::{
     framing, local_socket,
 };
 
-use crate::state::State;
+use crate::{
+    gate::{Gate, Limits},
+    server::Peers,
+    state::State,
+};
 
 /// Command-line interface.
 #[derive(Parser, Debug)]
@@ -65,6 +79,14 @@ struct Cli {
     /// With `--dump`, also print this process's map with each region's role.
     #[arg(long, requires = "dump")]
     pid: Option<u32>,
+
+    /// Start the viewer at this absolute path and serve it alone, over a socket pair with no
+    /// socket file, as the invoking user (the real user, or `SUDO_UID` under `sudo`); exit
+    /// when it exits. The viewer must be installed: a root-owned file that neither it nor any
+    /// directory above it can be written by that user. A privileged run started without it
+    /// serves one viewer admitted by a code typed here (ADR-402).
+    #[arg(long, value_name = "PATH", conflicts_with = "dump")]
+    viewer: Option<PathBuf>,
 }
 
 fn encoded_len(frame: &ServerFrame) -> io::Result<usize> {
@@ -213,6 +235,61 @@ fn dump_process(state: &State, pid: u32) {
     }
 }
 
+/// Who a serving run serves, chosen by its privilege (ADR-402). With `--viewer` the viewer
+/// is started here, before any thread or `/proc` descriptor exists; privilege detection's
+/// one read of `/proc/self/status` comes first and is closed again.
+fn peers(cli: &Cli, privileged: bool) -> Result<(Peers, Option<std::process::Child>), String> {
+    if let Some(viewer) = &cli.viewer {
+        let launched = launch::spawn(viewer, privileged)?;
+        eprintln!(
+            "procscape-collector: serving the viewer it started ({}){}",
+            viewer.display(),
+            if privileged { ", privileged" } else { "" }
+        );
+        return Ok((Peers::Launched(launched.stream), Some(launched.child)));
+    }
+    if !privileged {
+        let bound = local_socket::default_path("PROCSCAPE_SOCKET", "collector.sock")
+            .and_then(|path| local_socket::bind(&path))
+            .map_err(|e| e.to_string())?;
+        eprintln!(
+            "procscape-collector listening on {}",
+            bound.path().display()
+        );
+        return Ok((Peers::Open(bound), None));
+    }
+    if let Some(why) = gate::refusal() {
+        return Err(format!("privileged without --viewer: {why}"));
+    }
+    launch::check_self()?;
+    let user = launch::invoking_user()?;
+    let path = launch::runtime_dir(user.uid)
+        .map_err(|e| e.to_string())?
+        .join("procscape")
+        .join("collector.sock");
+    let bound = local_socket::bind_for(&path, user.uid, user.gid).map_err(|e| e.to_string())?;
+    let gate = Arc::new(Mutex::new(Gate::new(Limits::RECORD)));
+    let terminal = Arc::clone(&gate);
+    std::thread::Builder::new()
+        .name("terminal".into())
+        .spawn(move || gate::serve_terminal(&terminal))
+        .map_err(|e| e.to_string())?;
+    eprintln!(
+        "procscape-collector: privileged; listening on {} for one viewer of uid {}. \
+         Nothing is served until it presents a code: type `code` here for one.",
+        bound.path().display(),
+        user.uid
+    );
+    Ok((
+        Peers::Code {
+            bound,
+            uid: user.uid,
+            gate,
+        },
+        None,
+    ))
+}
+
 fn main() -> ExitCode {
     // Capabilities make a core dump or a same-user ptrace a way into other processes' data.
     if let Err(e) =
@@ -220,6 +297,10 @@ fn main() -> ExitCode {
     {
         eprintln!("procscape-collector: cannot mark the process non-dumpable: {e}");
         return ExitCode::FAILURE;
+    }
+    let args: Vec<OsString> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|a| a == launch::CHILD_FLAG) {
+        return launch::child::main(&args[2..]);
     }
     let cli = Cli::parse();
     if !(cli.interval.is_finite() && cli.interval >= 0.1) {
@@ -233,28 +314,44 @@ fn main() -> ExitCode {
     let interval = Duration::from_secs_f64(cli.interval);
     let scan_every = scan::scan_every(cli.relations_interval, cli.interval);
 
-    let result = if cli.dump {
-        dump(&cli, interval, scan_every)
-    } else {
-        local_socket::default_path("PROCSCAPE_SOCKET", "collector.sock")
-            .and_then(|path| local_socket::bind(&path))
-            .and_then(|bound| {
-                eprintln!(
-                    "procscape-collector listening on {}",
-                    bound.path().display()
-                );
-                server::run(
-                    bound,
-                    interval,
-                    State::new(cli.threads, cli.conceal).scan_every(scan_every),
-                    cli.conceal,
-                    cli.verbose,
-                )
-            })
+    if cli.dump {
+        return match dump(&cli, interval, scan_every) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("procscape-collector: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    // Decision 1 of ADR-402, before anything else: an unreadable status counts as privileged.
+    let privileged = privilege::detect();
+    let (peers, viewer) = match peers(&cli, privileged) {
+        Ok(chosen) => chosen,
+        Err(why) => {
+            eprintln!("procscape-collector: {why}");
+            return ExitCode::FAILURE;
+        }
     };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
+    let served = server::run(
+        peers,
+        interval,
+        State::new(cli.threads, cli.conceal).scan_every(scan_every),
+        cli.conceal,
+        cli.verbose,
+    );
+    if let Err(e) = served {
+        eprintln!("procscape-collector: {e}");
+        return ExitCode::FAILURE;
+    }
+    // A launched viewer's exit ends the run; a refused launch is a failure.
+    match viewer.map(|mut child| child.wait()) {
+        None => ExitCode::SUCCESS,
+        Some(Ok(status)) if status.success() => ExitCode::SUCCESS,
+        Some(Ok(status)) => {
+            eprintln!("procscape-collector: the viewer exited with {status}");
+            ExitCode::FAILURE
+        }
+        Some(Err(e)) => {
             eprintln!("procscape-collector: {e}");
             ExitCode::FAILURE
         }
