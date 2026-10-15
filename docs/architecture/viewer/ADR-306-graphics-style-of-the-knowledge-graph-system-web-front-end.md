@@ -41,6 +41,7 @@ The stack is three.js with react-three-fiber and drei, d3 for colour scales (`pa
 - **Hover** keeps the hovered node and its 1-hop neighbours lit and dims everything else to alpha 0.6; **focus** does the same at 0.1 and overrides hover; one number per tier for every element kind (`ForceGraph/scene/dimModel.ts:40-43`).
 - **Selected:** fixed-pixel corner brackets and a centre ring with a white glow, a label pill, neighbours scaled ×1.8 (`Overlays.tsx:44-106`; `Nodes.tsx:234`).
 - Hidden elements scale to 0 and stay in the physics.
+- **Inspector:** a card 280 to 400 px wide with an 8 px speech-bubble pointer, placed above its node (`explorers/common/NodeInfoBox.tsx:130-150`), drawn in an overlay that follows the node's world position every frame (`ForceGraph/scene/NodeInfoOverlay.tsx:33-57`).
 
 ## 5. Labels and legend
 
