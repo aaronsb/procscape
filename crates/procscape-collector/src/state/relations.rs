@@ -156,6 +156,7 @@ impl State {
             if let Some(e) = self.entries.get_mut(&id) {
                 (e.descriptors, e.fds) = (None, FdState::NotYetRead);
                 self.dropped += 1;
+                self.unread.insert(id);
             }
             total -= len;
         }
@@ -205,27 +206,51 @@ impl State {
                 .visible(visible(e))
             })
             .collect();
-        let paired = relations::pair(&holdings, &sources.unix, &sources.tables, self.caps);
+        let sent = self.table.keys();
+        let paired = relations::pair(&holdings, &sources.unix, &sources.tables, self.caps, &sent);
         (report.pair_ops, report.pair_cut) = (paired.ops, paired.cut);
         (report.busiest, report.left_out) = (paired.busiest, paired.left_out);
         report.relations_cut = paired.relations_cut;
+        // Which processes this scan sends fresh ends for: every one, the user's own only,
+        // or none.
+        let mut fresh_for_own_only = false;
+        let mut fresh = !paired.cut;
         if !paired.cut {
             self.send(paired, delta);
         } else if !conceal {
             // The user's own relations are not frozen by another user's input.
             let own_only: Vec<Holdings<'_>> = holdings.iter().map(|h| h.visible(h.own)).collect();
-            let fallback = relations::pair(&own_only, &sources.unix, &sources.tables, self.caps);
+            let fallback =
+                relations::pair(&own_only, &sources.unix, &sources.tables, self.caps, &sent);
             report.own_fallback = true;
             (report.fallback_ops, report.fallback_cut) = (fallback.ops, fallback.cut);
             if !fallback.cut {
                 self.send_own(fallback, delta);
+                (fresh, fresh_for_own_only) = (true, true);
             }
         }
+        self.mark_unread(fresh, fresh_for_own_only, delta);
         report.pair_ms = scan::ms(t);
         report.tally(
             self.table.relations().iter(),
             self.table.ends().iter().map(|(_, e)| e),
         );
+    }
+
+    /// Says the descriptors are not yet read for every process the scan owed fresh ends
+    /// and did not send them for: none when `fresh`, other users' when `fresh` came from
+    /// the own-only pass (`own_only`), every one otherwise. Under --conceal another
+    /// user's process carries no ends.
+    fn mark_unread(&mut self, fresh: bool, own_only: bool, delta: &mut Delta) {
+        for id in std::mem::take(&mut self.unread) {
+            let Some(e) = self.entries.get(&id) else {
+                continue;
+            };
+            let sent = fresh && (!own_only || e.own);
+            if !sent && (!self.conceal || e.own) {
+                self.table.started(id, delta);
+            }
+        }
     }
 
     /// Each process's ends from `paired`, with its descriptor state; another user's

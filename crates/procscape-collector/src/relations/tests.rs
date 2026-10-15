@@ -99,7 +99,7 @@ fn run_with(
     tables: &[NsTables],
     caps: Caps,
 ) -> Paired {
-    let paired = pair(&holdings(procs), unix, tables, caps);
+    let paired = pair(&holdings(procs), unix, tables, caps, &HashSet::new());
     assert!(!paired.cut, "a fixture fits the operation budget");
     paired
 }
@@ -515,7 +515,7 @@ fn should_pair_under_conceal_as_if_other_users_processes_were_not_there() {
         .into_iter()
         .map(|h| h.visible(own(h.id)))
         .collect();
-    let mut paired = pair(&visible, &unix, &[], Caps::default());
+    let mut paired = pair(&visible, &unix, &[], Caps::default(), &HashSet::new());
     conceal(&mut paired, own);
     let mut keys: Vec<RelationKey> = paired.relations.keys().copied().collect();
     keys.sort_unstable();
@@ -704,10 +704,20 @@ fn should_take_shared_objects_only_from_pairable_shared_mappings() {
     assert_eq!(maps, [writable(2), writable(3), writable(4)]);
 }
 
+/// Who holds a crowd of sockets.
+#[derive(Clone, Copy, Debug)]
+enum Owners {
+    /// One process holds them all.
+    One,
+    /// One process holds each crowd, a different one each.
+    Split,
+    /// Two processes share the first crowd.
+    Mixed,
+}
+
 /// `k` UDP sockets sharing one connected loopback tuple, and `k` sharing its reverse, as
-/// `SO_REUSEADDR` lets any user make them. With `split`, a second process holds the
-/// reverse half.
-fn reuseaddr_crowd(k: u64, split: bool) -> (Vec<(ProcessId, Proc)>, Vec<Vec<Row>>) {
+/// `SO_REUSEADDR` lets any user make them, held as `owners` says.
+fn reuseaddr_crowd(k: u64, owners: Owners) -> (Vec<(ProcessId, Proc)>, Vec<Vec<Row>>) {
     let (a, b) = (v4(127, 0, 0, 1, 40_000), v4(127, 0, 0, 1, 40_001));
     let mut rows = Vec::new();
     for i in 0..k {
@@ -716,19 +726,27 @@ fn reuseaddr_crowd(k: u64, split: bool) -> (Vec<(ProcessId, Proc)>, Vec<Vec<Row>
     }
     let forward: Vec<u64> = (0..k).map(|i| 1_000_000 + i).collect();
     let back: Vec<u64> = (0..k).map(|i| 2_000_000 + i).collect();
-    let procs = if split {
-        vec![
+    let procs = match owners {
+        Owners::One => vec![(id(1), Proc::new().sockets(&[forward, back].concat()))],
+        Owners::Split => vec![
             (id(1), Proc::new().sockets(&forward)),
             (id(2), Proc::new().sockets(&back)),
-        ]
-    } else {
-        vec![(id(1), Proc::new().sockets(&[forward, back].concat()))]
+        ],
+        Owners::Mixed => {
+            let (even, odd): (Vec<u64>, Vec<u64>) = forward.iter().partition(|&&i| i % 2 == 0);
+            vec![
+                (id(1), Proc::new().sockets(&even)),
+                (id(3), Proc::new().sockets(&odd)),
+                (id(2), Proc::new().sockets(&back)),
+            ]
+        }
     };
     (procs, vec![rows])
 }
 
-/// `k` UDP sockets bound to one loopback endpoint and `k` clients of it.
-fn bound_crowd(k: u64) -> (Vec<(ProcessId, Proc)>, Vec<Vec<Row>>) {
+/// `k` UDP sockets bound to one loopback endpoint and `k` clients of it in another
+/// process; the servers are one process's, or split between two when `mixed`.
+fn bound_crowd(k: u64, mixed: bool) -> (Vec<(ProcessId, Proc)>, Vec<Vec<Row>>) {
     let server = v4(127, 0, 0, 53, 53);
     let mut rows = Vec::new();
     for i in 0..k {
@@ -738,10 +756,14 @@ fn bound_crowd(k: u64) -> (Vec<(ProcessId, Proc)>, Vec<Vec<Row>>) {
     }
     let servers: Vec<u64> = (0..k).map(|i| 1_000_000 + i).collect();
     let clients: Vec<u64> = (0..k).map(|i| 2_000_000 + i).collect();
-    let procs = vec![
-        (id(1), Proc::new().sockets(&servers)),
-        (id(2), Proc::new().sockets(&clients)),
-    ];
+    let mut procs = vec![(id(2), Proc::new().sockets(&clients))];
+    if mixed {
+        let (even, odd): (Vec<u64>, Vec<u64>) = servers.iter().partition(|&&i| i % 2 == 0);
+        procs.push((id(1), Proc::new().sockets(&even)));
+        procs.push((id(3), Proc::new().sockets(&odd)));
+    } else {
+        procs.push((id(1), Proc::new().sockets(&servers)));
+    }
     (procs, vec![rows])
 }
 
@@ -777,43 +799,64 @@ fn assert_linear(what: &str, sizes: &[u64], ops: &[u64]) {
     }
 }
 
+fn unpaired_inet(paired: &Paired) -> u64 {
+    paired
+        .ends
+        .values()
+        .map(|e| u64::from(e.unpaired.inet))
+        .sum()
+}
+
 #[test]
-fn should_pair_a_crowded_tuple_with_nothing_in_linear_time() {
+fn should_pair_a_crowded_tuple_only_when_one_process_holds_it_in_linear_time() {
     let sizes = [1000, 2000, 4000];
-    for split in [false, true] {
+    for owners in [Owners::One, Owners::Split, Owners::Mixed] {
         let ops = ops_at(&sizes, |k| {
-            let (procs, tables) = reuseaddr_crowd(k, split);
+            let (procs, tables) = reuseaddr_crowd(k, owners);
             let paired = run(&procs, &[], &tables);
-            assert!(
-                paired.relations.is_empty(),
-                "an ambiguous tuple pairs with nothing"
-            );
-            let unpaired: u64 = paired
-                .ends
-                .values()
-                .map(|e| u64::from(e.unpaired.inet))
-                .sum();
-            assert_eq!(unpaired, 2 * k, "every socket counts unpaired");
+            match owners {
+                // One process on both ends: answered, and no relation to itself.
+                Owners::One => {
+                    assert!(paired.relations.is_empty());
+                    assert_eq!(unpaired_inet(&paired), 0);
+                }
+                Owners::Split => {
+                    assert!(rel(&paired, id(1), id(2), RelationKind::Inet).is_some());
+                    assert_eq!(unpaired_inet(&paired), 0);
+                }
+                // Spread across processes: ambiguous, every socket unpaired.
+                Owners::Mixed => {
+                    assert!(paired.relations.is_empty());
+                    assert_eq!(unpaired_inet(&paired), 2 * k);
+                }
+            }
             paired
         });
-        assert_linear(&format!("SO_REUSEADDR tuple, split {split}"), &sizes, &ops);
+        assert_linear(&format!("SO_REUSEADDR tuple, {owners:?}"), &sizes, &ops);
     }
 }
 
 #[test]
-fn should_pair_a_crowded_bound_endpoint_with_nothing_in_linear_time() {
+fn should_pair_a_crowded_bound_endpoint_only_when_one_process_holds_it_in_linear_time() {
     let sizes = [1000, 2000, 4000];
-    let ops = ops_at(&sizes, |k| {
-        let (procs, tables) = bound_crowd(k);
-        let paired = run(&procs, &[], &tables);
-        assert!(paired.relations.is_empty());
-        assert_eq!(
-            ends(&paired, id(2)).unpaired.inet,
-            u32::try_from(k).unwrap()
-        );
-        paired
-    });
-    assert_linear("bound UDP endpoint", &sizes, &ops);
+    for mixed in [false, true] {
+        let ops = ops_at(&sizes, |k| {
+            let (procs, tables) = bound_crowd(k, mixed);
+            let paired = run(&procs, &[], &tables);
+            if mixed {
+                assert!(paired.relations.is_empty());
+                assert_eq!(
+                    ends(&paired, id(2)).unpaired.inet,
+                    u32::try_from(k).unwrap()
+                );
+            } else {
+                assert!(rel(&paired, id(1), id(2), RelationKind::Inet).is_some());
+                assert_eq!(ends(&paired, id(2)).unpaired.inet, 0);
+            }
+            paired
+        });
+        assert_linear(&format!("bound UDP endpoint, mixed {mixed}"), &sizes, &ops);
+    }
 }
 
 #[test]
@@ -830,36 +873,47 @@ fn should_star_a_fifo_every_holder_reads_and_writes_in_linear_time() {
 }
 
 #[test]
-fn should_pair_a_four_socket_resolver_once_and_a_five_socket_one_not_at_all() {
+fn should_pair_a_resolver_whatever_its_threads_unless_processes_share_its_port() {
     let resolver = v4(127, 0, 0, 53, 53);
     let client = row(PortProto::Udp, v4(127, 0, 0, 1, 50_000), resolver, 1, 99);
-    let run_threads = |threads: u64| {
+    // `threads` sockets bound to the resolver's address, every `split`-th one held by
+    // another process.
+    let run_threads = |threads: u64, split: Option<u64>| {
         let mut rows: Vec<Row> = (0..threads)
             .map(|i| row(PortProto::Udp, resolver, UNSET, 7, 10 + i))
             .collect();
         rows.push(client);
-        let sockets: Vec<u64> = (0..threads).map(|i| 10 + i).collect();
-        let procs = [
-            (id(1), Proc::new().sockets(&sockets)),
+        let (theirs, mine): (Vec<u64>, Vec<u64>) = (0..threads)
+            .map(|i| 10 + i)
+            .partition(|i| split.is_some_and(|n| i % n == 0));
+        let mut procs = vec![
+            (id(1), Proc::new().sockets(&mine)),
             (id(2), Proc::new().sockets(&[99])),
         ];
+        if !theirs.is_empty() {
+            procs.push((id(3), Proc::new().sockets(&theirs)));
+        }
         run(&procs, &[], &[rows])
     };
-    let four = run_threads(4);
-    let r = rel(&four, id(1), id(2), RelationKind::Inet).expect("one relation");
-    assert_eq!(
-        (r.count, r.candidate),
-        (1, true),
-        "one object, however many threads"
-    );
-    assert_eq!(ends(&four, id(1)).listening.inet, 4);
-
-    let five = run_threads(5);
+    for threads in [4, 8] {
+        let paired = run_threads(threads, None);
+        let r = rel(&paired, id(1), id(2), RelationKind::Inet).expect("one relation");
+        assert_eq!(
+            (r.count, r.candidate),
+            (1, true),
+            "{threads} threads: one object"
+        );
+        assert_eq!(
+            ends(&paired, id(1)).listening.inet,
+            u32::try_from(threads).unwrap()
+        );
+    }
+    let shared = run_threads(5, Some(2));
     assert!(
-        five.relations.is_empty(),
-        "five sockets on one endpoint are ambiguous"
+        shared.relations.is_empty(),
+        "five sockets two processes hold are ambiguous"
     );
-    assert_eq!(ends(&five, id(2)).unpaired.inet, 1);
+    assert_eq!(ends(&shared, id(2)).unpaired.inet, 1);
 }
 
 #[test]
@@ -1001,7 +1055,7 @@ fn should_bound_a_fork_chain_of_shared_memory() {
         ops: 100_000,
         ..Caps::default()
     };
-    let paired = pair(&holdings(&chain(600)), &[], &[], caps);
+    let paired = pair(&holdings(&chain(600)), &[], &[], caps, &HashSet::new());
     assert!(paired.cut);
     assert!(
         paired.relations.len() <= 4 * MAX_RELATIONS,
@@ -1277,4 +1331,76 @@ fn should_rank_own_to_own_then_own_to_foreign_then_foreign() {
     assert_eq!(rank(key(1, 20), own), 1);
     assert_eq!(rank(key(20, 1), own), 1);
     assert_eq!(rank(key(20, 21), own), 2);
+}
+
+#[test]
+fn should_keep_the_relations_it_sent_when_ties_meet_a_cap() {
+    // A daemon with tied relations to other users' processes, capped at 3. The first scan
+    // keeps the three lowest keys; the next brings two lower ones, tied, and keeps what it
+    // sent rather than trading relations at the boundary.
+    let daemon = id(1);
+    let tie = |peer: u32| Relation {
+        a: daemon,
+        b: id(peer),
+        kind: RelationKind::Unix,
+        count: 1,
+        candidate: false,
+    };
+    let caps = Caps {
+        per_kind: 3,
+        ..Caps::default()
+    };
+    let none = |_: ProcessId| false;
+    let scan = |peers: &[u32], sent: &HashSet<RelationKey>| {
+        let mut relations: HashMap<RelationKey, Relation> =
+            peers.iter().map(|&p| (tie(p).key(), tie(p))).collect();
+        limit_relations(&mut relations, caps, none, |k| sent.contains(k));
+        let mut kept: Vec<u32> = relations.values().map(|r| r.b.pid).collect();
+        kept.sort_unstable();
+        kept
+    };
+    let first = scan(&[13, 14, 15, 16, 17, 18], &HashSet::new());
+    assert_eq!(first, [13, 14, 15]);
+    let sent: HashSet<RelationKey> = first.iter().map(|&p| tie(p).key()).collect();
+    assert_eq!(
+        scan(&[13, 14, 15, 16, 17, 18], &sent),
+        first,
+        "stable input"
+    );
+    assert_eq!(
+        scan(&[11, 12, 13, 14, 15, 16, 17, 18], &sent),
+        first,
+        "new ties do not displace what was sent"
+    );
+}
+
+#[test]
+fn should_conceal_every_relation_and_ends_of_another_users_process() {
+    // Paired over every process, as if visibility had not been applied first.
+    let procs = [
+        (id(1), Proc::new().sockets(&[10, 12])),
+        (id(2), Proc::new().sockets(&[11])),
+        (id(3), Proc::new().other().sockets(&[13, 20])),
+    ];
+    let unix = [
+        connected(10, 11),
+        connected(11, 10),
+        connected(12, 13),
+        connected(13, 12),
+        listening(20),
+    ];
+    let mut paired = run(&procs, &unix, &[]);
+    assert_eq!(paired.relations.len(), 2);
+    assert!(paired.ends.contains_key(&id(3)));
+    conceal(&mut paired, |p| p != id(3));
+    let keys: Vec<RelationKey> = paired.relations.keys().copied().collect();
+    assert_eq!(
+        keys,
+        [RelationKey {
+            a: id(1),
+            b: id(2),
+            kind: RelationKind::Unix
+        }]
+    );
+    assert!(!paired.ends.contains_key(&id(3)), "another user's ends");
 }

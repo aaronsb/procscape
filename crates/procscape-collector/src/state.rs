@@ -127,6 +127,10 @@ pub struct State {
     caps: Caps,
     /// Processes whose stored descriptors were dropped since the last scan, for its report.
     dropped: usize,
+    /// Processes whose ends the next scan must produce, or else send as not yet read:
+    /// those started or become the user's own on a scan tick, and those whose stored
+    /// descriptors were dropped.
+    unread: HashSet<ProcessId>,
     /// Figures from the last tick.
     pub report: TickReport,
 }
@@ -170,6 +174,7 @@ impl State {
             limits: Limits::default(),
             caps: Caps::default(),
             dropped: 0,
+            unread: HashSet::new(),
             report: TickReport::default(),
         }
     }
@@ -399,6 +404,31 @@ impl State {
         }
     }
 
+    /// Notes what a process's ends owe after this tick's read: dropped descriptors wait
+    /// for a scan to count them again. Under --conceal, a process that becomes the user's
+    /// own between scans says its descriptors are not yet read until the next scan reads
+    /// them; one that becomes so on a scan tick is left to that scan.
+    fn note_unread(
+        &mut self,
+        id: ProcessId,
+        dropped: bool,
+        became_own: bool,
+        scanning: bool,
+        delta: &mut Delta,
+    ) {
+        if dropped {
+            self.dropped += 1;
+            self.unread.insert(id);
+        }
+        if self.conceal && became_own {
+            if scanning {
+                self.unread.insert(id);
+            } else {
+                self.table.started(id, delta);
+            }
+        }
+    }
+
     /// Folds one observed process into the state and records what changed in `delta`.
     /// Returns whether its map was re-parsed. Off a `scanning` tick, a new process's
     /// descriptors are not yet read.
@@ -458,20 +488,18 @@ impl State {
             };
             entry.track(own, o.identity, o.exec, o.fds, self.scans);
             // Started between scans: sent whole, with no relations and its descriptors not
-            // yet read (another user's under --conceal carries no ends at all).
+            // yet read (another user's under --conceal carries no ends at all). Started on a
+            // scan tick: the scan sends its ends, or says they are not yet read.
             if !scanning && !hide {
                 self.table.started(id, delta);
+            } else if !hide {
+                self.unread.insert(id);
             }
             self.entries.insert(id, entry);
             return parsed;
         };
         let became_own = own && !entry.own;
-        self.dropped += usize::from(entry.track(own, o.identity, o.exec, o.fds, self.scans));
-        // Under --conceal, a process that becomes the user's own between scans says its
-        // descriptors are not yet read until the next scan reads them.
-        if self.conceal && became_own && !scanning {
-            self.table.started(id, delta);
-        }
+        let dropped = entry.track(own, o.identity, o.exec, o.fds, self.scans);
         if let Some(shared) = shared {
             entry.shared = shared;
         }
@@ -519,6 +547,7 @@ impl State {
         }
         entry.torn_streak = torn_streak;
         entry.concealed = concealed;
+        self.note_unread(id, dropped, became_own, scanning, delta);
         parsed
     }
 

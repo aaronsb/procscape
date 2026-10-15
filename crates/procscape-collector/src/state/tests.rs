@@ -862,3 +862,89 @@ fn should_send_the_users_relations_fresh_when_another_user_cuts_the_pass() {
         "a process that scan never counted takes the own-only count"
     );
 }
+
+#[test]
+fn should_say_not_yet_read_for_what_a_cut_scan_could_not_count() {
+    let mut state = State::new(1, false);
+    let first = vec![
+        holder(&state, 1, true, &[10, 20], true),
+        holder(&state, 2, true, &[11], true),
+        holder(&state, 3, false, &[21], true),
+    ];
+    state.advance(first, true, 0.0, two_connections);
+    let unix = |state: &State, a, b| state.relations().iter().any(|r| r.key() == unix_key(a, b));
+    assert!(unix(&state, 1, 2) && unix(&state, 1, 3));
+
+    // Every pass is cut. Process 2 exits, process 1 execs (its stored descriptors drop),
+    // and process 7 starts.
+    state.caps.ops = 1;
+    let mut execed = holder(&state, 1, true, &[10, 20], false);
+    execed.exec = [1, 2, 3, 4, 5];
+    let second = vec![
+        execed,
+        holder(&state, 3, false, &[21], true),
+        holder(&state, 7, true, &[30], true),
+    ];
+    let delta = state.advance(second, true, 0.0, two_connections);
+    let scan = state.report.scan.clone().unwrap();
+    assert!(scan.pair_cut && scan.own_fallback && scan.fallback_cut);
+    assert_eq!(delta.exited, [id(2)]);
+    assert_eq!(
+        delta.relations_ended,
+        [unix_key(1, 2)],
+        "an exit still ends"
+    );
+    assert!(
+        unix(&state, 1, 3),
+        "the rest stands as the last complete scan left it"
+    );
+    assert_eq!(
+        state.ends_of(id(7)),
+        Ends::not_yet_read(),
+        "started this tick"
+    );
+    assert_eq!(
+        state.ends_of(id(1)),
+        Ends::not_yet_read(),
+        "its descriptors dropped"
+    );
+    assert!(delta.ends.contains(&(id(7), Ends::not_yet_read())));
+}
+
+#[test]
+fn should_say_not_yet_read_for_what_a_cut_concealed_scan_could_not_count() {
+    let mut state = State::new(1, true);
+    let first = vec![
+        holder(&state, 1, true, &[10], true),
+        holder(&state, 2, true, &[11], true),
+        holder(&state, 9, false, &[], true),
+    ];
+    state.advance(first, true, 0.0, two_connections);
+    state.caps.ops = 1;
+    // Under --conceal no own-only pass follows a cut one.
+    let second = vec![
+        holder(&state, 1, true, &[10], true),
+        holder(&state, 2, true, &[11], true),
+        holder(&state, 7, true, &[], true),
+        holder(&state, 8, false, &[], true),
+        holder(&state, 9, true, &[], true),
+    ];
+    state.advance(second, true, 0.0, two_connections);
+    let scan = state.report.scan.clone().unwrap();
+    assert!(scan.pair_cut && !scan.own_fallback);
+    assert_eq!(
+        state.ends_of(id(7)),
+        Ends::not_yet_read(),
+        "started this tick"
+    );
+    assert_eq!(
+        state.ends_of(id(9)),
+        Ends::not_yet_read(),
+        "became the user's own"
+    );
+    assert!(
+        state.ends_of(id(8)).is_empty(),
+        "another user's carries no ends"
+    );
+    assert_eq!(state.relations().len(), 1, "the user's relation stands");
+}

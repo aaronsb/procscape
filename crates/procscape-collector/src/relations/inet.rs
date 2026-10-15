@@ -2,8 +2,10 @@
 //!
 //! The tables are indexed once per pass. Every lookup is then bounded: a connection tuple
 //! or bound endpoint that more than [`MAX_SOCKETS_PER_TUPLE`] sockets share (sockets bound
-//! with `SO_REUSEADDR` or `SO_REUSEPORT`) is ambiguous and pairs with nothing, so its
-//! sockets count as unpaired and one tuple never costs work quadratic in its sockets.
+//! with `SO_REUSEADDR` or `SO_REUSEPORT`) answers as one socket when the same processes
+//! hold every one of them, a server's threads, and is ambiguous otherwise: it pairs with
+//! nothing and its sockets count as unpaired. Either way one tuple never costs work
+//! quadratic in its sockets.
 
 use std::collections::{HashMap, HashSet};
 
@@ -12,19 +14,44 @@ use procscape_protocol::{Port, ProcessId, RelationKey, RelationKind};
 use super::{Builder, object_keys};
 use crate::nettables::{Addr, Endpoint, NsTables, Row};
 
-/// Most sockets one tuple or bound endpoint may have and still pair. A resolver or server
-/// with up to four `SO_REUSEPORT` sockets on one address pairs; more is ambiguous.
+/// Most sockets one tuple or bound endpoint may have and still pair socket by socket.
+/// Past it, a crowd the same processes hold answers as one socket, and one spread across
+/// processes is ambiguous.
 pub const MAX_SOCKETS_PER_TUPLE: usize = 4;
 
 /// (tcp, local, remote).
 type Tuple = (bool, Endpoint, Endpoint);
 
-/// Sockets sharing a key, kept only up to one past the limit: enough to tell one, a few
-/// and too many apart.
-fn push<K: std::hash::Hash + Eq, V>(map: &mut HashMap<K, Vec<V>>, key: K, value: V) {
-    let list = map.entry(key).or_default();
-    if list.len() <= MAX_SOCKETS_PER_TUPLE {
-        list.push(value);
+/// The sockets sharing one tuple or bound endpoint: up to one past the limit, enough to
+/// tell one, a few and too many apart, and whether the same processes hold them all.
+#[derive(Clone, Debug, Default)]
+struct Crowd<'h> {
+    sockets: Vec<u64>,
+    holders: Option<&'h [ProcessId]>,
+    mixed: bool,
+}
+
+impl<'h> Crowd<'h> {
+    fn add(&mut self, inode: u64, holders: &'h [ProcessId]) {
+        if self.sockets.len() <= MAX_SOCKETS_PER_TUPLE {
+            self.sockets.push(inode);
+        }
+        match self.holders {
+            None => self.holders = Some(holders),
+            Some(first) => self.mixed |= first != holders,
+        }
+    }
+
+    /// The sockets to answer with, or `None` when the crowd is ambiguous. A crowd one set
+    /// of processes holds collapses to its first socket.
+    fn answer(&self) -> Option<&[u64]> {
+        if self.sockets.len() <= MAX_SOCKETS_PER_TUPLE {
+            Some(&self.sockets)
+        } else if self.mixed {
+            None
+        } else {
+            Some(&self.sockets[..1])
+        }
     }
 }
 
@@ -48,11 +75,11 @@ struct InetIndex<'a> {
     /// Each socket's namespace and row, in table order; a socket seen twice keeps its first.
     rows: Vec<(usize, &'a Row)>,
     /// Per namespace: connection tuples to their sockets.
-    tuples: Vec<HashMap<Tuple, Vec<u64>>>,
-    /// The same over every namespace, with the namespace of each.
+    tuples: Vec<HashMap<Tuple, Crowd<'a>>>,
+    /// The same over every namespace, with the namespace of each, up to two.
     every: HashMap<Tuple, Vec<(usize, u64)>>,
     /// Per namespace: bound, unconnected UDP sockets by local endpoint.
-    bound_udp: Vec<HashMap<Endpoint, Vec<u64>>>,
+    bound_udp: Vec<HashMap<Endpoint, Crowd<'a>>>,
     /// Per namespace: every non-wildcard local address of its rows, holderless ones too.
     local: Vec<HashSet<Addr>>,
     /// The same over every namespace read.
@@ -60,7 +87,8 @@ struct InetIndex<'a> {
 }
 
 impl<'a> InetIndex<'a> {
-    fn new(tables: &'a [NsTables]) -> Self {
+    fn new(tables: &'a [NsTables], holders: &'a HashMap<u64, Vec<ProcessId>>) -> Self {
+        let held = |inode: u64| holders.get(&inode).map_or(&[][..], Vec::as_slice);
         let mut index = Self {
             rows: Vec::new(),
             tuples: vec![HashMap::new(); tables.len()],
@@ -82,12 +110,17 @@ impl<'a> InetIndex<'a> {
                 index.rows.push((ns, row));
                 if row.remote.is_unset() {
                     if !row.is_tcp() {
-                        push(&mut index.bound_udp[ns], row.local, row.inode);
+                        let crowd = index.bound_udp[ns].entry(row.local).or_default();
+                        crowd.add(row.inode, held(row.inode));
                     }
                 } else {
                     let tuple = (row.is_tcp(), row.local, row.remote);
-                    push(&mut index.tuples[ns], tuple, row.inode);
-                    push(&mut index.every, tuple, (ns, row.inode));
+                    let crowd = index.tuples[ns].entry(tuple).or_default();
+                    crowd.add(row.inode, held(row.inode));
+                    let every = index.every.entry(tuple).or_default();
+                    if every.len() < 2 {
+                        every.push((ns, row.inode));
+                    }
                 }
             }
         }
@@ -98,14 +131,16 @@ impl<'a> InetIndex<'a> {
     fn reverse(&self, ns: usize, row: &Row) -> Reverse {
         let own = (row.is_tcp(), row.local, row.remote);
         let tuple = (row.is_tcp(), row.remote, row.local);
-        let crowded = |list: &Vec<u64>| list.len() > MAX_SOCKETS_PER_TUPLE;
-        if self.tuples[ns].get(&own).is_some_and(crowded) {
+        if self.tuples[ns]
+            .get(&own)
+            .is_some_and(|c| c.answer().is_none())
+        {
             return Reverse::Ambiguous;
         }
         if let Some(exact) = self.tuples[ns].get(&tuple) {
-            if crowded(exact) {
+            let Some(exact) = exact.answer() else {
                 return Reverse::Ambiguous;
-            }
+            };
             let others: Vec<u64> = exact.iter().copied().filter(|&i| i != row.inode).collect();
             if !others.is_empty() {
                 return Reverse::Found {
@@ -129,13 +164,13 @@ impl<'a> InetIndex<'a> {
             };
             if let Some(server) = [row.remote, wild, any6]
                 .iter()
-                .find_map(|e| self.bound_udp[ns].get(e).filter(|s| !s.is_empty()))
+                .find_map(|e| self.bound_udp[ns].get(e))
             {
-                if crowded(server) {
+                let Some(server) = server.answer() else {
                     return Reverse::Ambiguous;
-                }
+                };
                 return Reverse::Found {
-                    others: server.clone(),
+                    others: server.to_vec(),
                     candidate: true,
                 };
             }
@@ -171,7 +206,7 @@ impl Builder {
         if self.ops.exhausted() {
             return;
         }
-        let index = InetIndex::new(tables);
+        let index = InetIndex::new(tables, holders);
         let held = |inode: &u64| holders.get(inode).filter(|h| !h.is_empty());
         // Pairs of sockets already linked, so a pair found from both ends counts once.
         let mut linked: HashSet<(u64, u64)> = HashSet::new();

@@ -462,13 +462,15 @@ fn sorted<K: Ord + Copy, V>(map: HashMap<K, V>) -> Vec<(K, V)> {
 }
 
 /// Pairs every process's holdings (decisions 3 to 5), counts its terminals (decision 9),
-/// and applies `caps`. A process is placed when its network namespace's tables are among
-/// `tables`; a socket of any other process that the unix dump does not name is unplaced.
+/// and applies `caps`, breaking ties toward relations already `sent`. A process is placed
+/// when its network namespace's tables are among `tables`; a socket of any other process
+/// that the unix dump does not name is unplaced.
 pub fn pair(
     processes: &[Holdings<'_>],
     unix: &[UnixSocket],
     tables: &[NsTables],
     caps: Caps,
+    sent: &HashSet<RelationKey>,
 ) -> Paired {
     let mut builder = Builder {
         paired: Paired::default(),
@@ -555,7 +557,7 @@ pub fn pair(
     for (id, ports) in ports {
         room -= paired.ends.entry(id).or_default().set_ports(ports, room);
     }
-    limit(&mut paired, caps, &own);
+    limit(&mut paired, caps, &own, sent);
     paired
 }
 
@@ -573,12 +575,14 @@ pub struct Limited {
 }
 
 /// Keeps at most `caps.per_kind` relations per process and kind and `caps.relations` in
-/// all, by [`rank`] first and then the relations standing for the most objects, and
-/// says what it left out.
+/// all, by [`rank`] first, then the relations standing for the most objects, then those
+/// already `sent`, so a tie at a cap keeps the same relations scan after scan instead of
+/// trading one for another, and says what it left out.
 pub fn limit_relations(
     relations: &mut HashMap<RelationKey, Relation>,
     caps: Caps,
     own: impl Fn(ProcessId) -> bool,
+    sent: impl Fn(&RelationKey) -> bool,
 ) -> Limited {
     let kind = |k: RelationKind| RelationKind::ALL.iter().position(|x| *x == k).unwrap_or(0);
     let mut limited = Limited::default();
@@ -594,7 +598,15 @@ pub fn limit_relations(
         return limited;
     }
     let mut order: Vec<Relation> = relations.values().copied().collect();
-    order.sort_unstable_by_key(|r| (rank(r.key(), &own), std::cmp::Reverse(r.count), r.key()));
+    order.sort_unstable_by_key(|r| {
+        let key = r.key();
+        (
+            rank(key, &own),
+            std::cmp::Reverse(r.count),
+            !sent(&key),
+            key,
+        )
+    });
     let mut kept: HashMap<(ProcessId, usize), usize> = HashMap::new();
     let mut total = 0;
     for r in order {
@@ -617,8 +629,13 @@ pub fn limit_relations(
 }
 
 /// Applies the caps to a pass's relations and counts what they left out in the ends.
-fn limit(paired: &mut Paired, caps: Caps, own: &HashSet<ProcessId>) {
-    let limited = limit_relations(&mut paired.relations, caps, |p| own.contains(&p));
+fn limit(paired: &mut Paired, caps: Caps, own: &HashSet<ProcessId>, sent: &HashSet<RelationKey>) {
+    let limited = limit_relations(
+        &mut paired.relations,
+        caps,
+        |p| own.contains(&p),
+        |k| sent.contains(k),
+    );
     for (i, n) in limited.busiest.into_iter().enumerate() {
         paired.busiest[i] = paired.busiest[i].max(n);
     }

@@ -51,11 +51,14 @@ impl Table {
         delta.relations_ended.sort_unstable();
     }
 
-    /// A process started since the last scan: its descriptors are not yet read.
+    /// A process whose descriptors are not yet read: started since the last scan, or its
+    /// ends owed by a scan that could not produce them. Sends that once.
     pub fn started(&mut self, id: ProcessId, delta: &mut Delta) {
         let ends = Ends::not_yet_read();
-        delta.ends.push((id, ends.clone()));
-        self.ends.insert(id, ends);
+        if self.ends.get(&id) != Some(&ends) {
+            delta.ends.push((id, ends.clone()));
+            self.ends.insert(id, ends);
+        }
     }
 
     /// Replaces the table with a complete scan's findings, every live process's ends among
@@ -129,7 +132,9 @@ impl Table {
                 relations.insert(*key, *r);
             }
         }
-        let limited = relations::limit_relations(&mut relations, caps, &own);
+        let sent = &self.relations;
+        let limited =
+            relations::limit_relations(&mut relations, caps, &own, |k| sent.contains_key(k));
         let mut ends: HashMap<ProcessId, Ends> = own_ends
             .into_iter()
             .map(|(id, mut ends)| {
@@ -145,6 +150,11 @@ impl Table {
             ends.relations_left = ends.relations_left.saturating_add(n);
         }
         self.apply(relations, ends, delta);
+    }
+
+    /// The keys of every relation as last sent.
+    pub fn keys(&self) -> HashSet<RelationKey> {
+        self.relations.keys().copied().collect()
     }
 
     /// Every relation, sorted by key.
