@@ -55,6 +55,10 @@ considered:
     said: "One gateway at the edge"
     via: "multiple-choice prompt, 2026-10-14: 'Where should connections to other machines end?' (option label and description agent-written: all off-host buses run to one gate beyond the floor's edge, at the cost of long buses and more crossings)"
     covers: [gateway]
+  - operator: aaronsb
+    said: "I like rise to the sky. but keeping edge gateway for local device network items is a valuable convention to. a container network ( docker /podman) or kvm infrastructure (hosts, networks) need representation that doesn't ascend to the sky"
+    via: "multiple-choice prompt, 2026-10-15, question: If off-host connections can rise to the sky, should ADR-303's edge gateway change? (option text agent-written)"
+    covers: [gateway]
 ---
 
 # ADR-303: Sockets without a peer end in terminals shaped by their class
