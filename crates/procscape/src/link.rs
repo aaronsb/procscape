@@ -7,10 +7,28 @@
 //! and between those, exited processes leave and newcomers join their own groups. Each
 //! applied frame becomes [`FeedEvent`]s for the tower system; the main thread never decodes
 //! protocol data or lays anything out. When the collector is unreachable the thread retries.
+//!
+//! Relations and ends (ADR-200) are mirrored too, from the snapshot and each delta's new,
+//! changed and ended relations and changed ends. The scene gets every relation as a bus,
+//! through the same [`FeedEvent::Relations`] the demo sends, only when what routing sees
+//! changes: a relation's object count moves the details panel and nothing else, so it never
+//! reroutes the landscape. The ends go to the terminals ([`FeedEvent::Ends`]) when any change
+//! ([`relations`]).
+//!
+//! What the collector's `Hello` says about its peer rule (ADR-402) is checked against how it
+//! was reached. A viewer a privileged collector started (`--collector-fd`) links over that
+//! socket pair once and never reconnects. A collector reached by path is either open
+//! (unprivileged, this user's) or asks for a code: the viewer then verifies it is a
+//! privileged collector ([`peer::verify_server`]), refuses under X11, closes its own dev
+//! socket for good, and asks the operator for the code on its terminal. Only once the code
+//! is typed does it open the connection that presents it, verified again, so the
+//! collector's time for an unadmitted connection never runs while the operator types. The
+//! launched viewer tells the collector it is ready for the view only once it is untraced.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     io::{self, BufReader},
+    os::unix::net::UnixStream,
     sync::{
         Arc, Mutex,
         mpsc::{self, Receiver, Sender},
@@ -22,17 +40,20 @@ use std::{
 use bevy::prelude::*;
 use procscape_layout::{Family, Node, Placement, UpperFloor};
 use procscape_protocol::{
-    ClientFrame, Delta, MapState, PROTOCOL_VERSION, PathId, ProcessId, ProcessRecord, ServerFrame,
-    Snapshot,
+    ClientFrame, Delta, Ends, MapState, PROTOCOL_VERSION, PathId, PeerRule, ProcessId,
+    ProcessRecord, Refusal, Relation, RelationKey, ServerFrame, Snapshot,
     framing::{self, MAX_FRAME},
     local_socket,
 };
 
 use crate::{
+    camera::keyboard_free,
     cards::{self, Card},
     category,
-    details::{self, Details, DetailsSlot},
+    details::{self, Details, DetailsSlot, Sockets},
     palette,
+    peer::{self, DevGate},
+    routes,
     slots::{Layout, Stacked},
     towers::{FeedEvent, TowerSpec},
 };
@@ -56,6 +77,9 @@ pub enum LinkStatus {
         processes: usize,
         /// Processes placed outside their own block since the last full layout.
         outside: usize,
+        /// Whether the collector is privileged, so any process can be read, root's
+        /// included, and this viewer is its restricted peer.
+        privileged: bool,
     },
     /// Not connected; retrying.
     Down(String),
@@ -80,6 +104,10 @@ pub struct Link {
     pub details: DetailsSlot,
     /// Commands to the link thread, or to the demo's.
     pub commands: Sender<LinkCommand>,
+    /// Whether the dev socket may be open; closed for good before a privileged link.
+    pub dev_gate: Arc<DevGate>,
+    /// The display system the window uses, once known.
+    pub display: Arc<Mutex<Option<peer::Backend>>>,
 }
 
 /// The collector's state as mirrored here, and where each process stands.
@@ -103,6 +131,19 @@ struct Mirror {
     /// Membership may have changed since `families` was computed: a process arrived,
     /// exited, was renamed or was reparented.
     families_stale: bool,
+    /// Relations as they stand, by key.
+    relations: BTreeMap<RelationKey, Relation>,
+    /// Each process's ends that have something to say.
+    ends: HashMap<ProcessId, Ends>,
+    /// Buses last sent to the scene on this connection; none before the first are sent, so
+    /// a connection's first snapshot always sends them and the scene drops another
+    /// connection's.
+    buses: Option<Vec<routes::Relation>>,
+    /// The ends changed since they were last sent.
+    ends_stale: bool,
+    /// Under `--conceal`, the viewer's own user: the collector reads no other user's
+    /// descriptors then, and sends their processes no ends.
+    conceal: Option<u32>,
 }
 
 impl Mirror {
@@ -118,8 +159,28 @@ impl Mirror {
         selected: Option<ProcessId>,
         users: &HashMap<u32, String>,
     ) -> Option<Details> {
-        let record = self.processes.get(&selected?)?;
-        Some(Details::new(record, |id| self.path(id), users))
+        let id = selected?;
+        let record = self.processes.get(&id)?;
+        let mut details = Details::new(record, |id| self.path(id), users);
+        let ends = self.ends.get(&id);
+        details.sockets = Sockets::new(
+            ends.cloned().unwrap_or_default(),
+            self.relations
+                .values()
+                .filter(|r| r.a == id || r.b == id)
+                .map(|r| (kind(r.kind), r.count, r.candidate)),
+        );
+        details.sockets.concealed = self
+            .conceal
+            .is_some_and(|own| record.info.uid != own || record.info.euid != own);
+        // Under --conceal the collector sends no ends for a process that isn't wholly the
+        // user's, which the uid rule alone misses (sandbox, setgid, capabilities; GH #66).
+        // A bus shows its descriptors were read, though they left no ends.
+        details.sockets.unreported = self.conceal.is_some()
+            && ends.is_none()
+            && !details.sockets.concealed
+            && details.sockets.buses.is_empty();
+        Some(details)
     }
 
     /// A process's memory cards; none when its map is empty or unreadable.
@@ -315,6 +376,7 @@ impl Mirror {
         self.seq = snapshot.seq;
         self.paths = snapshot.paths;
         self.processes = fresh;
+        self.take_relations(snapshot.relations, snapshot.ends);
         self.families_stale = true;
         let mut specs = self.settle(added);
         specs.extend(survivors.into_iter().filter_map(|id| self.spec(id)));
@@ -369,6 +431,22 @@ impl Mirror {
             self.processes.remove(id);
             self.placement.remove(*id);
             self.layouts.remove(id);
+            self.ends_stale |= self.ends.remove(id).is_some();
+        }
+        // Processes before relations, so every relation joins two processes held here.
+        for relation in delta.relations {
+            self.relations.insert(relation.key(), relation);
+        }
+        for key in &delta.relations_ended {
+            self.relations.remove(key);
+        }
+        for (id, ends) in delta.ends {
+            self.ends_stale = true;
+            if ends.is_empty() {
+                self.ends.remove(&id);
+            } else {
+                self.ends.insert(id, ends);
+            }
         }
         self.seq = delta.seq;
         Applied {
@@ -380,21 +458,33 @@ impl Mirror {
     }
 }
 
-/// Starts the link thread.
-pub fn spawn(feed: Sender<FeedEvent>, link: Link, commands: Receiver<LinkCommand>) {
+/// Starts the link thread: over `launched`, the socket pair of the collector that started
+/// this viewer, once; otherwise to the collector's socket, again whenever it is lost.
+pub fn spawn(
+    feed: Sender<FeedEvent>,
+    link: Link,
+    commands: Receiver<LinkCommand>,
+    mut launched: Option<UnixStream>,
+) {
     let spawned = thread::Builder::new()
         .name("collector-link".into())
         .spawn(move || {
             // The selection outlives a connection; its details do not.
             let mut selected = None;
             loop {
-                let reason = match stream(&feed, &link, &commands, &mut selected) {
+                let once = launched.is_some();
+                let reason = match stream(&feed, &link, &commands, &mut selected, launched.take()) {
                     Ok(()) => "collector closed the connection".to_owned(),
                     Err(e) => e.to_string(),
                 };
                 link.details.publish(None);
                 if let Ok(mut status) = link.status.lock() {
                     *status = LinkStatus::Down(reason);
+                }
+                // The collector that started this viewer is gone, and no other may take
+                // its place.
+                if once {
+                    return;
                 }
                 thread::sleep(RETRY);
             }
@@ -417,36 +507,204 @@ fn send_all(feed: &Sender<FeedEvent>, events: impl IntoIterator<Item = FeedEvent
     })
 }
 
-/// Connects once and mirrors until the connection ends.
+/// Refuses a collector that speaks another protocol: postcard is not self-describing, so
+/// any other version's frames would decode wrongly or not at all.
+fn check_version(version: u32) -> io::Result<()> {
+    if version == PROTOCOL_VERSION {
+        Ok(())
+    } else {
+        Err(invalid(&format!(
+            "collector speaks protocol {version}, this viewer {PROTOCOL_VERSION}"
+        )))
+    }
+}
+
+fn refused(why: impl std::fmt::Display) -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, why.to_string())
+}
+
+/// A connection to the collector whose `Hello` has been read.
+struct Opened {
+    writer: UnixStream,
+    reader: BufReader<UnixStream>,
+    collector_pid: u32,
+    raw_addresses: bool,
+    peer: PeerRule,
+    privileged: bool,
+}
+
+/// Opens a connection, over `launched` or to the collector's socket, and reads its `Hello`.
+fn open(launched: Option<UnixStream>) -> io::Result<Opened> {
+    let writer = if let Some(pair) = launched {
+        pair
+    } else {
+        let path = local_socket::default_path("PROCSCAPE_SOCKET", "collector.sock")?;
+        // A root server is admitted here only to be verified: see [`admit`].
+        local_socket::connect_allowing_root(&path, true)?
+    };
+    let mut reader = BufReader::new(writer.try_clone()?);
+    let ServerFrame::Hello {
+        version,
+        collector_pid,
+        raw_addresses,
+        peer,
+        privileged,
+    } = framing::read_frame(&mut reader, &mut Vec::new(), MAX_FRAME)?
+    else {
+        return Err(invalid("collector did not say hello"));
+    };
+    check_version(version)?;
+    Ok(Opened {
+        writer,
+        reader,
+        collector_pid,
+        raw_addresses,
+        peer,
+        privileged,
+    })
+}
+
+/// Checks the peer rule a collector's `Hello` states against how it was reached, says the
+/// launched viewer is ready once it is untraced, and presents the code where one is asked
+/// for. Returns the connection to mirror.
+fn admit(mut opened: Opened, launched: bool, link: &Link) -> io::Result<Opened> {
+    match (opened.peer, launched) {
+        (PeerRule::Launched, true) => {
+            // Nothing of the view arrives before this, so a process that attached while
+            // the viewer was still dumpable is refused it.
+            match peer::tracer().map_err(refused)? {
+                0 => {}
+                pid => {
+                    return Err(refused(format!(
+                        "this viewer is traced by pid {pid}; it refuses the collector's view"
+                    )));
+                }
+            }
+            framing::write_frame(&mut opened.writer, &ClientFrame::Ready, &mut Vec::new())?;
+            Ok(opened)
+        }
+        (_, true) => Err(invalid(
+            "the collector that started this viewer does not say it did",
+        )),
+        (PeerRule::Launched, false) => Err(invalid(
+            "a collector reached by its socket says it started this viewer",
+        )),
+        (PeerRule::Open, false) => {
+            // Only a code-asking collector may run as root; an open one must be this user's.
+            if local_socket::peer_is_current_user(&opened.writer) {
+                Ok(opened)
+            } else {
+                Err(refused("a root collector that does not ask for a code"))
+            }
+        }
+        (PeerRule::CodeRequired, false) => present_code(&opened, link),
+    }
+}
+
+/// How long the link waits for the window to say which display system it uses.
+const DISPLAY_WAIT: Duration = Duration::from_secs(30);
+
+/// Whether other clients may read the viewer's window: anything but a Wayland window or
+/// none (headless) by what winit chose, or X11 by the environment. Waits for the window to
+/// exist; a window that never says is refused.
+fn window_may_be_read(link: &Link) -> io::Result<bool> {
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(backend) = link.display.lock().ok().and_then(|d| *d) {
+            return Ok(
+                !matches!(backend, peer::Backend::Wayland | peer::Backend::Headless)
+                    || peer::x11_session(),
+            );
+        }
+        if started.elapsed() > DISPLAY_WAIT {
+            return Err(refused(
+                "cannot tell which display system this viewer's window uses, so no code is sent",
+            ));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The fallback (ADR-402 decision 3 (b)): verify the server, refuse under X11, close the
+/// dev socket, ask the operator for the code, and only then open the connection that
+/// presents it, verified again. A wrong code is asked for again on a new connection, until
+/// one admits this viewer or the collector refuses for good.
+fn present_code(first: &Opened, link: &Link) -> io::Result<Opened> {
+    peer::verify_server(&first.writer, first.collector_pid).map_err(refused)?;
+    if window_may_be_read(link)? {
+        return Err(refused(
+            "this viewer's window is not on Wayland: under X11, or a display system it cannot vouch for, other clients can read what is typed and shown; this viewer sends no code. Start the collector with --viewer instead",
+        ));
+    }
+    link.dev_gate.close().map_err(|e| {
+        refused(format!(
+            "cannot close the dev socket, so no code is sent: {e}"
+        ))
+    })?;
+    if let Ok(mut status) = link.status.lock() {
+        *status = LinkStatus::Down("waiting for the collector's code on the terminal".into());
+    }
+    let (mut buf, mut out) = (Vec::new(), Vec::new());
+    let mut note = String::new();
+    loop {
+        let code = peer::prompt_code(first.collector_pid, &note).map_err(refused)?;
+        // The connection that presents the code opens only now: the collector counts its
+        // time for an unadmitted connection from here, not from before the operator typed.
+        let mut opened = open(None)?;
+        if opened.peer != PeerRule::CodeRequired {
+            return Err(refused("the collector's socket no longer asks for a code"));
+        }
+        peer::verify_server(&opened.writer, opened.collector_pid).map_err(refused)?;
+        framing::write_frame(&mut opened.writer, &ClientFrame::Code(code), &mut out)?;
+        out.fill(0);
+        match framing::read_frame(&mut opened.reader, &mut buf, MAX_FRAME)? {
+            ServerFrame::Admitted { ok: true, .. } => return Ok(opened),
+            ServerFrame::Admitted {
+                refusal: Some(Refusal::Wrong),
+                ..
+            } => {
+                note = " That code was refused.".into();
+            }
+            ServerFrame::Admitted { refusal, .. } => {
+                return Err(refused(match refusal {
+                    Some(Refusal::Busy) => "the collector already serves a viewer",
+                    Some(Refusal::Stopped) => {
+                        "the collector stopped admitting viewers after ten wrong codes; restart it"
+                    }
+                    _ => "the code was refused",
+                }));
+            }
+            _ => return Err(invalid("the collector did not answer the code")),
+        }
+    }
+}
+
+/// Connects once, over `launched` or to the collector's socket, and mirrors until the
+/// connection ends.
 fn stream(
     feed: &Sender<FeedEvent>,
     link: &Link,
     commands: &Receiver<LinkCommand>,
     selected: &mut Option<ProcessId>,
+    launched: Option<UnixStream>,
 ) -> io::Result<()> {
-    let path = local_socket::default_path("PROCSCAPE_SOCKET", "collector.sock")?;
-    let mut writer = local_socket::connect(&path)?;
-    let mut reader = BufReader::new(writer.try_clone()?);
+    let by_pair = launched.is_some();
+    let Opened {
+        mut writer,
+        mut reader,
+        collector_pid,
+        raw_addresses,
+        privileged,
+        ..
+    } = admit(open(launched)?, by_pair, link)?;
     let mut buf = Vec::new();
     let mut out = Vec::new();
 
-    // Whether other users' addresses are absolute matters once the details panel shows them.
-    let ServerFrame::Hello {
-        version,
-        collector_pid,
-        raw_addresses: _,
-    } = framing::read_frame(&mut reader, &mut buf, MAX_FRAME)?
-    else {
-        return Err(invalid("collector did not say hello"));
-    };
-    if version != PROTOCOL_VERSION {
-        return Err(invalid(&format!(
-            "collector speaks protocol {version}, this viewer {PROTOCOL_VERSION}"
-        )));
-    }
-
     let users = details::users();
-    let mut mirror = Mirror::default();
+    let mut mirror = Mirror {
+        conceal: (!raw_addresses).then(details::own_uid).flatten(),
+        ..Mirror::default()
+    };
     let mut laid_out = false;
     let mut synced = false;
     loop {
@@ -460,6 +718,7 @@ fn stream(
                     .into_iter()
                     .map(|p| (p.info.id, p))
                     .collect();
+                mirror.take_relations(snapshot.relations, snapshot.ends);
                 laid_out = true;
                 synced = true;
                 send_all(feed, mirror.relayout())
@@ -492,13 +751,16 @@ fn stream(
                 }
                 true
             }
-            ServerFrame::Hello { .. } | ServerFrame::Focus(_) => true,
+            ServerFrame::Hello { .. } | ServerFrame::Focus(_) | ServerFrame::Admitted { .. } => {
+                true
+            }
         };
         let rearrange = drain(commands, selected) && laid_out;
         link.details.publish(mirror.details(*selected, &users));
         if !alive
             || (rearrange && !send_all(feed, mirror.relayout()))
             || !send_all(feed, mirror.layers_changed().into_iter().flatten())
+            || !send_all(feed, mirror.relations_changed().into_iter().flatten())
         {
             return Ok(());
         }
@@ -508,6 +770,7 @@ fn stream(
                 seq: mirror.seq,
                 processes: mirror.processes.len(),
                 outside: mirror.placement.outside(),
+                privileged,
             };
         }
     }
@@ -526,11 +789,35 @@ fn drain(commands: &Receiver<LinkCommand>, selected: &mut Option<ProcessId>) -> 
     rearrange
 }
 
-/// Shows the link status in the window title.
-pub fn show_status(link: Res<Link>, mut windows: Query<&mut Window>, mut last: Local<String>) {
+/// Notes which display system the primary window uses, once it exists.
+fn note_display(
+    windows: Query<&bevy::window::RawHandleWrapper, With<bevy::window::PrimaryWindow>>,
+    link: Res<Link>,
+) {
+    let Ok(handle) = windows.single() else { return };
+    if let Ok(mut display) = link.display.lock()
+        && display.is_none()
+    {
+        *display = Some(peer::Backend::of_display_handle(&format!(
+            "{:?}",
+            handle.get_display_handle()
+        )));
+    }
+}
+
+/// Shows the link status in the window title, with what a privileged link means: every
+/// process can be read, and under X11 other clients can see this window.
+fn show_status(link: Res<Link>, mut windows: Query<&mut Window>, mut last: Local<String>) {
     let Ok(status) = link.status.lock().map(|s| s.clone()) else {
         return;
     };
+    let x11 = link
+        .display
+        .lock()
+        .ok()
+        .and_then(|d| *d)
+        .is_some_and(|b| b == peer::Backend::X11)
+        || peer::x11_session();
     let title = match status {
         LinkStatus::Starting => "procscape".to_owned(),
         LinkStatus::Live {
@@ -538,8 +825,19 @@ pub fn show_status(link: Res<Link>, mut windows: Query<&mut Window>, mut last: L
             seq,
             processes,
             outside,
+            privileged,
         } => format!(
-            "procscape · {processes} processes · {outside} outside their block (R to rearrange) · seq {seq} · collector {collector_pid}"
+            "procscape · {processes} processes · {outside} outside their block (R to rearrange) · seq {seq} · collector {collector_pid}{}{}",
+            if privileged {
+                " · privileged: any process can be read, root's included"
+            } else {
+                ""
+            },
+            if privileged && x11 {
+                " · X11: other programs can read this window and its input"
+            } else {
+                ""
+            }
         ),
         LinkStatus::Down(reason) => format!("procscape · collector unavailable: {reason}"),
     };
@@ -551,392 +849,56 @@ pub fn show_status(link: Res<Link>, mut windows: Query<&mut Window>, mut last: L
     }
 }
 
-/// The feed channel for the tower system, wired to the collector or the demo field.
-pub fn start(demo: bool) -> (Receiver<FeedEvent>, Link) {
+/// The feed channel for the tower system, wired to the demo field, to the collector that
+/// started this viewer over `launched`, or to the collector's socket.
+pub fn start(demo: bool, launched: Option<UnixStream>) -> (Receiver<FeedEvent>, Link) {
     let (tx, rx) = mpsc::channel();
     let (commands, commands_rx) = mpsc::channel();
     let link = Link {
         status: Arc::default(),
         details: DetailsSlot::default(),
         commands,
+        // A viewer a privileged collector started never opens its dev socket.
+        dev_gate: Arc::new(if launched.is_some() {
+            DevGate::closed()
+        } else {
+            DevGate::open()
+        }),
+        display: Arc::default(),
     };
     if demo {
         crate::demo::feed(&tx, link.details.clone(), commands_rx);
     } else {
-        spawn(tx, link.clone(), commands_rx);
+        spawn(tx, link.clone(), commands_rx, launched);
     }
     (rx, link)
 }
 
+/// The collector link's status in the window title, and `R` to ask it for a fresh layout.
+pub struct LinkStatusPlugin;
+
+impl Plugin for LinkStatusPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(
+            Update,
+            (
+                note_display,
+                show_status,
+                rearrange_on_key.run_if(keyboard_free),
+            ),
+        );
+    }
+}
+
 /// Asks for a Rearrange when `R` is pressed.
-pub fn rearrange_on_key(keys: Res<ButtonInput<KeyCode>>, link: Res<Link>) {
+fn rearrange_on_key(keys: Res<ButtonInput<KeyCode>>, link: Res<Link>) {
     if keys.just_pressed(KeyCode::KeyR) {
         let _ = link.commands.send(LinkCommand::Rearrange);
     }
 }
 
+mod relations;
+use relations::kind;
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use procscape_protocol::{MapChange, ProcessInfo, ProcessStats};
-
-    fn pid(n: u32) -> ProcessId {
-        ProcessId {
-            pid: n,
-            start_ticks: u64::from(n),
-        }
-    }
-
-    fn record(n: u32, parent: Option<u32>, name: &str) -> ProcessRecord {
-        ProcessRecord {
-            info: ProcessInfo {
-                id: pid(n),
-                parent: parent.map(pid),
-                name: name.to_owned(),
-                cmdline: Vec::new(),
-                uid: 1000,
-                euid: 1000,
-            },
-            stats: ProcessStats::default(),
-            maps: MapState::Empty,
-        }
-    }
-
-    #[test]
-    fn should_place_a_new_parent_and_child_from_a_resync_without_moving_survivors() {
-        let mut mirror = Mirror::default();
-        for r in [record(1, None, "systemd"), record(10, Some(1), "zsh")] {
-            mirror.processes.insert(r.info.id, r);
-        }
-        mirror.relayout();
-        let zsh = mirror.placement.spot(pid(10));
-
-        // The resync brings a new shell and its child, listed child first.
-        let (specs, gone) = mirror.adopt(Snapshot {
-            seq: 5,
-            captured_at_ms: 0,
-            paths: Vec::new(),
-            processes: vec![
-                record(31, Some(30), "node"),
-                record(30, Some(1), "bash"),
-                record(1, None, "systemd"),
-                record(10, Some(1), "zsh"),
-            ],
-        });
-        assert!(gone.is_empty());
-        assert_eq!(specs.len(), 4);
-        assert_eq!(
-            mirror.placement.spot(pid(10)),
-            zsh,
-            "a survivor never moves"
-        );
-        let child = mirror.placement.spot(pid(31)).unwrap();
-        let parent = mirror.placement.spot(pid(30)).unwrap();
-        assert!(
-            child.at.y > parent.at.y,
-            "the child stands behind its new parent"
-        );
-    }
-
-    #[test]
-    fn should_calibrate_on_the_first_readable_map_when_the_layout_had_none() {
-        use procscape_protocol::{Perms, Region, Regions};
-        let mut mirror = Mirror::default();
-        for r in [record(1, None, "systemd"), record(2, Some(1), "zsh")] {
-            mirror.processes.insert(r.info.id, r);
-        }
-        mirror.relayout();
-        assert_eq!(mirror.reference, None);
-
-        // A delta then brings a readable map of a few modest regions.
-        let mut zsh = record(2, Some(1), "zsh");
-        zsh.maps = MapState::Regions(Regions(
-            (0..20u64)
-                .map(|i| Region {
-                    start: i << 20,
-                    end: (i << 20) + (256 << 10),
-                    perms: Perms(Perms::READ | Perms::WRITE),
-                    offset: 0,
-                    dev: 0,
-                    inode: 0,
-                    path: PathId::NONE,
-                })
-                .collect(),
-        ));
-        mirror.processes.insert(zsh.info.id, zsh);
-        let spec = mirror.spec(pid(2)).unwrap();
-        assert!(mirror.reference.is_some());
-        assert!(!spec.stack.clipped);
-        assert!(
-            spec.stack.slots.iter().all(|s| !s.broken),
-            "{:?}",
-            spec.stack
-        );
-    }
-
-    /// A map of one-page anonymous regions at these page numbers.
-    fn pages(pages: &[u64]) -> MapState {
-        use procscape_protocol::{Perms, Region, Regions};
-        MapState::Regions(Regions(
-            pages
-                .iter()
-                .map(|&p| Region {
-                    start: p << 12,
-                    end: (p + 1) << 12,
-                    perms: Perms(Perms::READ | Perms::WRITE),
-                    offset: 0,
-                    dev: 0,
-                    inode: 0,
-                    path: PathId::NONE,
-                })
-                .collect(),
-        ))
-    }
-
-    fn slots(spec: &TowerSpec) -> Vec<Option<u64>> {
-        spec.cards
-            .iter()
-            .map(|c| c.as_ref().map(|c| c.start))
-            .collect()
-    }
-
-    #[test]
-    fn should_keep_a_towers_slots_across_map_changes_until_rearrange() {
-        let mut mirror = Mirror::default();
-        let mut zsh = record(2, None, "zsh");
-        zsh.maps = pages(&[1, 3, 5]);
-        mirror.processes.insert(zsh.info.id, zsh.clone());
-        mirror.relayout();
-
-        zsh.maps = pages(&[1, 5]);
-        mirror.processes.insert(zsh.info.id, zsh.clone());
-        let spec = mirror.spec(pid(2)).unwrap();
-        assert_eq!(slots(&spec), [Some(0x1000), None, Some(0x5000)]);
-
-        let [FeedEvent::Reset(towers), _, _] = mirror.relayout() else {
-            panic!("a full layout resets every tower");
-        };
-        assert_eq!(
-            slots(&towers[0]),
-            [Some(0x1000), Some(0x5000)],
-            "R closes holes"
-        );
-
-        // An exited process takes its slots with it.
-        mirror.apply(Delta {
-            seq: 1,
-            base: 0,
-            captured_at_ms: 0,
-            new_paths: Vec::new(),
-            added: Vec::new(),
-            info: Vec::new(),
-            stats: Vec::new(),
-            maps: Vec::new(),
-            exited: vec![pid(2)],
-        });
-        assert!(mirror.layouts.is_empty());
-    }
-
-    #[test]
-    fn should_lay_a_tower_out_afresh_when_its_map_returns_after_going_empty() {
-        let mut mirror = Mirror::default();
-        let mut zsh = record(2, None, "zsh");
-        zsh.maps = pages(&[1, 3, 5]);
-        mirror.processes.insert(zsh.info.id, zsh.clone());
-        mirror.relayout();
-
-        zsh.maps = MapState::Empty;
-        mirror.processes.insert(zsh.info.id, zsh.clone());
-        assert!(mirror.spec(pid(2)).unwrap().cards.is_empty());
-        zsh.maps = pages(&[1, 5]);
-        mirror.processes.insert(zsh.info.id, zsh);
-        let spec = mirror.spec(pid(2)).unwrap();
-        assert_eq!(slots(&spec), [Some(0x1000), Some(0x5000)], "no hole kept");
-    }
-
-    #[test]
-    fn should_drop_the_slots_of_processes_a_resync_no_longer_lists() {
-        let mut mirror = Mirror::default();
-        for n in [2, 3] {
-            let mut r = record(n, None, "zsh");
-            r.maps = pages(&[1, 3]);
-            mirror.processes.insert(r.info.id, r);
-        }
-        mirror.relayout();
-        let mut kept = record(2, None, "zsh");
-        kept.maps = pages(&[1, 3]);
-        mirror.adopt(Snapshot {
-            seq: 9,
-            captured_at_ms: 0,
-            paths: Vec::new(),
-            processes: vec![kept],
-        });
-        let mut ids: Vec<ProcessId> = mirror.layouts.keys().copied().collect();
-        ids.sort_unstable();
-        assert_eq!(ids, [pid(2)]);
-    }
-
-    #[test]
-    fn should_send_floors_and_families_with_every_full_layout_even_when_there_are_none() {
-        let mut mirror = Mirror::default();
-        let r = record(1, None, "systemd");
-        mirror.processes.insert(r.info.id, r);
-        let [reset, floors, families] = mirror.relayout();
-        assert!(matches!(reset, FeedEvent::Reset(ref t) if t.len() == 1));
-        assert!(matches!(floors, FeedEvent::Floors(ref f) if f.is_empty()));
-        assert!(matches!(families, FeedEvent::Families(ref f) if f.is_empty()));
-    }
-
-    #[test]
-    fn should_resend_families_and_restyle_their_members_only_after_membership_changes() {
-        let mut mirror = Mirror::default();
-        mirror.processes.insert(pid(1), record(1, None, "systemd"));
-        for n in 10..13 {
-            let r = record(n, Some(1), &format!("agetty/{n}"));
-            mirror.processes.insert(r.info.id, r);
-        }
-        let [FeedEvent::Reset(towers), _, FeedEvent::Families(families)] = mirror.relayout() else {
-            panic!("a full layout sends the towers and the families");
-        };
-        assert_eq!(families.len(), 1);
-        let shade =
-            |towers: &[TowerSpec], n: u32| towers.iter().find(|t| t.id == pid(n)).map(|t| t.shade);
-        // Members step through the ramp in PID order; others keep the base brightness.
-        assert_eq!(shade(&towers, 10), Some(-1.0 / 6.0));
-        assert_eq!(shade(&towers, 11), Some(0.0));
-        assert_eq!(shade(&towers, 12), Some(1.0 / 6.0));
-        assert_eq!(shade(&towers, 1), Some(0.0));
-        let unchanged = mirror.layers_changed();
-        assert!(unchanged.iter().all(Option::is_none), "nothing changed");
-
-        // One agetty exits: the family falls below three and goes.
-        mirror.apply(Delta {
-            seq: 1,
-            base: 0,
-            captured_at_ms: 0,
-            new_paths: Vec::new(),
-            added: Vec::new(),
-            info: Vec::new(),
-            stats: Vec::new(),
-            maps: Vec::new(),
-            exited: vec![pid(12)],
-        });
-        let [_, families, shaded] = mirror.layers_changed();
-        assert!(matches!(families, Some(FeedEvent::Families(ref f)) if f.is_empty()));
-        // Of the two left, only the one whose shade moved returns to the base, and is sent.
-        let Some(FeedEvent::Upsert(towers)) = shaded else {
-            panic!("former members are restyled: {shaded:?}");
-        };
-        let ids: Vec<(ProcessId, f32)> = towers.iter().map(|t| (t.id, t.shade)).collect();
-        assert_eq!(ids, [(pid(10), 0.0)]);
-    }
-
-    /// A delta adding these processes and changing no map.
-    fn arrivals(records: Vec<ProcessRecord>, maps: Vec<(ProcessId, MapChange)>) -> Delta {
-        Delta {
-            seq: 1,
-            base: 0,
-            captured_at_ms: 0,
-            new_paths: Vec::new(),
-            added: records,
-            info: Vec::new(),
-            stats: Vec::new(),
-            maps,
-            exited: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn should_shift_every_members_shade_when_a_lower_pid_joins() {
-        let mut mirror = Mirror::default();
-        mirror.processes.insert(pid(1), record(1, None, "systemd"));
-        for n in [20, 30, 40] {
-            let r = record(n, Some(1), "worker");
-            mirror.processes.insert(r.info.id, r);
-        }
-        mirror.relayout();
-        let applied = mirror.apply(arrivals(vec![record(10, Some(1), "worker")], Vec::new()));
-        mirror.settle(applied.added);
-        let [_, _, Some(FeedEvent::Upsert(towers))] = mirror.layers_changed() else {
-            panic!("the family's shades are sent again");
-        };
-        // 40 stays at the top of the ramp, so it alone is not sent again.
-        let ids: Vec<u32> = towers.iter().map(|t| t.id.pid).collect();
-        assert_eq!(ids, [10, 20, 30]);
-        for (tower, eighteenths) in towers.iter().zip([-3.0, -1.0, 1.0]) {
-            assert!((tower.shade - eighteenths / 18.0).abs() < 1e-6, "{tower:?}");
-        }
-        assert!((mirror.shade(pid(40)) - 3.0 / 18.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn should_not_place_arrivals_from_a_delta_that_did_not_fit() {
-        let mut mirror = Mirror::default();
-        mirror.processes.insert(pid(1), record(1, None, "systemd"));
-        mirror.relayout();
-        // A parent and its three workers arrive with a splice onto a map that has no
-        // regions, so the delta does not fit and a resync will follow.
-        let mut records = vec![record(50, Some(1), "pool")];
-        records.extend((51..54).map(|n| record(n, Some(50), "worker")));
-        let broken = MapChange::Splice {
-            keep_front: 1,
-            keep_back: 0,
-            middle: procscape_protocol::Regions(Vec::new()),
-        };
-        let applied = mirror.apply(arrivals(records, vec![(pid(1), broken)]));
-        assert!(!applied.fits);
-        let [_, _, shaded] = mirror.layers_changed();
-        assert!(
-            matches!(shaded, Some(FeedEvent::Upsert(ref t)) if t.is_empty()),
-            "{shaded:?}"
-        );
-        assert_eq!(
-            mirror.placement.spot(pid(51)),
-            None,
-            "placed by the resync instead"
-        );
-    }
-
-    #[test]
-    fn should_keep_the_last_selection_and_collapse_rearranges() {
-        let (tx, rx) = mpsc::channel();
-        let mut selected = Some(pid(1));
-        assert!(!drain(&rx, &mut selected), "nothing queued");
-        assert_eq!(selected, Some(pid(1)));
-        for command in [
-            LinkCommand::Select(Some(pid(2))),
-            LinkCommand::Rearrange,
-            LinkCommand::Select(Some(pid(3))),
-            LinkCommand::Rearrange,
-        ] {
-            tx.send(command).unwrap();
-        }
-        assert!(drain(&rx, &mut selected));
-        assert_eq!(selected, Some(pid(3)));
-        tx.send(LinkCommand::Select(None)).unwrap();
-        assert!(!drain(&rx, &mut selected));
-        assert_eq!(selected, None);
-    }
-
-    #[test]
-    fn should_detail_the_selected_process_until_it_exits() {
-        let mut mirror = Mirror {
-            processes: [record(1, None, "init"), record(2, Some(1), "shell")]
-                .into_iter()
-                .map(|r| (r.info.id, r))
-                .collect(),
-            ..Mirror::default()
-        };
-        let users = HashMap::new();
-        assert_eq!(mirror.details(None, &users), None);
-        let shell = mirror.details(Some(pid(2)), &users).expect("selected");
-        assert_eq!((shell.id, shell.name.as_str()), (pid(2), "shell"));
-        assert_eq!(
-            mirror.details(Some(pid(1)), &users).map(|d| d.id),
-            Some(pid(1)),
-            "a new selection replaces the last"
-        );
-        mirror.processes.remove(&pid(2));
-        assert_eq!(mirror.details(Some(pid(2)), &users), None, "exited");
-    }
-}
+mod tests;

@@ -13,7 +13,7 @@
 <text x="24" y="60" font-size="13" fill="#8a9aa8">Every relation between two processes is a bus: one flat band swept from port to port, running in trays along the gaps</text>
 <text x="24" y="78" font-size="13" fill="#8a9aa8">between cells. Its colour is the category of the process it leaves from, drawn toward the floor; its kind is a pattern</text>
 <text x="24" y="96" font-size="13" fill="#8a9aa8">along it in a lighter tone of that colour.</text>
-<text x="24" y="114" font-size="13" fill="#8a9aa8">Buses appear in procscape --demo; the viewer does not yet draw relations from the collector.</text>
+<text x="24" y="114" font-size="13" fill="#8a9aa8">The viewer draws the relations the collector reports; procscape --demo draws synthetic ones.</text>
 <rect x="16" y="120" width="968" height="520" rx="6" fill="#06121a" stroke="#1c3c4c"/>
 <text x="30" y="142" font-size="14" fill="#d8dee6" font-weight="bold">Buses in the trays</text>
 <text x="30" y="161" font-size="12" fill="#8a9aa8">Four relations, one of each kind. Tray edges are drawn as faint rails.</text>

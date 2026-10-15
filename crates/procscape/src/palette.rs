@@ -1,4 +1,4 @@
-//! Colors from SPEC §6, §8 and §13.
+//! Colors from SPEC §6, §8 and §13, and the strata frame's steel (ADR-308).
 
 use std::collections::HashMap;
 
@@ -11,7 +11,7 @@ use crate::{cards::Mark, faceted::Pattern};
 /// Scene background (SPEC §13).
 pub const BACKGROUND: Color = Color::srgb_u8(0x03, 0x09, 0x0e);
 
-/// Floor surface albedo; lit by the key light it lands just above the background.
+/// Floor surface albedo; lit by the sun and the fill it lands just above the background.
 pub const FLOOR: Color = Color::srgb_u8(0x02, 0x06, 0x09);
 
 /// Grid lines on the floor.
@@ -33,6 +33,10 @@ pub const CATEGORIES: [Color; 13] = [
     Color::srgb_u8(0x8b, 0xe9, 0xfd), // apps
     Color::srgb_u8(0xbe, 0xf6, 0xe8), // other
 ];
+
+/// The neutral for what no category classifies: the strata frame's labels and plates
+/// (ADR-308).
+pub const STEEL: Color = Color::srgb_u8(0x9a, 0xa6, 0xb2);
 
 /// Slabs under stacked floors: a shade above the floor so they read against it.
 pub const SLAB: Color = Color::srgb_u8(0x10, 0x26, 0x33);

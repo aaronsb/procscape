@@ -7,7 +7,8 @@
 //! level or upward, comes back tilted down to the orbit's lowest pitch. A layout's first
 //! camera fit that arrives while flying is replaced by the orbit taken on landing.
 //!
-//! The key light follows the camera so faces toward the viewer are lit (SPEC §13).
+//! No light follows the camera: the sun and the fill stand fixed in the world (SPEC §13), so
+//! shading and shadows hold still while the view orbits, pans or flies.
 
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
@@ -66,12 +67,11 @@ impl Plugin for OrbitCameraPlugin {
             .add_systems(
                 Update,
                 (
-                    fly_keys,
+                    fly_keys.run_if(keyboard_free),
                     switch_mode,
                     orbit_input.run_if(not_flying),
                     fly_input,
                     apply_orbit.run_if(not_flying),
-                    follow_key_light,
                 )
                     .chain()
                     .in_set(CameraControl),
@@ -166,6 +166,38 @@ pub enum FlyRequest {
 /// Whether the camera orbits rather than flies.
 pub fn not_flying(flying: Query<(), With<FlyCamera>>) -> bool {
     flying.is_empty()
+}
+
+/// Whether the keyboard is the scene's: no egui widget, such as a panel's text box, has it.
+/// Every key binding runs only while it is, so typing in a panel never drives the scene.
+pub fn keyboard_free(egui: Res<EguiWantsInput>) -> bool {
+    !egui.wants_any_keyboard_input()
+}
+
+/// Gives the keyboard to egui in `app`, as a focused text box would: an egui context with a
+/// widget in focus, read into [`EguiWantsInput`] before each update.
+#[cfg(test)]
+pub(crate) fn take_keyboard(app: &mut App) {
+    let mut context = bevy_egui::EguiContext::default();
+    context
+        .get_mut()
+        .memory_mut(|m| m.request_focus(bevy_egui::egui::Id::new("typing")));
+    app.world_mut().spawn(context);
+    app.init_resource::<EguiWantsInput>()
+        .add_systems(PreUpdate, bevy_egui::input::write_egui_wants_input_system);
+}
+
+/// Takes the keyboard back from egui in `app`, as clicking off a text box would.
+#[cfg(test)]
+pub(crate) fn return_keyboard(app: &mut App) {
+    let contexts: Vec<Entity> = app
+        .world_mut()
+        .query_filtered::<Entity, With<bevy_egui::EguiContext>>()
+        .iter(app.world())
+        .collect();
+    for entity in contexts {
+        app.world_mut().despawn(entity);
+    }
 }
 
 /// `F` toggles fly mode; `Esc` leaves it, and so does the window losing focus, since the
@@ -366,30 +398,6 @@ pub fn apply_orbit(mut cameras: Query<(&OrbitCamera, &mut Transform), Changed<Or
     }
 }
 
-/// Points the key light along the view, raised and swung to one side so shading reads. It
-/// follows the camera's own facing, so it serves orbit and fly mode alike.
-fn follow_key_light(
-    cameras: Query<&Transform, (With<OrbitCamera>, Changed<Transform>)>,
-    mut lights: Query<&mut Transform, (With<scene::KeyLight>, Without<OrbitCamera>)>,
-) {
-    let Ok(camera) = cameras.single() else {
-        return;
-    };
-    // The direction from what the camera looks at back to the camera: the orbit's yaw and
-    // pitch in orbit mode.
-    let back = camera.rotation * Vec3::Z;
-    let (yaw, pitch) = (back.x.atan2(back.z), back.y.clamp(-1.0, 1.0).asin());
-    let rotation = Quat::from_euler(
-        EulerRot::YXZ,
-        yaw + 0.5,
-        -(pitch.max(0.0) + 0.35).min(1.4),
-        0.0,
-    );
-    for mut light in &mut lights {
-        *light = Transform::from_translation(rotation * Vec3::Z).looking_at(Vec3::ZERO, Vec3::Y);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,5 +502,53 @@ mod tests {
         assert!(g.camera_drags(true, true, false));
         assert!(g.camera_drags(true, true, true));
         assert!(g.camera_drags(false, true, true));
+    }
+
+    /// How many fly requests the keys have made.
+    #[derive(Resource, Default)]
+    struct Requested(usize);
+
+    fn count(mut requests: MessageReader<FlyRequest>, mut seen: ResMut<Requested>) {
+        seen.0 += requests.read().count();
+    }
+
+    #[test]
+    fn should_toggle_fly_mode_on_f_only_while_the_keyboard_is_the_scenes() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, OrbitCameraPlugin))
+            .insert_resource(ViewTarget(bevy::camera::RenderTarget::default()))
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<AccumulatedMouseMotion>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .init_resource::<EguiWantsInput>()
+            .init_resource::<scene::FloorBounds>()
+            .init_resource::<Requested>()
+            .add_message::<WindowFocused>()
+            .add_systems(Last, count);
+        let press_f = |app: &mut App| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.release(KeyCode::KeyF);
+            keys.clear();
+            keys.press(KeyCode::KeyF);
+            app.update();
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .clear();
+        };
+        crate::camera::take_keyboard(&mut app);
+        press_f(&mut app);
+        assert_eq!(
+            app.world().resource::<Requested>().0,
+            0,
+            "typed into a panel"
+        );
+        crate::camera::return_keyboard(&mut app);
+        press_f(&mut app);
+        assert_eq!(
+            app.world().resource::<Requested>().0,
+            1,
+            "the scene's key again"
+        );
     }
 }

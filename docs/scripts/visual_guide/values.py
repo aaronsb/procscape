@@ -124,6 +124,41 @@ BOX_MARGIN = 0.3  # procscape/src/buses.rs:BOX_MARGIN
 MUTE = 0.45  # procscape/src/buses.rs:MUTE
 BUS_TINT = 0.35  # procscape/src/buses.rs:TINT
 
+# ------------------------------------------------------------ terminals (ADR-303)
+
+TERM_BALL = 0.8  # procscape/src/terminals/class.rs:BALL
+TERM_BOX_W = 0.8  # procscape/src/terminals/class.rs:BOX(0)
+TERM_BOX_H = 1.2  # procscape/src/terminals/class.rs:BOX(1)
+TERM_BOX_D = 0.8  # procscape/src/terminals/class.rs:BOX(2)
+TERM_CLOUD_W = 1.2  # procscape/src/terminals/class.rs:CLOUD(0)
+TERM_CLOUD_H = 0.7  # procscape/src/terminals/class.rs:CLOUD(1)
+TERM_CLOUD_D = 0.8  # procscape/src/terminals/class.rs:CLOUD(2)
+TERM_SCALE_STEP = 0.25  # procscape/src/terminals/class.rs:SCALE_STEP
+TERM_SCALE_MAX = 2.0  # procscape/src/terminals/class.rs:SCALE_MAX
+TERM_LINGER = 5.0  # procscape/src/terminals/linger.rs:LINGER_SECONDS
+TERM_DASH_WIDTH = 1.5  # procscape/src/terminals/draw.rs:DASH_WIDTH_PX
+TERM_DASH = 6.0  # procscape/src/terminals/draw.rs:DASH_PX
+TERM_DASH_GAP = 4.0  # procscape/src/terminals/draw.rs:DASH_GAP_PX
+TERM_CLOUD_GREYS = ["#8a95a0"]  # procscape/src/terminals/draw.rs:CLOUD_GREY[]
+TERM_UNPLACED_STUBS = ["#5d6873"]  # procscape/src/terminals/draw.rs:UNPLACED_STUB[]
+TERM_STUB = 0.4  # procscape/src/terminals/place.rs:STUB
+TERM_REACH = 1.8  # procscape/src/terminals/place.rs:REACH
+TERM_SPACING = 0.3  # procscape/src/terminals/place.rs:SPACING
+TERM_GAP = 0.1  # procscape/src/terminals/place.rs:GAP
+# The farthest an end-piece's far side stands from the face: past REACH when the end-piece is
+# too deep to leave a floor run, at most the stub's reach and a band width from the face plus
+# the deepest end-piece at its largest (2.3; terminals/place.rs tests pin it).
+TERM_REACH_MAX = TERM_STUB + BAND_WIDTH + TERM_SCALE_MAX * max(TERM_BALL, TERM_BOX_D, TERM_CLOUD_D)
+TERM_LABEL_REACH = 45.0  # procscape/src/labels.rs:TERMINAL_REACH
+TERM_LABEL_FONT = 11.0  # procscape/src/labels.rs:TERMINAL_FONT
+BALL_ICON = "#c8d0d8"  # procscape/src/legend.rs:BALL_ICON
+TERM_CLOUD_GREY = TERM_CLOUD_GREYS[0]
+TERM_UNPLACED_STUB = TERM_UNPLACED_STUBS[0]
+# The ephemeral range and the classes' names mirrored from procscape/src/terminals/class.rs
+# EPHEMERAL and Class::label, not checked by drift.py (#58).
+EPHEMERAL = (32768, 60999)
+CLASS_NAMES = ["listening port", "peer unseen", "unplaced socket"]
+
 # ------------------------------------------------------------ the faceted shader
 
 PERIOD = 0.4  # procscape/src/faceted.wesl:PERIOD
@@ -153,6 +188,53 @@ LEGEND_MARGIN = 12.0  # procscape/src/legend.rs:fn legend/vec2(0)
 SWATCH_OUTLINE = "#5a5a5a"  # procscape/src/legend.rs:fn inked_row/from_gray(grey)
 ARROW_INK = "#e8e8e8"  # procscape/src/legend.rs:fn arrow_row/from_gray(grey)
 
+# ------------------------------------------------------------ the strata frame (ADR-308)
+
+FLOOR_HEIGHT = 18.0  # procscape-layout/src/lib.rs:FLOOR_HEIGHT
+FLOOR_MARGIN = 24.0  # procscape/src/scene.rs:FLOOR_MARGIN
+OBJECT_BAND = 16.0  # procscape-layout/src/strata.rs:OBJECT_BAND
+STRATUM_PITCH = 2 * FLOOR_HEIGHT  # procscape-layout/src/strata.rs:STRATUM_PITCH
+HORIZON_PITCHES = 3.0  # procscape-layout/src/strata.rs:HORIZON_PITCHES
+DECK_PITCHES = 2.0  # procscape-layout/src/strata.rs:DECK_PITCHES
+HORIZON_CLEARANCE = 2.0  # procscape-layout/src/strata.rs:HORIZON_CLEARANCE
+# Order mirrored from procscape-layout/src/strata.rs Stratum::ALL, not checked by drift.py (#58).
+STRATUM_NAMES = [  # procscape-layout/src/strata.rs:fn name
+    "sky", "horizon", "ground", "machine", "storage", "bedrock",
+]
+STRATUM_HOLDS = [  # procscape-layout/src/strata.rs:fn holds
+    "remote endpoints", "network interfaces", "processes", "cores, memory, device nodes",
+    "disks, filesystems", "firmware, EFI variables, TPM",
+]
+# Mirrored from procscape/src/strata.rs fn drawn, not checked by drift.py: only the ground's
+# objects are drawn.
+DRAWN = {"ground"}
+NOT_DRAWN_TEXT = ["not yet drawn"]  # procscape/src/strata.rs:NOT_DRAWN[]
+NOT_DRAWN = NOT_DRAWN_TEXT[0]
+# The neutral for what no category classifies: the strata frame, and ADR-303's terminals.
+STEEL = "#9aa6b2"  # procscape/src/palette.rs:STEEL
+PLATE_ALPHA = 0.04  # procscape/src/strata.rs:PLATE_ALPHA
+STRATUM_FONT = 14.0  # procscape/src/labels.rs:STRATUM_FONT
+STRATUM_EDGE = 12.0  # procscape/src/labels.rs:STRATUM_EDGE_PX
+STRATA_DIM = "#666666"  # procscape/src/strata.rs:fn legend_rows/from_gray(grey)
+STRATA_NOTE_FONT = 10.0  # procscape/src/strata.rs:NOTE_FONT
+
+# ------------------------------------------------------------ the inspector (ADR-309)
+
+INSPECT_GAP = 40.0  # procscape/src/inspector/place.rs:GAP_PX
+INSPECT_EDGE = 12.0  # procscape/src/inspector/place.rs:EDGE_PX
+INSPECT_CLEAR = 8.0  # procscape/src/inspector/place.rs:CLEAR_PX
+HAIRLINE_TAIL = 10.0  # procscape/src/inspector/place.rs:TAIL_PX
+HAIRLINE_LAND = 14.0  # procscape/src/inspector/mod.rs:LAND_PT
+HAIRLINE_WIDTH = 1.5  # procscape/src/inspector/mod.rs:LEADER_WIDTH
+HAIRLINE_ALPHA = 0.9  # procscape/src/inspector/mod.rs:LEADER_ALPHA
+HAIRLINE_DOT = 3.0  # procscape/src/inspector/mod.rs:DOT_RADIUS
+HAIRLINE_DASH = 4.0  # procscape/src/inspector/mod.rs:DASH_PT
+HAIRLINE_DASH_GAP = 3.0  # procscape/src/inspector/mod.rs:DASH_GAP_PT
+HAIRLINE_ARROW = 9.0  # procscape/src/inspector/mod.rs:ARROW_PT
+PANEL_WIDTH = 300.0  # procscape/src/details.rs:PANEL_WIDTH
+# Mirrored from procscape/src/inspector/mod.rs DOCK_KEY, not checked by drift.py.
+DOCK_KEY = "I"
+
 # ------------------------------------------------------------ the sheets' own look
 
 PAGE = BACKGROUND
@@ -163,6 +245,6 @@ DIM = "#8a9aa8"
 LEADER = "#5f7584"
 FLOOR = "#08151d"  # lighter than the viewer's floor, so the plan reads on the page
 FONT = "DejaVu Sans, Verdana, sans-serif"
-# Light on each visible face, as a factor in linear light: the key light follows the
-# camera, which looks more at +z faces than at +x faces from the default orbit.
+# Light on each visible face, as a factor in linear light: from the default orbit the
+# sun lights +z faces and the weaker fill opposite it lights +x faces.
 TOP_LIGHT, Z_LIGHT, X_LIGHT = 1.0, 0.72, 0.5

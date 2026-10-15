@@ -2,7 +2,8 @@
 
 import math
 from .values import (
-    CAT, DIM, EDGE_SHADE, LIFT, PANEL, PANEL_EDGE, PITCH, STUB, TEXT, TOP_LIGHT, X_LIGHT, Z_LIGHT,
+    CAT, DIM, EDGE_SHADE, LIFT, PANEL, PANEL_EDGE, PITCH, STEEL, STUB, TEXT, TOP_LIGHT, X_LIGHT,
+    Z_LIGHT,
 )
 from .colour import bus_colour, bus_ink, lit
 from .svg import Svg, View, num
@@ -12,7 +13,6 @@ from .kit import REF
 
 
 UNPLACED_STUB = "#5d6873"
-STEEL = "#9aa6b2"
 CLOUD = "#8a95a0"
 
 

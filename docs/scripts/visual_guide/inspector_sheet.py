@@ -1,171 +1,321 @@
-"""ADR-307's concept sheet: an inspector panel that follows its object, tied to the geometry by
-#40's hairline callouts, on a tower's card, at a cloud vertex, and in the page inspector."""
+"""The Inspector sheet: the selected object's panel beside it, joined by a hairline (ADR-309),
+showing only what the viewer builds: a tower's panel, a terminal's panel, the leader's shape,
+a hidden or departed object, docking, and labels giving way."""
 
-from .values import CAT, DIM, GRID, LEGEND_EDGE, LEGEND_FILL, ROLE, TEXT
-from .colour import bus_colour, card_colour, lit
-from .svg import Svg, View, callout, frame, header, num
-from .model import Tower, sample_map, scene, trunk_width
-from .draw import band, draw_tower
-from .kit import REF, card_point
-from .solids import STEEL, ball, beam_path, beam_width, callout40, cloud, hairline, panel, vertex
-from .adr_sheets import portal
+import math
+from .values import (
+    CAT, DIM, DOCK_KEY, GRID, HAIRLINE_ALPHA, HAIRLINE_ARROW, HAIRLINE_DASH, HAIRLINE_DASH_GAP,
+    HAIRLINE_DOT, HAIRLINE_LAND, HAIRLINE_TAIL, HAIRLINE_WIDTH, INSPECT_CLEAR, INSPECT_EDGE,
+    INSPECT_GAP, LABEL_FONT, PAGE, PANEL_EDGE, PANEL_WIDTH, TEXT, SELECTION, LIFT, BAND_HEIGHT,
+)
+from .svg import Svg, View, callout, frame, g, header, num, pct, text_width, wrap
+from .model import Tower, at, sample_map, scene, via_trays
+from .draw import Route, draw_scene
+from .kit import REF, rows_layout
+from .terminal_sheets import draw_terminals
 
-
-def card_panel(svg, v, t, card, x, y, side_note=None):
-    """A card's inspector beside the tower, its callout from the card's +z face."""
-    rows = [("object", "libc.so.6"), ("role", "code + read-only"), ("size", "2.1 MiB"),
-            ("address", "7f3a…2000–7f3a…3a00"), ("resident", "1.4 MiB")]
-    colour = CAT[t.category]
-    h = panel(svg, x, y, 250, "card · claude", rows, colour, foot="maps, read 0.4 s ago")
-    callout40(svg, card_point(v, t, card, "z", 0.5, 0.5), (x, y + 26), 250, colour)
-    return h
-
-
-def endpoint_panel(svg, anchor, x, y):
-    rows = [("protocol", "tcp"), ("address", "203.0.113.7"), ("port", "443"),
-            ("processes", "claude ×3, firefox ×1"), ("cloud", "port 443")]
-    h = panel(svg, x, y, 250, "endpoint", rows, STEEL, foot="/proc/PID/net/tcp, scan 2 s ago")
-    callout40(svg, anchor, (x, y + 26), 250, STEEL)
-    return h
+# Sheet pixels per logical pixel of the viewer, for panels and hairlines.
+K = 0.8
+INK = CAT["network"]
+WINDOW = "#1b1b1b"
+TITLE_BAR = 26
+ROW = 17
 
 
-def overview(svg, y):
-    v = View(svg, 380, y + 420, 11)
-    v.floor(-6, -6, 16, 8, 2.4)
-    ts = scene([Tower(0, 0, "shell & dev", sample_map(11, 6), "claude"),
-                Tower(9.6, 0, "apps", sample_map(5, 9), "konsole")], REF)
-    band(v, [(ts[0].x + ts[0].half, ts[0].port_y, 0), (4.6, ts[0].port_y, 0), (4.6, 0.15, 0),
-             (ts[1].x - ts[1].half - 0.4, 0.15, 0), (ts[1].x - ts[1].half - 0.4, ts[1].port_y, 0),
-             (ts[1].x - ts[1].half, ts[1].port_y, 0)], bus_colour("apps"), "vertical", arrows="two", rounded=False)
-    for t in ts:
-        draw_tower(v, t)
-    t = ts[0]
-    path = beam_path(t, t.port_y + 18)
-    band(v, path, bus_colour("shell & dev"), "dots", beam_width(3), lanes=3, rounded=False)
-    spot_x, spot = path[-1][0], path[-1][2]
-    origin = (-6.0, 1.0)
-    cloud(v, [(0, 0), (1, 0), (1, 1)], 26, origin=origin)
-    ends = [vertex((0, 0), 2, 2, origin), vertex((1, 0), 1, 3, origin), vertex((1, 1), 3, 1, origin)]
-    for ex, ez in ends:
-        hairline(v, (spot_x, t.port_y + 18, spot), (ex, 26, ez), CAT["shell & dev"])
-        ball(v, ex, 26, ez, 0.35, STEEL)
-    card_panel(svg, v, t, t.cards[3], 620, y + 330)
-    ex, ez = ends[1]
-    endpoint_panel(svg, v.p(ex, 26.5, ez), 620, y + 90)
-    # hover: the header line only, on the terminal bus
-    hx, hy = v.p(4.6, 0.2, 0)
-    svg.add(f'<rect x="{num(hx - 150, 1)}" y="{num(hy + 50, 1)}" width="170" height="24" rx="3" '
-            f'fill="{LEGEND_FILL}" stroke="{LEGEND_EDGE}"/>')
-    svg.text(hx - 140, hy + 66, "terminal · konsole ↔ claude", 11, CAT["apps"])
-    callout40(svg, (hx, hy), (hx + 20, hy + 50), -0.1, CAT["apps"])
-    svg.text(950, y + 120, "A click opens the whole panel; hover shows only its", 12)
-    svg.text(950, y + 138, "header line. One panel follows the last click; up to four", 12)
-    svg.text(950, y + 156, "more stay pinned, and any can dock to the window's side.", 12)
-    svg.text(950, y + 196, "Every panel: header with the legend icon and the", 12, DIM)
-    svg.text(950, y + 214, "stratum; facts, label left and value right; relations,", 12, DIM)
-    svg.text(950, y + 232, "each a link to the object at its other end; and a", 12, DIM)
-    svg.text(950, y + 250, "source line naming the read and its age.", 12, DIM)
+def hairline_points(anchor, landing):
+    """#40's leader as inspector/place.rs `leader` runs it, in sheet pixels."""
+    (ax, ay), (lx, ly) = anchor, landing
+    dx, dy = lx - ax, ly - ay
+    across, rise = abs(dx), abs(dy)
+    tail = HAIRLINE_TAIL * K
+    run = rise if rise <= across - tail else rise * math.tan(math.radians(30))
+    if run + tail > across:
+        return [anchor, landing]
+    sx = 1 if dx > 0 else -1
+    bend = (ax + sx * tail, ay)
+    return [anchor, bend, (bend[0] + sx * run, ly), landing]
 
 
-def callout_row(svg, y):
-    """#40's leader, enlarged, with its parts named."""
-    ax, ay = 230, y + 200
-    lx, ly = 420, y + 110
-    svg.add(f'<rect x="{lx}" y="{ly - 26}" width="260" height="70" rx="3" fill="{LEGEND_FILL}" '
-            f'stroke="{LEGEND_EDGE}"/>')
-    svg.text(lx + 24, ly - 8, "card · claude", 12, CAT["shell & dev"], weight="bold")
-    svg.add(f'<rect x="{lx + 8}" y="{ly - 17}" width="10" height="10" fill="{CAT["shell & dev"]}"/>')
-    callout40(svg, (ax, ay), (lx, ly), 260, CAT["shell & dev"])
-    callout(svg, (ax, ay), (60, y + 250), "the dot, on the anchor")
-    callout(svg, (ax + 5, ay), (300, y + 250), "a short horizontal tail")
-    callout(svg, (lx - (ay - ly) / 2, (ay + ly) / 2), (500, y + 220), "a run at 45° (or 60°)")
-    callout(svg, (lx + 200, ly), (720, y + 250), "the landing: under the panel's header")
-    svg.text(60, y + 290, "1 px, the object's colour at reduced opacity; placed with labels by labels.rs, so leaders "
-             "neither cross nor cover labels (#40).", 12, DIM)
-    # anchors per geometry
-    svg.text(820, y + 76, "Anchors, read from the geometry every frame", 13, weight="bold")
-    rows = ["a card: the centre of its face nearest the camera", "a region in a card: its share of the card's height",
-            "a bus or beam: the centreline point nearest the click", "an endpoint: its cloud vertex",
-            "a terminal, device, core or gate: its top vertex or face", "a dais or slab: its top face's nearest corner"]
-    for i, r in enumerate(rows):
-        svg.text(830, y + 104 + i * 22, "· " + r, 12)
+def landing(rect, anchor):
+    """Where the hairline meets a panel (inspector/place.rs `landing`), in sheet pixels."""
+    x0, y0, x1, y1 = rect
+    ax, ay = anchor
+    land = HAIRLINE_LAND * K
+    level = max(min(ay, y1 - land), min(y0 + land, y1))
+    if ax < x0:
+        return (x0, level)
+    if ax > x1:
+        return (x1, level)
+    return (ax, y0 if ay < y0 else y1)
 
 
-def follow_row(svg, y):
-    """The dead zone, an anchor behind a tower, and an anchor that left the view."""
-    for k, (title, note) in enumerate((("dead zone", "the anchor moves inside the circle: the panel holds still"),
-                                       ("hidden", "the anchor is behind a tower: the hidden run is dashed"),
-                                       ("off the view", "the panel moves to the edge; its leader points where the object went"))):
-        x0 = 40 + k * 460
-        svg.text(x0, y + 74, title, 13, weight="bold")
-        svg.text(x0, y + 94, note, 11, DIM)
-        if k == 0:
-            svg.add(f'<circle cx="{x0 + 90}" cy="{y + 210}" r="22" fill="none" stroke="{GRID}" stroke-dasharray="3 3"/>')
-            svg.add(f'<circle cx="{x0 + 100}" cy="{y + 214}" r="2.4" fill="{TEXT}" fill-opacity="0.4"/>')
-            panel(svg, x0 + 190, y + 120, 200, "card · claude", [("size", "2.1 MiB")], CAT["shell & dev"])
-            callout40(svg, (x0 + 90, y + 210), (x0 + 190, y + 146), 200, CAT["shell & dev"])
-        elif k == 1:
-            v = View(svg, x0 + 130, y + 250, 8)
-            v.floor(-4, -4, 4, 4, 2)
-            hairline(v, (-1.5, 2, -1.5), (-1.5, 2, -1.5), STEEL)
-            ax, ay = v.p(-2.2, 3, -2.2)
-            t = scene([Tower(0, 0, "apps", sample_map(5, 6))], REF)[0]
-            draw_tower(v, t, label=False)
-            panel(svg, x0 + 230, y + 120, 180, "device · GPU", [("holders", "6")], CAT["graphics"])
-            callout40(svg, (ax, ay), (x0 + 230, y + 146), 180, CAT["graphics"], dashed_to=True)
+def hairline(svg, rect, anchor, colour=INK, hidden=False):
+    """A dot on the anchor and the leader to the panel, dashed with a hollow dot when hidden."""
+    pts = hairline_points(anchor, landing(rect, anchor))
+    d = " ".join(f"{num(x, 1)},{num(y, 1)}" for x, y in pts)
+    dash = f' stroke-dasharray="{g(HAIRLINE_DASH * K)} {g(HAIRLINE_DASH_GAP * K)}"' if hidden else ""
+    svg.add(f'<polyline points="{d}" fill="none" stroke="{colour}" stroke-opacity="{g(HAIRLINE_ALPHA)}" '
+            f'stroke-width="{g(HAIRLINE_WIDTH * K)}"{dash}/>')
+    r = HAIRLINE_DOT * K
+    fill = f'fill="none" stroke="{colour}" stroke-width="{g(HAIRLINE_WIDTH * K)}"' if hidden else f'fill="{colour}"'
+    svg.add(f'<circle cx="{num(anchor[0], 1)}" cy="{num(anchor[1], 1)}" r="{g(r)}" {fill}/>')
+
+
+def arrow(svg, at_, toward, colour=INK):
+    """The arrowhead at the window edge, pointing where the object went."""
+    (x, y), (ux, uy) = at_, toward
+    length = HAIRLINE_ARROW * K * 1.4
+    bx, by = x - ux * length, y - uy * length
+    px, py = -uy * length * 0.45, ux * length * 0.45
+    svg.add(f'<polygon points="{num(x, 1)},{num(y, 1)} {num(bx + px, 1)},{num(by + py, 1)} '
+            f'{num(bx - px, 1)},{num(by - py, 1)}" fill="{colour}"/>')
+
+
+def panel(svg, x, y, title, rows=(), notes=(), ports=(), button="dock", width=PANEL_WIDTH * K + 16):
+    """An inspector panel as egui draws it: the title with its close button, the dock button,
+    label-left rows, notes and listening ports. Returns its rectangle."""
+    h = TITLE_BAR + 22 + ROW * (len(rows) + len(ports)) + 15 * len(notes) + (18 if ports else 0) + 8
+    svg.add(f'<rect x="{num(x)}" y="{num(y)}" width="{num(width)}" height="{num(h)}" rx="4" fill="{WINDOW}" '
+            f'stroke="{PANEL_EDGE}"/>')
+    svg.add(f'<line x1="{num(x)}" y1="{num(y + TITLE_BAR)}" x2="{num(x + width)}" y2="{num(y + TITLE_BAR)}" '
+            f'stroke="{PANEL_EDGE}"/>')
+    svg.text(x + width / 2, y + 17, title, 12, TEXT, anchor="middle")
+    svg.text(x + width - 10, y + 17, "×", 13, DIM, anchor="middle")
+    bw = text_width(button, 10) + 8
+    svg.add(f'<rect x="{num(x + width - bw - 6)}" y="{num(y + TITLE_BAR + 5)}" width="{num(bw)}" height="14" '
+            f'rx="2" fill="#3c3c3c"/>')
+    svg.text(x + width - bw / 2 - 6, y + TITLE_BAR + 15, button, 10, TEXT, anchor="middle")
+    ry = y + TITLE_BAR + 34
+    for label, value in rows:
+        svg.text(x + 8, ry, label, 11, DIM)
+        svg.text(x + 82, ry, value, 11, TEXT)
+        ry += ROW
+    for note in notes:
+        svg.text(x + 8, ry, note, 10.5, DIM)
+        ry += 15
+    if ports:
+        svg.text(x + 8, ry + 2, "Listening ports", 10.5, DIM)
+        ry += 18
+        for proto, port, scope in ports:
+            svg.text(x + 8, ry, proto, 11, TEXT)
+            svg.text(x + 52, ry, port, 11, TEXT)
+            svg.text(x + 92, ry, scope, 11, DIM)
+            ry += ROW
+    return (x, y, x + width, y + h)
+
+
+def outline_of(v, t):
+    """The tower's box as projected: the bounds of its eight corners on the sheet."""
+    h = t.box_width / 2
+    pts = [v.p(t.x + sx * h, y, t.z + sz * h) for sx in (-1, 1) for sz in (-1, 1) for y in (0, t.top)]
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def dotted_rect(svg, rect, colour=DIM):
+    x0, y0, x1, y1 = rect
+    svg.add(f'<rect x="{num(x0)}" y="{num(y0)}" width="{num(x1 - x0)}" height="{num(y1 - y0)}" fill="none" '
+            f'stroke="{colour}" stroke-width="0.8" stroke-dasharray="2 3"/>')
+
+
+PROCESS_ROWS = [("PID", "790"), ("Parent", "1"), ("User", "root (0)"), ("State", "S (sleeping)"),
+                ("Threads", "13"), ("Resident", "6.4 MiB")]
+
+
+def tower_frame(svg, top):
+    """A selected tower and its panel, with the measures that place it."""
+    frame(svg, 16, top, 968, 520, "A selected tower's panel",
+          "Selecting a tower opens its process's details beside it. The panel stands off the tower's "
+          "outline on screen, on the side with the most room, and the hairline ends on the centre of the lid.")
+    towers = scene([Tower(*at(0, 0), "network", sample_map(5, 10), "sshd"),
+                    Tower(*at(1, 0), "services", sample_map(3, 6), "cron")], REF)
+    t = towers[0]
+    v = View(svg, 250, top + 330, 13)
+    r = 20.0
+    svg.clip(17, top + 50, 966, 469)
+    draw_scene(v, towers, selected=t, floor=(t.x - 8, t.z - 8, t.x + r, t.z + r, 4.8))
+    svg.unclip()
+    anchor = v.p(t.x, t.top, t.z)
+    o = outline_of(v, t)
+    dotted_rect(svg, o)
+    x = o[2] + INSPECT_GAP * K
+    rect = panel(svg, x, anchor[1] - HAIRLINE_LAND * K, "sshd · 790", PROCESS_ROWS,
+                 notes=["… command line, memory and sockets as SPEC §15 lists them"])
+    hairline(svg, rect, anchor)
+    gap_y = rect[3] + 18
+    svg.add(f'<line x1="{num(o[2])}" y1="{num(gap_y)}" x2="{num(x)}" y2="{num(gap_y)}" stroke="{DIM}"/>')
+    svg.text((o[2] + x) / 2, gap_y + 14, f"{g(INSPECT_GAP)} px", 11, DIM, anchor="middle")
+    callout(svg, (o[0], o[3]), (40, top + 440),
+            wrap(f"the tower's outline on screen, its box as projected: the panel keeps {g(INSPECT_CLEAR)} px "
+                 "clear of it", 220, 12))
+    callout(svg, anchor, (40, top + 100),
+            wrap(f"a {g(HAIRLINE_DOT)} px dot on the centre of the lid, the anchor, read from the tower as "
+                 "drawn each frame", 200, 12))
+    callout(svg, (rect[0], rect[1] + HAIRLINE_LAND * K), (770, top + 110),
+            wrap(f"the header stands level with the anchor: the hairline lands {g(HAIRLINE_LAND)} pt below "
+                 "the panel's top", 190, 12))
+    callout(svg, ((anchor[0] + rect[0]) / 2, anchor[1]), (380, top + 90),
+            wrap(f"{g(HAIRLINE_WIDTH)} px in the process's category colour at {pct(HAIRLINE_ALPHA)}", 200, 12))
+
+
+def terminal_row(svg, y):
+    t = scene([Tower(0.0, 0.0, "network", sample_map(5, 4), "sshd")], REF)[0]
+    v = View(svg, 190, y + 150, 13)
+    v.floor(-4.0, -3.0, 5.5, 6.5, 2.0)
+    draw_scene(v, [t], selected=t, labels=False)
+    placed = draw_terminals(v, t, [("listening", 2, ["inet"])], labels=False)
+    (_, _, _), x, size, far = placed[0]
+    anchor = v.p(x, size[1], far - size[2] / 2)
+    o = outline_of(v, t)
+    # Kept inside the window, the panel stands higher than the anchor, which it lands level with.
+    rect = panel(svg, max(o[2], anchor[0]) + INSPECT_GAP * K, y + 60,
+                 "listening port · sshd · 790", [("Sockets", "2"), ("By kind", "2 inet")],
+                 notes=["Descriptors read in the last scan."],
+                 ports=[("tcp", "22", "any address"), ("tcp6", "22", "any address")])
+    hairline(svg, rect, anchor)
+    svg.lines(rect[2] + 24, y + 80, [
+        "a click on an end-piece selects its process,",
+        "outlined as a tower click would,",
+        "and opens that terminal's own panel",
+        "the hairline ends on the top of the end-piece",
+        "the panel keeps off the end-piece and its tower",
+        "it shows the class's count from the last scan,",
+        "by kind, and a listening one's ports; held at",
+        "its last count, it shows none and says so",
+    ], 12, TEXT, lead=18)
+
+
+def bus_row(svg, y):
+    """A selected bus: its route in the selection colour, its panel tied to the clicked point."""
+    a, b = scene([Tower(0, 0, "message bus", sample_map(19, 4), "dbus-broker"),
+                  Tower(9.6, 6.5, "network", sample_map(41, 5), "sshd")], REF)
+    r = Route(via_trays(a, b, [(4.8, 0), (4.8, 6.5)]), "message bus", "unix socket")
+    r.colour = SELECTION
+    v = View(svg, 150, y + 120, 9)
+    v.floor(-3.5, -3.5, 13.1, 10.0, 4.8)
+    draw_scene(v, [a, b], [r], labels=False)
+    anchor = v.p(4.8, LIFT + BAND_HEIGHT / 2, 1.5)
+    rect = panel(svg, 260, y + 72,
+                 "unix socket · 783 ↔ 790",
+                 [("Kind", "unix socket"), ("End", "dbus-broker · 783"), ("End", "sshd · 790"),
+                  ("Direction", "both ways"), ("Relation", "confirmed by the kernel")], width=230)
+    hairline(svg, rect, anchor, colour=CAT["message bus"])
+    svg.lines(rect[2] + 24, y + 70, [
+        "a click on a bus selects it where it was",
+        "clicked; its route turns the selection colour",
+        "port to port, and its panel opens beside any",
+        "process's panel, tied to that point",
+        "where several buses run, as in a trunk, the",
+        "panel lists them all by kind and shared end,",
+        "highlights them all, and a text box narrows",
+        "the list; choosing one shows and highlights it",
+    ], 12, TEXT, lead=18)
+
+
+def leader_row(svg, y):
+    cases = [
+        ("level", (60, y + 150), (200, y + 150)),
+        ("45°", (290, y + 170), (450, y + 110)),
+        ("60°", (540, y + 200), (620, y + 90)),
+        ("straight", (760, y + 220), (780, y + 120)),
+    ]
+    for name, a, l in cases:
+        rect = (l[0], l[1] - HAIRLINE_LAND * K, l[0] + 60, l[1] + 30) if name != "straight" else \
+            (l[0] - 40, l[1] - 50, l[0] + 40, l[1])
+        svg.add(f'<rect x="{num(rect[0])}" y="{num(rect[1])}" width="{num(rect[2] - rect[0])}" '
+                f'height="{num(rect[3] - rect[1])}" rx="3" fill="{WINDOW}" stroke="{PANEL_EDGE}"/>')
+        hairline(svg, rect, a)
+        svg.text((a[0] + rect[2]) / 2, y + 240, name, 12, DIM, anchor="middle")
+
+
+def hidden_row(svg, y):
+    towers = scene([Tower(*at(0, 0), "network", sample_map(5, 10), "sshd"),
+                    Tower(*at(0, 0), "apps", sample_map(9, 30), "firefox")], REF)
+    back, front = towers
+    front.x, front.z = back.x + 3.5, back.z + 3.5
+    v = View(svg, 150, y + 175, 9)
+    draw_scene(v, [back, front], selected=back, labels=False)
+    anchor = v.p(back.x, back.top, back.z)
+    rect = panel(svg, 300, anchor[1] - 40, "sshd · 790", PROCESS_ROWS[:2], width=150)
+    hairline(svg, rect, anchor, hidden=True)
+    svg.text(40, y + 248, "a tower between the camera and the anchor: dashed, the dot hollow", 11, DIM)
+    wx0, wy0, wx1, wy1 = 560, y + 60, 940, y + 230
+    svg.add(f'<rect x="{wx0}" y="{wy0}" width="{wx1 - wx0}" height="{wy1 - wy0}" fill="{PAGE}" stroke="{GRID}"/>')
+    edge = INSPECT_EDGE * K
+    rect = panel(svg, wx0 + edge + 40, wy0 + 40, "sshd · 790", PROCESS_ROWS[:2], width=150)
+    tip = (wx0 + edge, wy0 + 40 + HAIRLINE_LAND * K)
+    svg.add(f'<line x1="{num(rect[0])}" y1="{num(tip[1])}" x2="{num(tip[0])}" y2="{num(tip[1])}" stroke="{INK}" '
+            f'stroke-opacity="{g(HAIRLINE_ALPHA)}" stroke-width="{g(HAIRLINE_WIDTH * K)}"/>')
+    arrow(svg, tip, (-1, 0))
+    svg.text(wx0, y + 248, "out of view: the panel at the window's edge, an arrowhead toward the object",
+             11, DIM)
+
+
+def dock_row(svg, y):
+    wx0, wy0, ww, wh = 60, y + 60, 400, 225 * 0.75
+    svg.add(f'<rect x="{wx0}" y="{wy0}" width="{ww}" height="{num(wh)}" fill="{PAGE}" stroke="{GRID}"/>')
+    edge = INSPECT_EDGE * K
+    rect = panel(svg, wx0 + ww - edge - 150, wy0 + edge, "sshd · 790", PROCESS_ROWS[:3], button="float",
+                 width=150)
+    anchor = (wx0 + 110, wy0 + 120)
+    svg.add(f'<rect x="{num(anchor[0] - 8)}" y="{num(anchor[1])}" width="16" height="30" fill="{INK}" '
+            f'fill-opacity="0.6"/>')
+    hairline(svg, rect, anchor)
+    svg.lines(520, y + 90, [
+        f"{DOCK_KEY}, or the panel's dock button, docks it at the",
+        f"window's top right, {g(INSPECT_EDGE)} px in, where the details stood",
+        "before; the hairline stays",
+        f"{DOCK_KEY} again, or float, stands it beside its object",
+        "the key does nothing while flying",
+    ], 12, TEXT, lead=18)
+
+
+def labels_row(svg, y):
+    rect = panel(svg, 300, y + 70, "sshd · 790", PROCESS_ROWS[:4], width=200)
+    for name, x, ly, kept in (("polkitd", 120, y + 120, True), ("cron", 300, y + 130, False),
+                              ("firefox", 560, y + 150, True), ("dbus-broker", 500, y + 196, False)):
+        w = text_width(name, LABEL_FONT)
+        if kept:
+            svg.text(x, ly, name, LABEL_FONT, CAT["services"], anchor="middle")
         else:
-            svg.add(f'<rect x="{x0}" y="{y + 110}" width="400" height="170" fill="none" stroke="{GRID}"/>')
-            panel(svg, x0 + 210, y + 150, 180, "endpoint", [("port", "443")], STEEL)
-            svg.add(f'<line x1="{x0 + 300}" y1="{y + 150}" x2="{x0 + 330}" y2="{y + 112}" stroke="{STEEL}"/>')
-            svg.add(f'<polygon points="{x0 + 333},{y + 108} {x0 + 322},{y + 114} {x0 + 331},{y + 120}" fill="{STEEL}"/>')
-            svg.text(x0 + 340, y + 106, "↗ above the view", 11, DIM)
-
-
-def page_row(svg, y):
-    """The page inspector: a region row calls out its place on its card."""
-    v = View(svg, 230, y + 230, 13)
-    v.floor(-3.5, -3.5, 3.5, 3.5, 3.5)
-    t = scene([Tower(0, 0, "shell & dev", sample_map(11, 6), "claude")], REF)[0]
-    draw_tower(v, t)
-    card = next(c for c in t.cards[1:] if len(c.stripes) >= 4)
-    px, py = 560, y + 70
-    svg.add(f'<rect x="{px}" y="{py}" width="560" height="200" rx="3" fill="{LEGEND_FILL}" stroke="{LEGEND_EDGE}"/>')
-    svg.text(px + 12, py + 20, "claude · memory (docked process inspector)", 12, CAT["shell & dev"], weight="bold")
-    rows = [("55d1…4000", "claude", "read-only", "64 KiB"), ("55d1…5000", "[heap]", "heap", "4 MiB"),
-            ("7f3a…0000", "libc.so.6", "read-only", "268 KiB"), ("7f3a…2000", "libc.so.6", "code", "2.1 MiB"),
-            ("7f3a…3a00", "libc.so.6", "writable", "48 KiB"), ("7ffd…e000", "[stack]", "stack", "132 KiB")]
-    for i, (addr, obj, role, size) in enumerate(rows):
-        yy = py + 50 + i * 22
-        if i == 3:
-            svg.add(f'<rect x="{px + 4}" y="{yy - 15}" width="552" height="20" fill="{lit(ROLE["code"], 0.25)}"/>')
-        svg.add(f'<rect x="{px + 12}" y="{yy - 10}" width="10" height="10" fill="{card_colour(role, "shell & dev")}"/>')
-        for col, text in ((30, addr), (170, obj), (300, role), (470, size)):
-            svg.text(px + col, yy, text, 11, TEXT)
-    total = sum(n for _, _, n in card.stripes)
-    below = sum(n for _, _, n in card.stripes[:1])
-    up = (below + card.stripes[1][2] / 2) / total
-    callout40(svg, card_point(v, t, card, "z", up, 0.6), (px, py + 50 + 3 * 22 - 4), -0.1, CAT["shell & dev"])
-    svg.text(px, y + 296, "The leader ends on the region's stripe as drawn, from its slot and stripe, not its "
-             "address share; a click pins the row.", 12, DIM)
+            svg.add(f'<rect x="{num(x - w / 2 - 2)}" y="{num(ly - 12)}" width="{num(w + 4)}" height="15" '
+                    f'fill="none" stroke="{DIM}" stroke-dasharray="2 2"/>')
+    svg.lines(620, y + 100, [
+        "the panel is placed before every label and",
+        "never dropped; a label it would cover is not",
+        "drawn (dashed here), the selected tower's too",
+        "the hairline may cross a label",
+    ], 12, TEXT, lead=18)
 
 
 def sheet_inspector():
-    svg = Svg(1440, 1570)
-    header(svg, "ADR-307 concept sheet: one inspector for every object", [
-        "Inspecting opens a panel in screen space that stays beside its object, joined to the exact geometry by "
-        "#40's hairline callouts. The same panel serves a card, a bus, an endpoint, a device and the page inspector."])
-    y = 84
-    frame(svg, 16, y, 1408, 520, "Two panels following their objects, and a hover",
-          "A card of claude's tower, and the endpoint its beam reaches; hovering the terminal bus shows a header line.")
-    overview(svg, y)
-    y += 532
-    frame(svg, 16, y, 1408, 320, "The callout", "Issue #40's leader, its parts named, and where it attaches.")
-    callout_row(svg, y)
-    y += 332
-    frame(svg, 16, y, 1408, 300, "Following, hiding and leaving the view", None)
-    follow_row(svg, y)
-    y += 312
-    frame(svg, 16, y, 1408, 310, "The page inspector",
-          "The process inspector's memory section: a region row calls out its place on its card.")
-    page_row(svg, y)
+    svg = Svg(1000, 2000)
+    header(svg, "Inspector", [
+        "The selected object's panel stands beside it in screen space, moves with it as the camera moves, "
+        "and is joined to it by a hairline that ends where the object is drawn (ADR-309). A tower, a "
+        "terminal and a bus each open their own panel, and a bus's stands open beside a process's (ADR-311).",
+        "The memory slice's panel comes next, decided in ADR-311 as a panel tied to its stripe and to the "
+        "process's panel."])
+    tower_frame(svg, 134)
+    rows = rows_layout(svg, 666, [
+        ("A terminal's panel", "A click on a terminal's end-piece selects its process and opens the "
+         "terminal's panel, its hairline on the top of the end-piece."),
+        ("A bus's panel", "A click on a bus selects it at the point clicked, turns its route the "
+         "selection colour, and opens its panel there, beside the process's."),
+        ("The leader", f"#40's leader: a {g(HAIRLINE_TAIL)} px level tail out of the anchor, a run at 45°, or "
+         "at 60° where 45° would overshoot, then a level landing on the panel's side, level with the anchor "
+         "but no higher than the header; too steep for 60°, a straight line."),
+        ("Hidden and out of view", "The panel stays when the object is hidden, and waits at the window's "
+         "edge when it leaves the view."),
+        ("Docked", "Docking puts the panel back where the details panel stood; it keeps its hairline."),
+        ("Labels give way", "No label is drawn over the panel."),
+    ], h=258)
+    terminal_row(svg, next(rows))
+    bus_row(svg, next(rows))
+    leader_row(svg, next(rows))
+    hidden_row(svg, next(rows))
+    dock_row(svg, next(rows))
+    y = next(rows)
+    labels_row(svg, y)
+    svg.h = y + 258 + 16
     return svg

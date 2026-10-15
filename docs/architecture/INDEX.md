@@ -26,6 +26,7 @@ _Reading /proc, state, deltas, the collector's limits_
 | ADR | Title | Status |
 |-----|-------|--------|
 | [ADR-200](./collector/ADR-200-relations-pair-sockets-pipes-and-shared-memory-by-kernel-object-and-travel-as-process-pairs.md) | Relations pair sockets, pipes and shared memory by kernel object and travel as process pairs | accepted |
+| [ADR-201](./collector/ADR-201-the-relations-scan-classifies-descriptors-by-link-text-pairs-only-what-is-unambiguous-and-bounds-every-step.md) | The relations scan classifies descriptors by link text, pairs only what is unambiguous, and bounds every step | proposed |
 | [ADR-202](./collector/ADR-202-relations-reach-remote-endpoints-and-held-device-nodes.md) | Relations reach remote endpoints and held device nodes | proposed |
 
 ## Viewer
@@ -41,6 +42,13 @@ _Layout, rendering, interaction_
 | [ADR-305](./viewer/ADR-305-landscape-catalog-every-object-type-s-stratum-form-and-source.md) | Landscape catalog: every object type's stratum, form and source | proposed |
 | [ADR-306](./viewer/ADR-306-graphics-style-of-the-knowledge-graph-system-web-front-end.md) | Graphics style of the knowledge-graph-system web front end | proposed |
 | [ADR-307](./viewer/ADR-307-inspecting-any-object-opens-a-panel-that-follows-it-tied-to-its-geometry-by-hairline-callouts.md) | Inspecting any object opens a panel that follows it, tied to its geometry by hairline callouts | proposed |
+| [ADR-308](./viewer/ADR-308-the-strata-frame-marks-each-stratum-s-level-empty-until-its-objects-are-drawn.md) | The strata frame marks each stratum's level, empty until its objects are drawn | proposed |
+| [ADR-309](./viewer/ADR-309-a-selected-object-s-panel-follows-it-tied-to-its-geometry-by-a-hairline.md) | A selected object's panel follows it, tied to its geometry by a hairline | accepted |
+| [ADR-310](./viewer/ADR-310-one-control-panel-of-window-shades-the-legend-s-rows-become-toggles-each-control-one-state-with-three-routes-in.md) | One control panel of window shades: the legend's rows become toggles, each control one state with three routes in | accepted |
+| [ADR-311](./viewer/ADR-311-inspector-panels-hold-a-slot-per-kind-a-part-s-panel-ties-to-its-parent-s-an-independent-object-s-stands-alone.md) | Inspector panels hold a slot per kind: a part's panel ties to its parent's, an independent object's stands alone | accepted |
+| [ADR-312](./viewer/ADR-312-camera-moves-name-a-desired-pose-for-one-pursuer-and-an-inspection-walk-moves-the-selection-along-relations.md) | Camera moves name a desired pose for one pursuer, and an inspection walk moves the selection along relations | accepted |
+| [ADR-313](./viewer/ADR-313-every-drawn-object-has-a-stable-identity-and-one-that-disappears-is-ghosted-then-revived-or-dropped.md) | Every drawn object has a stable identity, and one that disappears is ghosted, then revived or dropped | accepted |
+| [ADR-314](./viewer/ADR-314-buses-follow-desire-paths-hump-where-crossings-are-few-and-take-flight-levels-where-they-are-dense-change-height-on-a-lattice-of-grades-keep-out-of-other-towers-boxes-and-route-on-their-own-clock.md) | Buses follow desire paths, hump where crossings are few and take flight levels where they are dense, change height on a lattice of grades, keep out of other towers' boxes, and route on their own clock | accepted |
 
 ## Security
 _Privilege, exposure of other users' data, the local socket_
@@ -49,3 +57,4 @@ _Privilege, exposure of other users' data, the local socket_
 |-----|-------|--------|
 | [ADR-400](./security/ADR-400-other-users-maps-are-sent-raw-by-default-and-fully-concealed-on-request.md) | Other users' maps are sent raw by default and fully concealed on request | accepted |
 | [ADR-401](./security/ADR-401-another-user-s-process-is-one-this-user-could-not-read-without-privilege.md) | Another user's process is one this user could not read without privilege | accepted |
+| [ADR-402](./security/ADR-402-a-run-sees-what-its-privilege-sees-and-a-privileged-collector-serves-its-view-memory-included-only-to-the-viewer-it-was-started-for.md) | A run sees what its privilege sees, and a privileged collector serves its view, memory included, only to the viewer it was started for | accepted |

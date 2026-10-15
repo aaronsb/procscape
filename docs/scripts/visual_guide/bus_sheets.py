@@ -48,7 +48,7 @@ def sheet_buses():
         "running in trays along the gaps between cells. Its colour is the category of the process "
         "it leaves from, drawn toward the floor; its kind is a pattern along it in a lighter tone "
         "of that colour.",
-        "Buses appear in procscape --demo; the viewer does not yet draw relations from the collector."])
+        "The viewer draws the relations the collector reports; procscape --demo draws synthetic ones."])
     frame(svg, 16, 120, 968, 520, "Buses in the trays",
           "Four relations, one of each kind. Tray edges are drawn as faint rails.")
     ts, routes = bus_scene()
@@ -276,7 +276,8 @@ def sheet_direction():
     header(svg, "Direction marks", [
         "A single band shows which way its data runs with ArchiMate's arrowheads (ADR-302): filled, "
         "in a pale tone of the band's colour, on ground cleared of its pattern. A pipe points from "
-        "writer to reader; a socket carries pairs pointing apart; a shared resource and a trunk carry none."])
+        "writer to reader; a socket carries pairs pointing apart; a shared resource, an inferred relation "
+        "and a trunk carry none."])
     frame(svg, 16, 120, 968, 470, "Marks along the buses",
           "Four relations; marks sit along each band from its origin and never past an end.")
     ts, routes = direction_scene()
@@ -362,7 +363,7 @@ def sheet_direction():
 
     y += 246 + 12
     end = legend_strip(svg, y, "In the legend: under Buses",
-                       [(1, "Buses", [r for r in legend_groups()[3][2] if r[0] == "arrow"])], k=1.6, cols=2,
+                       [(1, "Buses", [r for r in legend_groups()[3][2] if r[0] in ("arrow", "inferred")])], k=1.6, cols=2,
                        note="Two rows show the marks as they appear from the default view: one head for a pipe, "
                             "a pair for a socket.")
     svg.h = end + 16

@@ -1,36 +1,51 @@
-//! Selecting a tower (SPEC §15).
+//! Selecting a tower, a terminal or a bus (SPEC §15, ADR-309, ADR-311).
 //!
 //! A left click whose pointer stays within 5 pixels of where it was pressed selects the
-//! nearest tower under the pointer; a drag orbits instead. A click on empty floor, or `Esc`
-//! while orbiting, clears the selection, and so does the selected process exiting. A press is
-//! dropped on any frame the camera flies or the pointer is over an egui area, so a click never
-//! reaches the scene through a panel or out of fly mode. Clicks, `Esc` and the dev socket all
-//! go through [`SelectRequest`], so they share one path.
-//!
-//! Picking tests the pointer's ray against each tower's box: its footprint by its widest box,
-//! from its floor to the top of its lid as drawn ([`Extent`]), wherever it stands now, so a
-//! tower on an upper floor or mid-glide picks where it is drawn. A box around the camera is
-//! skipped: the tower it belongs to is not drawn from inside. The ray passes through the
-//! translucent slabs of upper floors.
+//! nearest tower, terminal end-piece or bus under the pointer ([`pick`]); a drag orbits
+//! instead. A terminal selects its process with the terminal in [`Focus`], so its own panel
+//! opens (ADR-309). A bus is selected in a slot of its own ([`SelectedBus`], [`bus`]), at the
+//! point on its centreline the click was nearest, where its panel's hairline ends. Each
+//! [`Panel`] keeps its own selection, so the process's and the bus's panels stand open
+//! together (ADR-311, which amends ADR-309's one panel at a time). A click on empty floor
+//! clears every slot; `Esc` while orbiting closes one, the bus's before the process's; a
+//! panel's close button closes its own. The selected process exiting, or the selected bus's
+//! stretch no longer being routed, clears its slot. A press is dropped on any frame the
+//! camera flies or the pointer is over an egui area, so a click never reaches the scene
+//! through a panel or out of fly mode, and `Esc` is left alone while a panel has the
+//! keyboard. Clicks, `Esc`, the panels and the dev socket all go through [`SelectRequest`],
+//! so they share one path.
 //!
 //! The selected tower is outlined by a wireframe box a little larger than the tower. The
 //! outline is one retained gizmo built once; selecting moves and scales it. Retained gizmos
-//! draw regardless of [`Visibility`], so the outline is hidden by removing its [`Gizmo`],
-//! which happens only when the selection changes.
+//! draw regardless of [`Visibility`], so the outline is hidden by removing its [`Gizmo`], which
+//! happens only when the selection changes. The selected buses change colour along their
+//! whole routes ([`highlight`]).
 
 use bevy::{gizmos::retained::Gizmo, prelude::*};
-use bevy_egui::input::EguiWantsInput;
 use procscape_protocol::ProcessId;
 
 use crate::{
-    camera::{CameraControl, FlyCamera, OrbitCamera, not_flying},
+    buses::{
+        BusesRouted,
+        lines::{self, BusLines},
+    },
+    camera::{CameraControl, OrbitCamera, keyboard_free, not_flying},
     palette,
+    routes::{BusKey, Kind},
+    terminals::{Class, DrawnTerminals},
     towers::{Extent, FeedApplied, Tower},
 };
 
-/// Farthest the pointer may stray from where it was pressed, in logical pixels, for the press
-/// to count as a click rather than a drag.
-const CLICK_SLOP: f32 = 5.0;
+pub mod bus;
+pub mod highlight;
+mod pick;
+
+use bus::HeldBuses;
+pub(crate) use bus::bus_between;
+pub use bus::{BusSelection, SelectedBus};
+use pick::{Standing, Target, click, pixel_reach, target_at, terminal_selection};
+pub(crate) use pick::{enter, tower_box};
+
 /// How far the outline stands off the tower on every side.
 const OUTLINE_MARGIN: f32 = 0.3;
 /// How far the outline's base hovers above the tower's floor, so its bottom edges are never
@@ -43,45 +58,100 @@ const OUTLINE_WIDTH: f32 = 2.0;
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Selected(pub Option<Selection>);
 
-/// A selected process and the root entity of its tower.
+/// A selected process, the root entity of its tower, and what of it is inspected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Selection {
     /// The process.
     pub id: ProcessId,
     /// Its tower's root.
     pub root: Entity,
+    /// The object whose panel opens: the process's tower, or one of its terminals.
+    pub focus: Focus,
+}
+
+/// What the click that made a selection landed on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Focus {
+    /// The tower: the process's own panel.
+    #[default]
+    Process,
+    /// The process's terminal of this class: that terminal's panel.
+    Terminal(Class),
+}
+
+/// A panel slot: each holds its own selection, and its panel stands open beside the others'.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Panel {
+    /// The selected process, or one of its terminals ([`Selected`]).
+    Process,
+    /// The selected bus ([`SelectedBus`]).
+    Bus,
+}
+
+impl Panel {
+    /// Every slot, in the order their panels are placed and docked.
+    pub const ALL: [Self; 2] = [Self::Process, Self::Bus];
+    /// Every slot, in the order `Esc` closes them.
+    const ESCAPE: [Self; 2] = [Self::Bus, Self::Process];
 }
 
 /// A change to the selection.
 #[derive(Message, Debug, Clone, Copy, PartialEq)]
 pub enum SelectRequest {
-    /// Select the tower under this viewport point, in logical pixels, or clear the selection
-    /// when there is none.
+    /// Select the tower, terminal or bus under this viewport point, in logical pixels, in its
+    /// slot, or clear every slot when there is none.
     At(Vec2),
     /// Select the tower of the process with this PID; nothing changes when none stands.
     #[cfg_attr(not(feature = "dev"), allow(dead_code))] // only the dev socket selects by PID
     Pid(u32),
-    /// Clear the selection.
+    /// Select the terminal of this class of the process with this PID; nothing changes when
+    /// none is drawn.
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))] // only the dev socket selects by PID
+    Terminal(u32, Class),
+    /// Select the bus between the processes with these PIDs, in either order, of this kind or
+    /// else the first routed, tied at the middle of its route; nothing changes when none is
+    /// routed.
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))] // only the dev socket selects by PID
+    Bus(u32, u32, Option<Kind>),
+    /// Select this bus where the selected bus is tied, as a trunk's list in the bus's panel
+    /// does: the buses a trunk carries share its centreline there. Nothing changes when no
+    /// bus is selected or this one is not routed.
+    Carried(BusKey),
+    /// Close this panel, clearing its slot.
+    Close(Panel),
+    /// Close the first open panel in `Esc`'s order: the bus's before the process's.
+    Escape,
+    /// Clear every slot.
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))]
+    // a click on empty floor clears directly
     Clear,
 }
 
-/// The outline: a unit wireframe cube, drawn while its entity carries a [`Gizmo`].
+/// The tower outline: a unit wireframe cube, drawn while its entity carries a [`Gizmo`].
 #[derive(Component)]
 struct Outline(Handle<GizmoAsset>);
 
-/// Selection by click, `Esc` or request, and the outline.
+/// The systems that settle each frame's selection: whatever reads the selection as settled
+/// for the frame runs after them.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SelectionSettled;
+
+/// Selection by click, `Esc` or request, and the tower's outline.
 pub struct SelectPlugin;
 
 impl Plugin for SelectPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Selected>()
+            .init_resource::<SelectedBus>()
+            .init_resource::<HeldBuses>()
+            .init_resource::<DrawnTerminals>()
             .add_message::<SelectRequest>()
             .add_systems(Startup, spawn_outline)
             .add_systems(
                 Update,
                 (
                     // `Esc` while flying is the camera's: it leaves fly mode.
-                    clear_on_escape.run_if(not_flying),
+                    clear_on_escape.run_if(not_flying).run_if(keyboard_free),
                     click,
                     apply_requests,
                 )
@@ -91,118 +161,53 @@ impl Plugin for SelectPlugin {
                     .before(FeedApplied),
             )
             .add_systems(
+                Update,
+                (
+                    bus::follow_bus.run_if(
+                        resource_changed::<SelectedBus>.or_else(resource_changed::<BusLines>),
+                    ),
+                    // In the update that changes them, before bounds and visibility are
+                    // computed, so the highlight never misses a frame.
+                    highlight::highlight.run_if(
+                        resource_changed::<SelectedBus>.or_else(resource_changed::<BusLines>),
+                    ),
+                )
+                    .chain()
+                    .after(BusesRouted)
+                    .after(apply_requests)
+                    .in_set(SelectionSettled),
+            )
+            .add_systems(
                 PostUpdate,
                 outline.before(bevy::transform::TransformSystems::Propagate),
             );
     }
 }
 
-/// A left press in progress: where it started, and whether the pointer has strayed past
-/// [`CLICK_SLOP`] from there.
-#[derive(Default, Debug, PartialEq)]
-struct Press {
-    start: Option<Vec2>,
-    strayed: bool,
-}
-
-/// One frame of the left button and the pointer, as [`Press::step`] reads it.
-struct PointerFrame {
-    pressed: bool,
-    released: bool,
-    cursor: Option<Vec2>,
-    /// The camera flies, or the pointer is over egui.
-    blocked: bool,
-}
-
-impl Press {
-    /// Advances the press by one frame, returning where a click landed when this frame ends
-    /// one. A blocked frame drops the press, so its release clicks nothing.
-    fn step(&mut self, frame: &PointerFrame) -> Option<Vec2> {
-        if frame.blocked {
-            *self = Self::default();
-            return None;
-        }
-        if frame.pressed {
-            *self = Self {
-                start: frame.cursor,
-                strayed: false,
-            };
-        }
-        let start = self.start?;
-        // A pointer gone from the window has left the slop too.
-        if frame
-            .cursor
-            .is_none_or(|at| at.distance(start) > CLICK_SLOP)
-        {
-            self.strayed = true;
-        }
-        if frame.released {
-            let strayed = self.strayed;
-            *self = Self::default();
-            return (!strayed).then_some(start);
-        }
-        None
-    }
-}
-
-/// Turns a left press and release that stayed in place into a [`SelectRequest::At`].
-fn click(
-    buttons: Res<ButtonInput<MouseButton>>,
-    windows: Query<&Window>,
-    flying: Query<(), With<FlyCamera>>,
-    egui: Res<EguiWantsInput>,
-    mut press: Local<Press>,
-    mut requests: MessageWriter<SelectRequest>,
-) {
-    let frame = PointerFrame {
-        pressed: buttons.just_pressed(MouseButton::Left),
-        released: buttons.just_released(MouseButton::Left),
-        cursor: windows.iter().find_map(Window::cursor_position),
-        blocked: !flying.is_empty() || egui.wants_any_pointer_input(),
-    };
-    if let Some(at) = press.step(&frame) {
-        requests.write(SelectRequest::At(at));
-    }
-}
-
 fn clear_on_escape(keys: Res<ButtonInput<KeyCode>>, mut requests: MessageWriter<SelectRequest>) {
     if keys.just_pressed(KeyCode::Escape) {
-        requests.write(SelectRequest::Clear);
+        requests.write(SelectRequest::Escape);
     }
 }
 
-/// Where `ray` enters the box `lo..hi`, as a distance along it; `None` when it misses, or
-/// starts inside.
-fn enter(ray: Ray3d, lo: Vec3, hi: Vec3) -> Option<f32> {
-    let inverse = ray.direction.recip();
-    let a = (lo - ray.origin) * inverse;
-    let b = (hi - ray.origin) * inverse;
-    let near = a.min(b).max_element();
-    let far = a.max(b).min_element();
-    (near <= far && near >= 0.0).then_some(near)
-}
-
-/// The tower box `ray` enters first: each tower given by its key, its ground point and its
-/// size.
-fn pick<K>(ray: Ray3d, towers: impl IntoIterator<Item = (K, Vec3, Extent)>) -> Option<K> {
-    towers
-        .into_iter()
-        .filter_map(|(key, ground, size)| {
-            let half = Vec3::new(size.width * 0.5, 0.0, size.width * 0.5);
-            let lo = ground - half;
-            let hi = ground + half + Vec3::Y * size.height;
-            enter(ray, lo, hi).map(|t| (t, key))
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, key)| key)
-}
-
+#[allow(clippy::too_many_arguments)]
 fn apply_requests(
     mut requests: MessageReader<SelectRequest>,
     mut selected: ResMut<Selected>,
+    mut selected_bus: ResMut<SelectedBus>,
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
     towers: Query<(Entity, &Tower, &Extent, &GlobalTransform)>,
+    terminals: Res<DrawnTerminals>,
+    buses: Res<BusLines>,
+    mut clicks: Local<u32>,
+    mut held: ResMut<HeldBuses>,
 ) {
+    let standing = || -> Vec<Standing> {
+        towers
+            .iter()
+            .map(|(root, tower, size, t)| (root, tower.id, t.translation(), *size))
+            .collect()
+    };
     for request in requests.read() {
         let next = match *request {
             SelectRequest::At(at) => {
@@ -212,24 +217,110 @@ fn apply_requests(
                 let Ok(ray) = camera.viewport_to_world(view, at) else {
                     continue;
                 };
-                pick(
-                    ray,
-                    towers
-                        .iter()
-                        .map(|(root, tower, size, t)| ((root, tower.id), t.translation(), *size)),
-                )
-                .map(|(root, id)| Selection { id, root })
+                let per_px = pixel_reach(camera, view, at, ray);
+                match target_at(ray, per_px, &standing(), &terminals.0, &buses.0) {
+                    Some(Target::Bus(bus)) => {
+                        *clicks = clicks.wrapping_add(1);
+                        Some(Target::Bus(BusSelection {
+                            click: *clicks,
+                            ..bus
+                        }))
+                    }
+                    other => other,
+                }
             }
             SelectRequest::Pid(pid) => {
                 let Some((root, tower, ..)) = towers.iter().find(|(_, t, ..)| t.id.pid == pid)
                 else {
                     continue;
                 };
-                Some(Selection { id: tower.id, root })
+                Some(Target::Object(Selection {
+                    id: tower.id,
+                    root,
+                    focus: Focus::Process,
+                }))
+            }
+            SelectRequest::Terminal(pid, class) => {
+                let drawn = terminals
+                    .0
+                    .iter()
+                    .find(|t| t.id.pid == pid && t.class == class);
+                let Some(next) = drawn.and_then(|t| terminal_selection(&standing(), t.id, class))
+                else {
+                    continue;
+                };
+                Some(Target::Object(next))
+            }
+            SelectRequest::Bus(p, q, kind) => {
+                let Some(next) = bus_between(&buses.0, p, q, kind) else {
+                    continue;
+                };
+                *clicks = clicks.wrapping_add(1);
+                Some(Target::Bus(BusSelection {
+                    click: *clicks,
+                    ..next
+                }))
+            }
+            SelectRequest::Carried(key) => {
+                let (Some(current), Some(i)) = (selected_bus.0, buses.find(key)) else {
+                    continue;
+                };
+                Some(Target::Bus(BusSelection {
+                    key,
+                    at: lines::nearest(&buses.0[i], current.at),
+                    chosen: true,
+                    ..current
+                }))
+            }
+            SelectRequest::Close(panel) => {
+                close(panel, &mut selected, &mut selected_bus);
+                continue;
+            }
+            SelectRequest::Escape => {
+                escape(&mut selected, &mut selected_bus);
+                continue;
             }
             SelectRequest::Clear => None,
         };
-        selected.set_if_neq(Selected(next));
+        match next {
+            Some(Target::Object(s)) => {
+                selected.set_if_neq(Selected(Some(s)));
+            }
+            Some(Target::Bus(b)) => {
+                // What it holds on the routing the click was made on, before this frame's
+                // routing pass can move it.
+                held.set_if_neq(HeldBuses::of(Some(b), &buses));
+                selected_bus.set_if_neq(SelectedBus(Some(b)));
+            }
+            None => {
+                for panel in Panel::ALL {
+                    close(panel, &mut selected, &mut selected_bus);
+                }
+            }
+        }
+    }
+}
+
+/// Closes the first open panel in `Esc`'s order.
+fn escape(selected: &mut ResMut<Selected>, bus: &mut ResMut<SelectedBus>) {
+    let open = |panel: &Panel| match panel {
+        Panel::Process => selected.0.is_some(),
+        Panel::Bus => bus.0.is_some(),
+    };
+    if let Some(panel) = Panel::ESCAPE.into_iter().find(open) {
+        close(panel, selected, bus);
+    }
+}
+
+/// Clears `panel`'s slot.
+fn close(panel: Panel, selected: &mut ResMut<Selected>, bus: &mut ResMut<SelectedBus>) {
+    match panel {
+        Panel::Process => {
+            selected.set_if_neq(Selected(None));
+        }
+        Panel::Bus => {
+            bus.set_if_neq(SelectedBus(None));
+        }
     }
 }
 
@@ -287,304 +378,4 @@ fn outline(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use procscape_layout::{Point, Spot};
-
-    fn size(width: f32, height: f32) -> Extent {
-        Extent { width, height }
-    }
-
-    /// A tower root for process `pid`, `width` wide and `height` tall.
-    fn root(pid: u32, width: f32, height: f32) -> (Tower, Extent) {
-        let tower = Tower {
-            id: ProcessId {
-                pid,
-                start_ticks: 1,
-            },
-            at: Spot {
-                at: Point { x: 0.0, y: 0.0 },
-                floor: 0,
-            },
-            category: 0,
-            width,
-            height,
-        };
-        (tower, size(width, height))
-    }
-
-    fn down_from(origin: Vec3, toward: Vec3) -> Ray3d {
-        Ray3d::new(origin, Dir3::new(toward - origin).unwrap())
-    }
-
-    #[test]
-    fn should_pick_the_nearer_of_two_towers_on_the_ray() {
-        let eye = Vec3::new(-50.0, 10.0, 0.0);
-        let ray = down_from(eye, Vec3::new(50.0, 2.0, 0.0));
-        let towers = [
-            (2, Vec3::new(20.0, 0.0, 0.0), size(2.0, 8.0)),
-            (1, Vec3::new(0.0, 0.0, 0.0), size(2.0, 8.0)),
-        ];
-        assert_eq!(pick(ray, towers), Some(1));
-    }
-
-    #[test]
-    fn should_pick_a_tower_on_an_upper_floor_where_it_stands() {
-        // Straight down over two stacked towers: the one on the floor above is met first.
-        let ray = down_from(Vec3::new(0.0, 100.0, 0.0), Vec3::new(0.0, 20.0, 0.0));
-        let towers = [
-            (1, Vec3::new(0.0, 0.0, 0.0), size(2.0, 8.0)),
-            (2, Vec3::new(0.0, 18.0, 0.0), size(2.0, 8.0)),
-        ];
-        assert_eq!(pick(ray, towers), Some(2));
-    }
-
-    #[test]
-    fn should_miss_beside_a_tower_and_above_its_lid() {
-        let t = || [(1, Vec3::ZERO, size(2.0, 8.0))];
-        let beside = down_from(Vec3::new(1.5, 50.0, 0.0), Vec3::new(1.5, 0.0, 0.0));
-        assert_eq!(pick(beside, t()), None);
-        let over = down_from(Vec3::new(-50.0, 9.0, 0.0), Vec3::new(50.0, 9.0, 0.0));
-        assert_eq!(pick(over, t()), None);
-        let behind = down_from(Vec3::new(10.0, 4.0, 0.0), Vec3::new(20.0, 4.0, 0.0));
-        assert_eq!(
-            pick(behind, t()),
-            None,
-            "a tower behind the eye is not picked"
-        );
-    }
-
-    #[test]
-    fn should_pick_past_a_tower_the_camera_stands_inside() {
-        let ray = down_from(Vec3::new(0.0, 4.0, 0.0), Vec3::new(20.0, 4.0, 0.0));
-        let towers = [
-            (1, Vec3::ZERO, size(2.0, 8.0)),
-            (2, Vec3::new(20.0, 0.0, 0.0), size(2.0, 8.0)),
-        ];
-        assert_eq!(pick(ray, towers), Some(2));
-    }
-
-    fn frame(pressed: bool, released: bool, cursor: f32, blocked: bool) -> PointerFrame {
-        PointerFrame {
-            pressed,
-            released,
-            cursor: Some(Vec2::new(100.0 + cursor, 100.0)),
-            blocked,
-        }
-    }
-
-    /// Steps a fresh press through `frames`, returning every click.
-    fn clicks(frames: &[PointerFrame]) -> Vec<Vec2> {
-        let mut press = Press::default();
-        frames.iter().filter_map(|f| press.step(f)).collect()
-    }
-
-    #[test]
-    fn should_click_where_pressed_when_the_pointer_stays_within_the_slop() {
-        let at = Vec2::new(100.0, 100.0);
-        assert_eq!(
-            clicks(&[frame(true, true, 0.0, false)]),
-            [at],
-            "within one frame"
-        );
-        assert_eq!(
-            clicks(&[
-                frame(true, false, 0.0, false),
-                frame(false, false, 4.0, false),
-                frame(false, true, 1.0, false),
-            ]),
-            [at]
-        );
-    }
-
-    #[test]
-    fn should_not_click_after_a_drag_even_one_that_returns() {
-        assert!(
-            clicks(&[
-                frame(true, false, 0.0, false),
-                frame(false, false, 6.0, false),
-                frame(false, true, 0.0, false),
-            ])
-            .is_empty()
-        );
-    }
-
-    #[test]
-    fn should_not_click_after_a_drag_out_of_the_window() {
-        let gone = |released| PointerFrame {
-            pressed: false,
-            released,
-            cursor: None,
-            blocked: false,
-        };
-        assert!(clicks(&[frame(true, false, 0.0, false), gone(false), gone(true)]).is_empty());
-        assert!(clicks(&[frame(true, false, 0.0, false), gone(true)]).is_empty());
-    }
-
-    #[test]
-    fn should_drop_a_press_on_a_blocked_frame() {
-        // Pressed in orbit, released after flying or over a panel.
-        assert!(
-            clicks(&[
-                frame(true, false, 0.0, false),
-                frame(false, false, 0.0, true),
-                frame(false, true, 0.0, false),
-            ])
-            .is_empty()
-        );
-        assert!(clicks(&[frame(true, true, 0.0, true)]).is_empty());
-        assert!(
-            clicks(&[frame(false, true, 0.0, false)]).is_empty(),
-            "a release with no press"
-        );
-    }
-
-    /// The select plugin as the viewer wires it, with the input it reads.
-    fn app() -> App {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, SelectPlugin))
-            .init_resource::<Assets<GizmoAsset>>()
-            .init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<ButtonInput<MouseButton>>()
-            .init_resource::<EguiWantsInput>();
-        app
-    }
-
-    fn outlined(app: &mut App) -> (Transform, bool) {
-        let (at, drawn) = app
-            .world_mut()
-            .query_filtered::<(&Transform, Has<Gizmo>), With<Outline>>()
-            .single(app.world())
-            .unwrap();
-        (*at, drawn)
-    }
-
-    /// An app with process 7's tower standing and selected.
-    fn selected_app() -> (App, Selection) {
-        let mut app = app();
-        let (tower, extent) = root(7, 2.0, 8.0);
-        let at = Transform::from_xyz(10.0, 18.0, 4.0);
-        let root = app
-            .world_mut()
-            .spawn((tower, extent, at, GlobalTransform::default()))
-            .id();
-        app.world_mut().write_message(SelectRequest::Pid(7));
-        app.update();
-        (app, Selection { id: tower.id, root })
-    }
-
-    #[test]
-    fn should_select_by_pid_and_outline_the_tower() {
-        let (mut app, selection) = selected_app();
-        assert_eq!(app.world().resource::<Selected>().0, Some(selection));
-        let (at, drawn) = outlined(&mut app);
-        assert!(drawn);
-        // Sides and top 0.3 clear of the 2 × 8 tower on the floor at 18; the base 0.1 above it.
-        let (lo, hi) = (
-            at.translation - at.scale * 0.5,
-            at.translation + at.scale * 0.5,
-        );
-        assert!(lo.abs_diff_eq(Vec3::new(8.7, 18.1, 2.7), 1e-4), "{lo}");
-        assert!(hi.abs_diff_eq(Vec3::new(11.3, 26.3, 5.3), 1e-4), "{hi}");
-    }
-
-    #[test]
-    fn should_keep_the_selection_when_no_tower_has_the_pid() {
-        let (mut app, selection) = selected_app();
-        app.world_mut().write_message(SelectRequest::Pid(8));
-        app.update();
-        assert_eq!(app.world().resource::<Selected>().0, Some(selection));
-    }
-
-    #[test]
-    fn should_clear_the_selection_when_its_tower_goes() {
-        let (mut app, selection) = selected_app();
-        assert!(outlined(&mut app).1, "drawn before the tower goes");
-        app.world_mut().despawn(selection.root);
-        app.update();
-        assert_eq!(app.world().resource::<Selected>().0, None);
-        assert!(!outlined(&mut app).1, "the outline is no longer drawn");
-    }
-
-    fn press_escape(app: &mut App) {
-        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-        keys.release(KeyCode::Escape);
-        keys.clear();
-        keys.press(KeyCode::Escape);
-        app.update();
-    }
-
-    #[test]
-    fn should_clear_on_escape_while_orbiting_but_not_while_flying() {
-        let (mut app, selection) = selected_app();
-        let camera = app
-            .world_mut()
-            .spawn(FlyCamera {
-                yaw: 0.0,
-                pitch: 0.0,
-            })
-            .id();
-        press_escape(&mut app);
-        assert_eq!(
-            app.world().resource::<Selected>().0,
-            Some(selection),
-            "Esc leaves fly mode instead"
-        );
-        app.world_mut().entity_mut(camera).remove::<FlyCamera>();
-        press_escape(&mut app);
-        assert_eq!(app.world().resource::<Selected>().0, None);
-    }
-
-    #[test]
-    fn should_not_select_a_tower_the_feed_spawns_in_the_same_frame() {
-        use crate::{
-            faceted::Faceted,
-            hulls::Families,
-            scene::FloorBounds,
-            slabs::UpperFloors,
-            slots::Stack,
-            towers::{Feed, FeedEvent, TowerPlugin, TowerSpec},
-        };
-        use std::sync::{Mutex, mpsc};
-        let (tx, rx) = mpsc::channel();
-        let mut app = app();
-        app.add_plugins(TowerPlugin)
-            .insert_resource(Feed(Mutex::new(rx)))
-            .insert_resource(Faceted {
-                cube: Handle::default(),
-                solid: Handle::default(),
-                lid: Handle::default(),
-                join: Handle::default(),
-                slab: Handle::default(),
-            })
-            .init_resource::<FloorBounds>()
-            .init_resource::<UpperFloors>()
-            .init_resource::<Families>()
-            .init_resource::<crate::buses::Relations>();
-        let (tower, _) = root(9, 2.0, 1.0);
-        tx.send(FeedEvent::Upsert(vec![TowerSpec {
-            id: tower.id,
-            name: "new".into(),
-            category: 0,
-            cards: Vec::new(),
-            stack: Stack {
-                slots: Vec::new(),
-                height: 0.0,
-                clipped: false,
-            },
-            at: tower.at,
-            shade: 0.0,
-        }]))
-        .unwrap();
-        app.world_mut().write_message(SelectRequest::Pid(9));
-        app.update();
-        assert_eq!(
-            app.world().resource::<Selected>().0,
-            None,
-            "selection ran before the feed spawned the tower"
-        );
-        app.world_mut().write_message(SelectRequest::Pid(9));
-        app.update();
-        assert!(app.world().resource::<Selected>().0.is_some());
-    }
-}
+mod tests;

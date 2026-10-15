@@ -68,6 +68,32 @@ pub struct Relation {
     pub b: ProcessId,
     /// What connects them.
     pub kind: Kind,
+    /// Whether every object behind it was inferred rather than confirmed (ADR-200): drawn
+    /// without direction marks, and named inferred in the details panel.
+    pub candidate: bool,
+}
+
+/// A relation's key (ADR-200 decision 5): its two ends, `a` a pipe's writer, and its kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BusKey {
+    /// One end; for a pipe, the writer.
+    pub a: ProcessId,
+    /// The other end; for a pipe, the reader.
+    pub b: ProcessId,
+    /// What connects them.
+    pub kind: Kind,
+}
+
+impl BusKey {
+    /// The key of `relation`.
+    #[must_use]
+    pub fn of(relation: &Relation) -> Self {
+        Self {
+            a: relation.a,
+            b: relation.b,
+            kind: relation.kind,
+        }
+    }
 }
 
 /// Where a tower stands, as routing needs it.
@@ -102,8 +128,12 @@ pub struct Strand {
     /// Whether the relation's `a` is the other end, so a pipe's data runs against the
     /// points' order.
     pub reversed: bool,
+    /// Whether the relation was inferred rather than confirmed.
+    pub candidate: bool,
     /// Its kind and category.
     pub group: Group,
+    /// Which relation it draws: its index in the relations given to [`route`].
+    pub relation: usize,
 }
 
 /// A tray's edge rail: a straight box.
@@ -175,13 +205,16 @@ struct End {
     side: f32,
 }
 
-/// One route: its two ends, its group, and whether the relation runs from `b` to `a`.
+/// One route: its two ends, its group, whether the relation runs from `b` to `a`, whether it
+/// was inferred, and the relation's index.
 #[derive(Clone, Copy, Debug)]
 struct Route {
     a: End,
     b: End,
     group: Group,
     reversed: bool,
+    candidate: bool,
+    relation: usize,
 }
 
 /// One routing pass: the oriented routes, their ports, and every tray's lanes.
@@ -207,8 +240,9 @@ impl<'a> Plan<'a> {
     ) -> Self {
         let routes: Vec<Route> = relations
             .iter()
-            .filter(|r| r.a != r.b && towers.contains_key(&r.a) && towers.contains_key(&r.b))
-            .map(|r| {
+            .enumerate()
+            .filter(|(_, r)| r.a != r.b && towers.contains_key(&r.a) && towers.contains_key(&r.b))
+            .map(|(relation, r)| {
                 let (a, b) = if r.a < r.b { (r.a, r.b) } else { (r.b, r.a) };
                 Route {
                     a: End {
@@ -221,6 +255,8 @@ impl<'a> Plan<'a> {
                     },
                     group: (r.kind, towers[&a].category),
                     reversed: a != r.a,
+                    candidate: r.candidate,
+                    relation,
                 }
             })
             .collect();
@@ -405,6 +441,8 @@ impl<'a> Plan<'a> {
             points,
             group: r.group,
             reversed: r.reversed,
+            candidate: r.candidate,
+            relation: r.relation,
         }
     }
 
@@ -553,6 +591,7 @@ mod tests {
             a: id(a),
             b: id(b),
             kind: Kind::Unix,
+            candidate: false,
         }
     }
 

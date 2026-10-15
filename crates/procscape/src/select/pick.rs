@@ -1,0 +1,205 @@
+//! What a click lands on: a press that stays in place becomes a click, and the click's ray
+//! meets a tower, a terminal's end-piece or a bus.
+//!
+//! Picking tests the pointer's ray against each tower's box: its footprint by its widest box,
+//! from its floor to the top of its lid as drawn ([`Extent`]), wherever it stands now, so a
+//! tower on an upper floor or mid-glide picks where it is drawn; against each terminal's
+//! end-piece as drawn ([`DrawnTerminal::bounds`]); and against each bus's centreline as drawn
+//! ([`lines::hit`]). A box around the camera is skipped: the tower it belongs to is not drawn
+//! from inside. The ray passes through the translucent slabs of upper floors.
+
+use bevy::prelude::*;
+use bevy_egui::input::EguiWantsInput;
+use procscape_protocol::ProcessId;
+
+use super::{BusSelection, Focus, SelectRequest, Selection};
+use crate::{
+    buses::lines::{self, BusLine},
+    camera::FlyCamera,
+    terminals::{Class, DrawnTerminal},
+    towers::Extent,
+};
+
+/// Farthest the pointer may stray from where it was pressed, in logical pixels, for the press
+/// to count as a click rather than a drag.
+const CLICK_SLOP: f32 = 5.0;
+
+/// A left press in progress: where it started, and whether the pointer has strayed past
+/// [`CLICK_SLOP`] from there.
+#[derive(Default, Debug, PartialEq)]
+pub(super) struct Press {
+    start: Option<Vec2>,
+    strayed: bool,
+}
+
+/// One frame of the left button and the pointer, as [`Press::step`] reads it.
+pub(super) struct PointerFrame {
+    pub(super) pressed: bool,
+    pub(super) released: bool,
+    pub(super) cursor: Option<Vec2>,
+    /// The camera flies, or the pointer is over egui.
+    pub(super) blocked: bool,
+}
+
+impl Press {
+    /// Advances the press by one frame, returning where a click landed when this frame ends
+    /// one. A blocked frame drops the press, so its release clicks nothing.
+    pub(super) fn step(&mut self, frame: &PointerFrame) -> Option<Vec2> {
+        if frame.blocked {
+            *self = Self::default();
+            return None;
+        }
+        if frame.pressed {
+            *self = Self {
+                start: frame.cursor,
+                strayed: false,
+            };
+        }
+        let start = self.start?;
+        // A pointer gone from the window has left the slop too.
+        if frame
+            .cursor
+            .is_none_or(|at| at.distance(start) > CLICK_SLOP)
+        {
+            self.strayed = true;
+        }
+        if frame.released {
+            let strayed = self.strayed;
+            *self = Self::default();
+            return (!strayed).then_some(start);
+        }
+        None
+    }
+}
+
+/// Turns a left press and release that stayed in place into a [`SelectRequest::At`].
+pub(super) fn click(
+    buttons: Res<ButtonInput<MouseButton>>,
+    windows: Query<&Window>,
+    flying: Query<(), With<FlyCamera>>,
+    egui: Res<EguiWantsInput>,
+    mut press: Local<Press>,
+    mut requests: MessageWriter<SelectRequest>,
+) {
+    let frame = PointerFrame {
+        pressed: buttons.just_pressed(MouseButton::Left),
+        released: buttons.just_released(MouseButton::Left),
+        cursor: windows.iter().find_map(Window::cursor_position),
+        blocked: !flying.is_empty() || egui.wants_any_pointer_input(),
+    };
+    if let Some(at) = press.step(&frame) {
+        requests.write(SelectRequest::At(at));
+    }
+}
+
+/// Where `ray` enters the box `lo..hi`, as a distance along it; `None` when it misses, or
+/// starts inside.
+pub(crate) fn enter(ray: Ray3d, lo: Vec3, hi: Vec3) -> Option<f32> {
+    let inverse = ray.direction.recip();
+    let a = (lo - ray.origin) * inverse;
+    let b = (hi - ray.origin) * inverse;
+    let near = a.min(b).max_element();
+    let far = a.max(b).min_element();
+    (near <= far && near >= 0.0).then_some(near)
+}
+
+/// A tower's box standing at `ground`: its footprint by its widest box, from its floor to the
+/// top of its lid, as its lowest and highest corners.
+pub(crate) fn tower_box(ground: Vec3, size: Extent) -> (Vec3, Vec3) {
+    let half = Vec3::new(size.width * 0.5, 0.0, size.width * 0.5);
+    (ground - half, ground + half + Vec3::Y * size.height)
+}
+
+/// The box `ray` enters first, each given by its key and its lowest and highest corners, with
+/// how far along the ray it enters.
+pub(super) fn pick<K>(
+    ray: Ray3d,
+    boxes: impl IntoIterator<Item = (K, Vec3, Vec3)>,
+) -> Option<(f32, K)> {
+    boxes
+        .into_iter()
+        .filter_map(|(key, lo, hi)| enter(ray, lo, hi).map(|t| (t, key)))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// A tower as picking reads it: its root, its process, its ground point and its size.
+pub(super) type Standing = (Entity, ProcessId, Vec3, Extent);
+
+/// What a click selects.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Target {
+    /// A tower, or a terminal with its process.
+    Object(Selection),
+    /// A bus.
+    Bus(BusSelection),
+}
+
+/// What a click along `ray` selects: the tower, terminal end-piece or bus it meets first, a
+/// pixel reaching `per_px` at unit distance. A terminal selects its process, with the
+/// terminal in focus.
+pub(super) fn target_at(
+    ray: Ray3d,
+    per_px: f32,
+    towers: &[Standing],
+    terminals: &[DrawnTerminal],
+    buses: &[BusLine],
+) -> Option<Target> {
+    #[derive(Clone, Copy)]
+    enum Hit {
+        Tower(Entity, ProcessId),
+        Terminal(ProcessId, Class),
+    }
+    let boxes = towers
+        .iter()
+        .map(|&(root, id, ground, size)| {
+            let (lo, hi) = tower_box(ground, size);
+            (Hit::Tower(root, id), lo, hi)
+        })
+        .chain(terminals.iter().map(|t| {
+            let (lo, hi) = t.bounds();
+            (Hit::Terminal(t.id, t.class), lo, hi)
+        }));
+    let object = pick(ray, boxes);
+    let bus = lines::hit(ray, per_px, buses);
+    // A band the ray meets wins if it is nearer than the box; a near miss beside a band
+    // only where the ray meets no box at all.
+    let beats = |b: &lines::Hit| match object {
+        None => true,
+        Some((t, _)) => b.on_band && b.depth < t,
+    };
+    if let Some(bus) = bus.filter(beats) {
+        return Some(Target::Bus(BusSelection::clicked(
+            buses[bus.line].key,
+            bus.at,
+        )));
+    }
+    match object?.1 {
+        Hit::Tower(root, id) => Some(Target::Object(Selection {
+            id,
+            root,
+            focus: Focus::Process,
+        })),
+        Hit::Terminal(id, class) => terminal_selection(towers, id, class).map(Target::Object),
+    }
+}
+
+/// `id`'s selection with its terminal of `class` in focus, when its tower stands.
+pub(super) fn terminal_selection(
+    towers: &[Standing],
+    id: ProcessId,
+    class: Class,
+) -> Option<Selection> {
+    let &(root, ..) = towers.iter().find(|t| t.1 == id)?;
+    Some(Selection {
+        id,
+        root,
+        focus: Focus::Terminal(class),
+    })
+}
+
+/// How far one logical pixel reaches at unit distance from `camera` around `at`.
+pub(super) fn pixel_reach(camera: &Camera, view: &GlobalTransform, at: Vec2, ray: Ray3d) -> f32 {
+    camera
+        .viewport_to_world(view, at + Vec2::X)
+        .map_or(1e-3, |next| ray.direction.angle_between(*next.direction))
+}

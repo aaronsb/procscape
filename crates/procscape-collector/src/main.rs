@@ -1,15 +1,32 @@
 //! `procscape-collector`: reads `/proc` and streams snapshots and deltas to the viewer over a
 //! user-private Unix socket (SPEC §2–3). It holds whatever capabilities it was started with
 //! and never listens on the network.
+//!
+//! A run sees what its privilege sees (ADR-402). Unprivileged, it serves any process of its
+//! user over the socket. Privileged, it serves only its restricted peer: the viewer it starts
+//! with `--viewer`, or one viewer admitted by a code the operator asks for.
 
+mod fds;
+mod gate;
+mod launch;
 mod maps;
+mod nettables;
+mod privilege;
 mod procfs;
+mod relation_table;
+mod relations;
+mod scan;
 mod server;
+mod sockdiag;
 mod state;
+mod terminal;
 
 use std::{
+    ffi::OsString,
     io,
+    path::PathBuf,
     process::ExitCode,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -20,7 +37,11 @@ use procscape_protocol::{
     framing, local_socket,
 };
 
-use crate::state::State;
+use crate::{
+    gate::{Gate, Limits},
+    server::Peers,
+    state::State,
+};
 
 /// Command-line interface.
 #[derive(Parser, Debug)]
@@ -30,14 +51,21 @@ struct Cli {
     #[arg(long, default_value_t = 1.0)]
     interval: f64,
 
+    /// Seconds between scans of relations (sockets, pipes and shared memory between
+    /// processes), rounded up to whole ticks of `--interval` (ADR-200).
+    #[arg(long, default_value_t = 3.0)]
+    relations_interval: f64,
+
     /// Reader threads.
     #[arg(long, default_value_t = 4)]
     threads: usize,
 
     /// Conceal other users' memory maps: keep sizes, order and each file's own layout, and
     /// put one page at every other boundary, so their address-space randomization stays
-    /// hidden from every process of this user, not only the viewer. By default every map
-    /// keeps its absolute addresses (SPEC §2, ADR-400).
+    /// hidden from every process of this user, not only the viewer. Also send only the
+    /// relations between this user's own processes, and no terminals of other users'
+    /// processes. By default every map keeps its absolute addresses and every relation is
+    /// sent (SPEC §2, ADR-400, ADR-200).
     #[arg(long)]
     conceal: bool,
 
@@ -52,6 +80,14 @@ struct Cli {
     /// With `--dump`, also print this process's map with each region's role.
     #[arg(long, requires = "dump")]
     pid: Option<u32>,
+
+    /// Start the viewer at this absolute path and serve it alone, over a socket pair with no
+    /// socket file, as the invoking user (the real user, or `SUDO_UID` under `sudo`); exit
+    /// when it exits. The viewer must be installed: a root-owned file that neither it nor any
+    /// directory above it can be written by that user. A privileged run started without it
+    /// serves one viewer admitted by a code typed here (ADR-402).
+    #[arg(long, value_name = "PATH", conflicts_with = "dump")]
+    viewer: Option<PathBuf>,
 }
 
 fn encoded_len(frame: &ServerFrame) -> io::Result<usize> {
@@ -65,8 +101,8 @@ fn mib(bytes: usize) -> f64 {
     bytes as f64 / f64::from(1 << 20)
 }
 
-fn dump(cli: &Cli, interval: Duration) -> io::Result<()> {
-    let mut state = State::new(cli.threads, cli.conceal);
+fn dump(cli: &Cli, interval: Duration, scan_every: u32) -> io::Result<()> {
+    let mut state = State::new(cli.threads, cli.conceal).scan_every(scan_every);
     let started = Instant::now();
     state.tick();
     let first_ms = started.elapsed().as_secs_f64() * 1e3;
@@ -104,12 +140,16 @@ fn dump(cli: &Cli, interval: Duration) -> io::Result<()> {
         .map(|(r, n)| format!("{} {n}", r.label()))
         .collect();
     println!("  roles: {}", role_counts.join(" · "));
+    if let Some(scan) = &state.report.scan {
+        println!("{scan}");
+        print_wire_cost(&snapshot)?;
+    }
 
     std::thread::sleep(interval);
     let delta = state.tick();
-    let r = state.report;
+    let r = &state.report;
     println!(
-        "delta after {:.1} s: {} added, {} exited, {} info, {} stats, {} maps changed, {} new paths · encoded {} B",
+        "delta after {:.1} s: {} added, {} exited, {} info, {} stats, {} maps changed, {} new paths, {} relations, {} ended, {} ends · encoded {} B{}",
         interval.as_secs_f64(),
         delta.added.len(),
         delta.exited.len(),
@@ -117,7 +157,15 @@ fn dump(cli: &Cli, interval: Duration) -> io::Result<()> {
         delta.stats.len(),
         delta.maps.len(),
         delta.new_paths.len(),
-        encoded_len(&ServerFrame::Delta(delta.clone()))?
+        delta.relations.len(),
+        delta.relations_ended.len(),
+        delta.ends.len(),
+        encoded_len(&ServerFrame::Delta(delta.clone()))?,
+        if r.scan.is_some() {
+            " (a scan tick)"
+        } else {
+            ""
+        }
     );
     println!(
         "  read {:.0} ms · apply {:.1} ms · {} maps parsed",
@@ -125,33 +173,128 @@ fn dump(cli: &Cli, interval: Duration) -> io::Result<()> {
     );
 
     if let Some(pid) = cli.pid {
-        let snapshot = state.snapshot();
-        let Some(p) = snapshot.processes.iter().find(|p| p.info.id.pid == pid) else {
-            println!("pid {pid}: not found");
-            return Ok(());
-        };
-        // Names and paths come from other users' processes: print them escaped.
-        println!("\npid {pid} {:?} {:?}", p.info.name, p.info.cmdline);
-        match &p.maps {
-            MapState::Regions(r) => {
-                for region in &r.0 {
-                    let path = state.path(region.path);
-                    let class = classify(region.perms, path, region.len());
-                    println!(
-                        "{:012x}-{:012x} {} {:>10} {:<9} {:<15} {path:?}",
-                        region.start,
-                        region.end,
-                        region.perms,
-                        region.len(),
-                        class.role.label(),
-                        format!("{:?}", class.object),
-                    );
-                }
-            }
-            other => println!("{other:?}"),
-        }
+        dump_process(&state, pid);
     }
     Ok(())
+}
+
+/// Prints how many bytes the relations and ends add to a snapshot.
+fn print_wire_cost(snapshot: &procscape_protocol::Snapshot) -> io::Result<()> {
+    let empty = procscape_protocol::Delta::empty(0, 0);
+    let with = procscape_protocol::Delta {
+        relations: snapshot.relations.clone(),
+        ends: snapshot.ends.clone(),
+        ..empty.clone()
+    };
+    let bytes = encoded_len(&ServerFrame::Delta(with))? - encoded_len(&ServerFrame::Delta(empty))?;
+    println!(
+        "  on the wire: {} relations and {} ends in {bytes} B of the snapshot",
+        snapshot.relations.len(),
+        snapshot.ends.len()
+    );
+    Ok(())
+}
+
+/// Prints one process's ends, relations and map with each region's role.
+fn dump_process(state: &State, pid: u32) {
+    let snapshot = state.snapshot();
+    let Some(p) = snapshot.processes.iter().find(|p| p.info.id.pid == pid) else {
+        println!("pid {pid}: not found");
+        return;
+    };
+    // Names and paths come from other users' processes: print them escaped.
+    println!("\npid {pid} {:?} {:?}", p.info.name, p.info.cmdline);
+    let id = p.info.id;
+    println!("ends: {:?}", state.ends_of(id));
+    for r in state.relations().iter().filter(|r| r.a == id || r.b == id) {
+        println!(
+            "relation {} {} -> {} ×{}{}",
+            r.kind.label(),
+            r.a.pid,
+            r.b.pid,
+            r.count,
+            if r.candidate { " (candidate)" } else { "" }
+        );
+    }
+    match &p.maps {
+        MapState::Regions(r) => {
+            for region in &r.0 {
+                let path = state.path(region.path);
+                let class = classify(region.perms, path, region.len());
+                println!(
+                    "{:012x}-{:012x} {} {:>10} {:<9} {:<15} {path:?}",
+                    region.start,
+                    region.end,
+                    region.perms,
+                    region.len(),
+                    class.role.label(),
+                    format!("{:?}", class.object),
+                );
+            }
+        }
+        other => println!("{other:?}"),
+    }
+}
+
+/// Who a serving run serves, chosen by its privilege (ADR-402). With `--viewer` the viewer
+/// is started here, before any thread or `/proc` descriptor exists; privilege detection's
+/// one read of `/proc/self/status` comes first and is closed again.
+fn peers(cli: &Cli, privileged: bool) -> Result<(Peers, Option<std::process::Child>), String> {
+    if let Some(viewer) = &cli.viewer {
+        let launched = launch::spawn(viewer, privileged)?;
+        // Threads may start now that the viewer has.
+        let output = launched.output;
+        std::thread::Builder::new()
+            .name("viewer-output".into())
+            .spawn(move || launch::forward(output))
+            .map_err(|e| e.to_string())?;
+        eprintln!(
+            "procscape-collector: serving the viewer it started ({}){}",
+            viewer.display(),
+            if privileged { ", privileged" } else { "" }
+        );
+        return Ok((Peers::Launched(launched.stream), Some(launched.child)));
+    }
+    if !privileged {
+        let bound = local_socket::default_path("PROCSCAPE_SOCKET", "collector.sock")
+            .and_then(|path| local_socket::bind(&path))
+            .map_err(|e| e.to_string())?;
+        eprintln!(
+            "procscape-collector listening on {}",
+            bound.path().display()
+        );
+        return Ok((Peers::Open(bound), None));
+    }
+    if let Some(why) = gate::refusal() {
+        return Err(format!("privileged without --viewer: {why}"));
+    }
+    launch::check_self()?;
+    let user = launch::invoking_user()?;
+    let path = launch::runtime_dir(user.uid)
+        .map_err(|e| e.to_string())?
+        .join("procscape")
+        .join("collector.sock");
+    let bound = local_socket::bind_for(&path, user.uid, user.gid).map_err(|e| e.to_string())?;
+    let gate = Arc::new(Mutex::new(Gate::new(Limits::RECORD)));
+    let terminal = Arc::clone(&gate);
+    std::thread::Builder::new()
+        .name("terminal".into())
+        .spawn(move || gate::serve_terminal(&terminal))
+        .map_err(|e| e.to_string())?;
+    eprintln!(
+        "procscape-collector: privileged; listening on {} for one viewer of uid {}. \
+         Nothing is served until it presents a code: type `code` here for one.",
+        bound.path().display(),
+        user.uid
+    );
+    Ok((
+        Peers::Code {
+            bound,
+            uid: user.uid,
+            gate,
+        },
+        None,
+    ))
 }
 
 fn main() -> ExitCode {
@@ -162,29 +305,60 @@ fn main() -> ExitCode {
         eprintln!("procscape-collector: cannot mark the process non-dumpable: {e}");
         return ExitCode::FAILURE;
     }
+    let args: Vec<OsString> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|a| a == launch::CHILD_FLAG) {
+        return launch::child::main(&args[2..]);
+    }
     let cli = Cli::parse();
     if !(cli.interval.is_finite() && cli.interval >= 0.1) {
         eprintln!("procscape-collector: --interval must be at least 0.1 seconds");
         return ExitCode::from(2);
     }
+    if !(cli.relations_interval.is_finite() && cli.relations_interval >= 0.0) {
+        eprintln!("procscape-collector: --relations-interval must be zero or more seconds");
+        return ExitCode::from(2);
+    }
     let interval = Duration::from_secs_f64(cli.interval);
+    let scan_every = scan::scan_every(cli.relations_interval, cli.interval);
 
-    let result = if cli.dump {
-        dump(&cli, interval)
-    } else {
-        local_socket::default_path("PROCSCAPE_SOCKET", "collector.sock")
-            .and_then(|path| local_socket::bind(&path))
-            .and_then(|bound| {
-                eprintln!(
-                    "procscape-collector listening on {}",
-                    bound.path().display()
-                );
-                server::run(bound, interval, cli.threads, cli.conceal, cli.verbose)
-            })
+    if cli.dump {
+        return match dump(&cli, interval, scan_every) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("procscape-collector: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    // Decision 1 of ADR-402, before anything else: an unreadable status counts as privileged.
+    let privileged = privilege::detect();
+    let (peers, viewer) = match peers(&cli, privileged) {
+        Ok(chosen) => chosen,
+        Err(why) => {
+            eprintln!("procscape-collector: {why}");
+            return ExitCode::FAILURE;
+        }
     };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
+    let served = server::run(
+        peers,
+        interval,
+        State::new(cli.threads, cli.conceal).scan_every(scan_every),
+        (cli.conceal, privileged),
+        cli.verbose,
+    );
+    if let Err(e) = served {
+        eprintln!("procscape-collector: {e}");
+        return ExitCode::FAILURE;
+    }
+    // A launched viewer's exit ends the run; a refused launch is a failure.
+    match viewer.map(|mut child| child.wait()) {
+        None => ExitCode::SUCCESS,
+        Some(Ok(status)) if status.success() => ExitCode::SUCCESS,
+        Some(Ok(status)) => {
+            eprintln!("procscape-collector: the viewer exited with {status}");
+            ExitCode::FAILURE
+        }
+        Some(Err(e)) => {
             eprintln!("procscape-collector: {e}");
             ExitCode::FAILURE
         }

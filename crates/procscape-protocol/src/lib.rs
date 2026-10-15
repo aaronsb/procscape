@@ -4,17 +4,53 @@
 //! Frames are a little-endian `u32` length followed by a `postcard` payload ([`framing`]).
 //! The collector sends [`ServerFrame`]s; the viewer sends [`ClientFrame`]s.
 
+#![forbid(unsafe_code)]
+
 pub mod classify;
 pub mod framing;
 pub mod local_socket;
 mod regions;
+mod relations;
 
 use serde::{Deserialize, Serialize};
 
 pub use regions::{Perms, Region, Regions, decode_dev, encode_dev};
+pub use relations::{
+    Ends, FdState, Listening, MAX_ENDS_BYTES, MAX_PORTS, MAX_RELATION_BYTES, Port, PortProto,
+    PortScope, Relation, RelationKey, RelationKind, Unpaired,
+};
 
 /// Protocol version carried in [`ServerFrame::Hello`]; bumped on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 4;
+
+/// Who may receive a collector's view (ADR-402). Every connection learns it from
+/// [`ServerFrame::Hello`].
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PeerRule {
+    /// An unprivileged collector: any process of its user may connect, and it serves only
+    /// what that user could read anyway.
+    Open,
+    /// A privileged collector serving the viewer it started over a socket pair.
+    Launched,
+    /// A privileged collector's filesystem socket: nothing past `Hello` is sent until the
+    /// connection presents the code the operator asked the collector for
+    /// ([`ClientFrame::Code`]).
+    CodeRequired,
+}
+
+/// Characters in a fallback code (ADR-402 decision 3 (b)).
+pub const CODE_LEN: usize = 8;
+
+/// Why a code did not admit a connection (ADR-402 decision 3 (b)).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Refusal {
+    /// The code is wrong, expired or already used, or none was issued.
+    Wrong,
+    /// Another viewer is admitted; one is served at a time.
+    Busy,
+    /// Ten wrong codes have stopped admission until the collector restarts.
+    Stopped,
+}
 
 /// A process identity. PID reuse yields a new identity because the start time differs.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -169,6 +205,11 @@ pub struct Snapshot {
     pub paths: Vec<String>,
     /// Every process.
     pub processes: Vec<ProcessRecord>,
+    /// Relations as they stand, sorted by key; both ends of each are in `processes`.
+    pub relations: Vec<Relation>,
+    /// The [`Ends`] of every process that has something to say (a terminal, or descriptors
+    /// not fully read), sorted by identity; any other process's are [`Ends::default`].
+    pub ends: Vec<(ProcessId, Ends)>,
 }
 
 /// Changes since `base`.
@@ -192,6 +233,34 @@ pub struct Delta {
     pub maps: Vec<(ProcessId, MapChange)>,
     /// Processes that exited.
     pub exited: Vec<ProcessId>,
+    /// Relations that are new or whose count or candidate flag changed. Applied after the
+    /// processes, so both ends are present.
+    pub relations: Vec<Relation>,
+    /// Keys of relations that ended, those of exited processes included.
+    pub relations_ended: Vec<RelationKey>,
+    /// Processes whose [`Ends`] changed, each sent whole.
+    pub ends: Vec<(ProcessId, Ends)>,
+}
+
+impl Delta {
+    /// A delta from `base` to `base + 1` that changes nothing yet.
+    #[must_use]
+    pub fn empty(base: u64, captured_at_ms: u64) -> Self {
+        Self {
+            seq: base + 1,
+            base,
+            captured_at_ms,
+            new_paths: Vec::new(),
+            added: Vec::new(),
+            info: Vec::new(),
+            stats: Vec::new(),
+            maps: Vec::new(),
+            exited: Vec::new(),
+            relations: Vec::new(),
+            relations_ended: Vec::new(),
+            ends: Vec::new(),
+        }
+    }
 }
 
 /// Per-region figures from `smaps` for the focused process, in the order of its map.
@@ -277,6 +346,97 @@ mod tests {
         assert_eq!(change, MapChange::Replace(map(&[1])));
     }
 
+    fn id(pid: u32) -> ProcessId {
+        ProcessId {
+            pid,
+            start_ticks: u64::from(pid) * 10,
+        }
+    }
+
+    fn sample_relations() -> (Vec<Relation>, Vec<(ProcessId, Ends)>) {
+        let relations = vec![
+            Relation {
+                a: id(2),
+                b: id(1),
+                kind: RelationKind::Pipe,
+                count: 2,
+                candidate: false,
+            },
+            Relation {
+                a: id(1),
+                b: id(3),
+                kind: RelationKind::Inet,
+                count: 1,
+                candidate: true,
+            },
+        ];
+        let mut ends = Ends {
+            listening: Listening { unix: 1, inet: 2 },
+            off_host: 3,
+            unpaired: Unpaired {
+                unix: 4,
+                pipe: 5,
+                inet: 6,
+            },
+            unplaced: 7,
+            fds: FdState::Cut,
+            ..Ends::default()
+        };
+        ends.set_ports(
+            vec![Port {
+                proto: PortProto::Tcp6,
+                port: 22,
+                scope: PortScope::Any,
+            }],
+            MAX_PORTS,
+        );
+        ends.relations_left = 8;
+        ends.tables_cut = true;
+        (
+            relations,
+            vec![(id(1), ends), (id(4), Ends::not_yet_read())],
+        )
+    }
+
+    fn round_trip(frame: &ServerFrame) -> ServerFrame {
+        let mut out = Vec::new();
+        framing::write_frame(&mut out, frame, &mut Vec::new()).unwrap();
+        framing::read_frame(&mut out.as_slice(), &mut Vec::new(), framing::MAX_FRAME).unwrap()
+    }
+
+    #[test]
+    fn should_round_trip_a_snapshot_with_relations_and_ends() {
+        let (relations, ends) = sample_relations();
+        let frame = ServerFrame::Snapshot(Snapshot {
+            seq: 9,
+            captured_at_ms: 1,
+            paths: vec!["/usr/bin/zsh".into()],
+            processes: Vec::new(),
+            relations,
+            ends,
+        });
+        assert_eq!(round_trip(&frame), frame);
+    }
+
+    #[test]
+    fn should_round_trip_a_delta_with_relation_changes_and_endings() {
+        let (relations, ends) = sample_relations();
+        let mut delta = Delta::empty(4, 2);
+        delta.relations_ended = vec![relations[0].key()];
+        delta.relations = relations;
+        delta.ends = ends;
+        delta.exited = vec![id(9)];
+        let frame = ServerFrame::Delta(delta);
+        assert_eq!(round_trip(&frame), frame);
+    }
+
+    #[test]
+    fn should_key_a_relation_by_its_ends_and_kind() {
+        let (relations, _) = sample_relations();
+        let key = relations[0].key();
+        assert_eq!((key.a, key.b, key.kind), (id(2), id(1), RelationKind::Pipe));
+    }
+
     #[test]
     fn should_refuse_a_splice_that_does_not_fit() {
         let change = MapChange::Splice {
@@ -307,6 +467,11 @@ pub enum ServerFrame {
         /// their first region starts at zero and only consecutive pieces of one file mapping touch (SPEC §2,
         /// ADR-400).
         raw_addresses: bool,
+        /// Who may receive this collector's view.
+        peer: PeerRule,
+        /// Whether the collector runs privileged (ADR-402 decision 1): any process can be
+        /// read, root's included.
+        privileged: bool,
     },
     /// Full state.
     Snapshot(Snapshot),
@@ -314,6 +479,15 @@ pub enum ServerFrame {
     Delta(Delta),
     /// Focus-tier figures.
     Focus(FocusDetail),
+    /// The answer to [`ClientFrame::Code`]. When `ok`, the snapshot follows.
+    Admitted {
+        /// Whether the code admitted this connection.
+        ok: bool,
+        /// Wrong codes this connection may still present before it is closed.
+        attempts_left: u8,
+        /// Why it was refused; `None` when `ok`.
+        refusal: Option<Refusal>,
+    },
 }
 
 /// Frames from viewer to collector.
@@ -323,4 +497,9 @@ pub enum ClientFrame {
     Resync,
     /// Read `smaps` for this process about once a second, or stop with `None`.
     Focus(Option<ProcessId>),
+    /// The fallback code for a collector whose `Hello` said [`PeerRule::CodeRequired`].
+    Code([u8; CODE_LEN]),
+    /// The launched viewer is non-dumpable and untraced, and may have the view
+    /// ([`PeerRule::Launched`]); the collector sends nothing past `Hello` before it.
+    Ready,
 }

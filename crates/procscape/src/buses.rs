@@ -1,8 +1,16 @@
 //! Buses between towers (SPEC §9, ADR-301): routes every known relation, sweeps each into
 //! one band with rounded bends, and draws the bands of each kind and category as one mesh of
-//! the shared faceted material, with the trays' rails as thin boxes.
+//! the shared faceted material, with the trays' rails as thin boxes. A relation inferred
+//! rather than confirmed (ADR-200's candidate) is drawn like any other but without direction
+//! marks, since nothing confirmed which ends hold it. Each pass also leaves every bus's
+//! centreline as drawn ([`lines`]), for picking a bus and for its inspector.
 
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
+
+use procscape_protocol::ProcessId;
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -13,19 +21,39 @@ use bevy::{
 use crate::{
     faceted::{self, Arrows, Faceted, Pattern},
     palette,
-    routes::{self, Endpoint, Group, Kind, Relation, Strand, TRUNK_AT},
+    routes::{self, Endpoint, Group, Kind, Relation, Routing, Strand, TRUNK_AT},
     sweep::MeshData,
     towers::{FeedApplied, Tower},
 };
 
+pub mod lines;
+use lines::BusLines;
+
 /// Margin of a tower's selection box around its widest box; a bus ends on that box.
-const BOX_MARGIN: f32 = 0.3;
+pub const BOX_MARGIN: f32 = 0.3;
 /// How far a bus's color is drawn toward the floor, so buses stay quiet under the towers.
 const MUTE: f32 = 0.45;
 
 /// The relations to draw; the feed sets them.
 #[derive(Resource, Default, PartialEq)]
 pub struct Relations(pub Vec<Relation>);
+
+/// The last routing pass, for what is placed around the buses afterwards (terminals).
+#[derive(Resource, Default)]
+pub struct Routed(pub Routing);
+
+/// The last routing pass's size and time, for the dev socket's `state`.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
+pub struct RouteStats {
+    /// Relations given to the pass.
+    pub relations: usize,
+    /// Relations routed: both ends stand.
+    pub routed: usize,
+    /// How long the pass took, in milliseconds, sweeping and the lines for picking included.
+    pub ms: f32,
+    /// Passes run since the viewer started.
+    pub passes: u64,
+}
 
 /// How buses are drawn: groups this large sharing a port or a stretch of tray collapse into
 /// one ruled trunk, a level of detail for processes with more buses than the scene can show
@@ -42,6 +70,10 @@ impl Default for BusStyle {
     }
 }
 
+/// The system set that routes and draws the buses; what is placed around them runs after it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BusesRouted;
+
 /// Marks an entity drawing buses or rails.
 #[derive(Component)]
 struct Bus;
@@ -52,13 +84,16 @@ pub struct BusPlugin;
 impl Plugin for BusPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Relations>()
+            .init_resource::<Routed>()
+            .init_resource::<RouteStats>()
             .init_resource::<BusStyle>()
-            .add_systems(Update, follow.after(FeedApplied));
+            .init_resource::<BusLines>()
+            .add_systems(Update, follow.in_set(BusesRouted).after(FeedApplied));
     }
 }
 
 /// The color of a bus from a tower of `category`, as sRGB bytes.
-fn color(category: usize) -> [u8; 3] {
+pub fn color(category: usize) -> [u8; 3] {
     let c = palette::CATEGORIES[category % palette::CATEGORIES.len()];
     let [r, g, b, _] = c.mix(&palette::FLOOR, MUTE).to_srgba().to_u8_array();
     [r, g, b]
@@ -103,7 +138,7 @@ pub fn pattern(kind: Kind) -> Pattern {
 
 /// Appends `strand`'s band to `data`. A one-way relation's is swept from its `a` end, so its
 /// distance along rises the way the data runs; any other's from the route's start.
-fn sweep_strand(data: &mut MeshData, strand: &Strand) {
+pub(crate) fn sweep_strand(data: &mut MeshData, strand: &Strand) {
     debug_assert_eq!(strand.counts.len() + 1, strand.points.len());
     if !strand.reversed || arrows(strand.group.0) != Arrows::OneWay {
         data.sweep(&strand.points, &strand.counts, &strand.radii);
@@ -119,7 +154,8 @@ fn sweep_strand(data: &mut MeshData, strand: &Strand) {
     data.sweep(&points, &counts, &radii);
 }
 
-fn mesh(data: MeshData) -> Mesh {
+/// A band mesh from swept buffers.
+pub fn mesh(data: MeshData) -> Mesh {
     Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
@@ -132,8 +168,22 @@ fn mesh(data: MeshData) -> Mesh {
     .with_inserted_indices(Indices::U32(data.indices))
 }
 
-/// Reroutes everything when a tower, the relations or the style change. Routing is a global
-/// pass over every relation (ADR-301 consequences); the meshes are simply rebuilt.
+/// Whether any of the `changed` towers is an end of one of `relations`: only then can a
+/// tower's change move a route.
+fn touches(relations: &[Relation], mut changed: impl Iterator<Item = ProcessId>) -> bool {
+    let Some(first) = changed.next() else {
+        return false;
+    };
+    let ends: HashSet<ProcessId> = relations.iter().flat_map(|r| [r.a, r.b]).collect();
+    std::iter::once(first)
+        .chain(changed)
+        .any(|id| ends.contains(&id))
+}
+
+/// Reroutes everything when the relations, the style, or a tower at the end of a relation
+/// change. Routing is a global pass over every relation (ADR-301 consequences, #48) that
+/// takes about 170 ms at a live desktop's 1,400 relations, so a tower that no bus reaches,
+/// such as a short-lived process starting, never triggers it; the meshes are simply rebuilt.
 #[allow(clippy::too_many_arguments)]
 fn follow(
     mut commands: Commands,
@@ -142,12 +192,19 @@ fn follow(
     relations: Res<Relations>,
     style: Res<BusStyle>,
     towers: Query<&Tower>,
-    changed: Query<(), Changed<Tower>>,
+    changed: Query<&Tower, Changed<Tower>>,
     existing: Query<Entity, With<Bus>>,
+    mut routed: ResMut<Routed>,
+    mut lines: ResMut<BusLines>,
+    mut stats: ResMut<RouteStats>,
 ) {
-    if !relations.is_changed() && !style.is_changed() && changed.is_empty() {
+    if !relations.is_changed()
+        && !style.is_changed()
+        && !touches(&relations.0, changed.iter().map(|t| t.id))
+    {
         return;
     }
+    let started = Instant::now();
     for entity in &existing {
         commands.entity(entity).despawn();
     }
@@ -167,24 +224,32 @@ fn follow(
         })
         .collect();
     let routing = routes::route(&ends, &relations.0, style.trunk_at);
-    let mut groups: HashMap<Group, MeshData> = HashMap::new();
+    let mut groups: HashMap<(Group, bool), MeshData> = HashMap::new();
     for strand in &routing.strands {
-        sweep_strand(groups.entry(strand.group).or_default(), strand);
+        sweep_strand(
+            groups.entry((strand.group, strand.candidate)).or_default(),
+            strand,
+        );
     }
-    for (group, data) in groups {
+    for ((group, candidate), data) in groups {
+        let marks = if candidate {
+            Arrows::None
+        } else {
+            arrows(group.0)
+        };
         commands.spawn((
             Bus,
             Mesh3d(meshes.add(mesh(data))),
             MeshMaterial3d(faceted.solid.clone()),
             MeshTag::new(faceted::tag_value(
                 color(group.1),
-                pattern(group.0).bits() | arrows(group.0).bits(),
+                pattern(group.0).bits() | marks.bits(),
             )),
             Transform::IDENTITY,
         ));
     }
     let [r, g, b, _] = palette::GRID.to_srgba().to_u8_array();
-    for rail in routing.rails {
+    for rail in &routing.rails {
         commands.spawn((
             Bus,
             Mesh3d(faceted.cube.clone()),
@@ -193,6 +258,18 @@ fn follow(
             Transform::from_translation(rail.centre).with_scale(rail.size),
         ));
     }
+    lines.0 = lines::build(&routing, &relations.0);
+    *stats = RouteStats {
+        relations: relations.0.len(),
+        routed: routing.strands.len(),
+        ms: started.elapsed().as_secs_f32() * 1000.0,
+        passes: stats.passes + 1,
+    };
+    debug!(
+        "routed {} of {} relations in {:.1} ms",
+        stats.routed, stats.relations, stats.ms
+    );
+    routed.0 = routing;
 }
 
 #[cfg(test)]
@@ -203,7 +280,13 @@ fn follow(
 )]
 mod tests {
     use super::*;
-    use crate::{demo, sweep};
+    use crate::{
+        demo, sweep,
+        towers::{
+            FeedEvent,
+            tests::{Frames, pid, spot, tower_of},
+        },
+    };
 
     use procscape_layout::Placement;
 
@@ -227,6 +310,7 @@ mod tests {
                 a: id(a),
                 b: id(b),
                 kind: Kind::Pipe,
+                candidate: false,
             };
             let routing = routes::route(&towers, &[pipe], TRUNK_AT);
             let mut data = MeshData::default();
@@ -292,6 +376,79 @@ mod tests {
                 assert!(covered(&a, &b) && covered(&b, &a), "{:?}", strand.points);
             }
         }
+    }
+
+    #[test]
+    fn should_reroute_only_for_a_tower_a_bus_reaches() {
+        let id = |pid| procscape_protocol::ProcessId {
+            pid,
+            start_ticks: u64::from(pid),
+        };
+        let relations = [Relation {
+            a: id(1),
+            b: id(2),
+            kind: Kind::Unix,
+            candidate: false,
+        }];
+        assert!(touches(&relations, [id(7), id(2)].into_iter()));
+        assert!(
+            !touches(&relations, [id(7), id(8)].into_iter()),
+            "no bus reaches them"
+        );
+        assert!(!touches(&relations, std::iter::empty()));
+        assert!(!touches(&[], [id(1)].into_iter()));
+    }
+
+    /// Three towers in a row, the first two joined by a unix socket, after their first frame;
+    /// and how many routing passes have run.
+    fn joined() -> (Frames, u64) {
+        let mut frames = Frames::scene();
+        frames.run(vec![
+            FeedEvent::Upsert(
+                [0.0, 14.4, 28.8]
+                    .into_iter()
+                    .zip(1..)
+                    .map(|(x, n)| tower_of(pid(n), 2, spot(x)))
+                    .collect(),
+            ),
+            FeedEvent::Relations(vec![Relation {
+                a: pid(1),
+                b: pid(2),
+                kind: Kind::Unix,
+                candidate: false,
+            }]),
+        ]);
+        let passes = passes(&frames);
+        (frames, passes)
+    }
+
+    fn passes(frames: &Frames) -> u64 {
+        frames.app.world().resource::<RouteStats>().passes
+    }
+
+    #[test]
+    fn should_route_once_more_when_a_tower_at_the_end_of_a_bus_moves() {
+        let (mut frames, before) = joined();
+        assert_eq!(before, 1, "the first frame routes the bus");
+        frames.run(vec![FeedEvent::Upsert(vec![tower_of(
+            pid(2),
+            2,
+            spot(20.0),
+        )])]);
+        assert_eq!(passes(&frames), 2);
+        frames.run(Vec::new());
+        assert_eq!(passes(&frames), 2, "and only once");
+    }
+
+    #[test]
+    fn should_not_route_when_a_tower_no_bus_reaches_moves() {
+        let (mut frames, before) = joined();
+        frames.run(vec![FeedEvent::Upsert(vec![tower_of(
+            pid(3),
+            2,
+            spot(40.0),
+        )])]);
+        assert_eq!(passes(&frames), before);
     }
 
     #[test]
@@ -497,6 +654,79 @@ mod tests {
                 hits.is_empty(),
                 "trunk_at {trunk_at}: {} overlaps, e.g. {shown:#?}",
                 hits.len()
+            );
+        }
+    }
+
+    /// Two towers wide enough that the column tray beside each lies between a port's drop
+    /// and its face, joined by a bus of each kind that draws a different pattern. A band
+    /// whose lane lies nearer the face than the drop leaves its port, drops, and runs back
+    /// under the stub along the floor, as where a merged tray lands beside a live tower.
+    fn doubling_back() -> (
+        HashMap<procscape_protocol::ProcessId, Endpoint>,
+        Vec<Relation>,
+    ) {
+        let id = |pid| procscape_protocol::ProcessId {
+            pid,
+            start_ticks: u64::from(pid),
+        };
+        let end = |x: f32, z: f32| Endpoint {
+            at: Vec3::new(x, 0.0, z),
+            floor: 0,
+            half: 4.6,
+            top: 8.3,
+            category: 0,
+        };
+        let towers = HashMap::from([(id(1), end(0.0, 0.0)), (id(2), end(28.8, 39.0))]);
+        let relations = [Kind::Unix, Kind::Pipe, Kind::Shared]
+            .into_iter()
+            .map(|kind| Relation {
+                a: id(1),
+                b: id(2),
+                kind,
+                candidate: false,
+            })
+            .collect();
+        (towers, relations)
+    }
+
+    /// Whether the band heads one way along the floor into a climb and the other way out of
+    /// it.
+    fn doubles_back(points: &[Vec3]) -> bool {
+        points.windows(4).any(|w| {
+            let (before, climb, after) = (w[1] - w[0], w[2] - w[1], w[3] - w[2]);
+            climb.x.abs() + climb.z.abs() < 1e-3
+                && climb.y.abs() > 1e-3
+                && before.y.abs() < 1e-3
+                && after.y.abs() < 1e-3
+                && before.dot(after) < 0.0
+        })
+    }
+
+    #[test]
+    fn should_keep_every_band_face_up_where_it_doubles_back_at_a_port() {
+        let (towers, relations) = doubling_back();
+        let routing = routes::route(&towers, &relations, TRUNK_AT);
+        let doubled: Vec<Group> = routing
+            .strands
+            .iter()
+            .filter(|s| doubles_back(&s.points))
+            .map(|s| s.group)
+            .collect();
+        assert!(
+            !doubled.is_empty(),
+            "the fixture no longer doubles a band back at a port, so it tests nothing"
+        );
+        for strand in &routing.strands {
+            let mut data = MeshData::default();
+            sweep_strand(&mut data, strand);
+            let inward = sweep::backwards(&data);
+            assert!(
+                inward.is_empty(),
+                "{:?} turns {} triangles inward: {:?}",
+                strand.group,
+                inward.len(),
+                strand.points
             );
         }
     }

@@ -12,6 +12,8 @@ use std::{
 
 use procscape_protocol::{ProcessId, ProcessInfo, ProcessStats};
 
+use crate::fds::{self, Budget, FdCounts, FdRead};
+
 /// Fields parsed from `/proc/PID/stat`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stat {
@@ -25,6 +27,8 @@ pub struct Stat {
     pub stats: ProcessStats,
     /// Resident pages.
     pub rss_pages: u64,
+    /// A kernel thread (`PF_KTHREAD` in field 9), which holds no descriptors.
+    pub kernel_thread: bool,
     /// Addresses an exec always replaces: the stack's start (field 28), the heap's start, the
     /// argument area's bounds and the environment's start (fields 47 to 50); zero where
     /// hidden.
@@ -32,6 +36,9 @@ pub struct Stat {
     /// identity and changed it back.
     pub exec: [u64; 5],
 }
+
+/// `PF_KTHREAD` in `stat`'s flags.
+const PF_KTHREAD: u64 = 0x0020_0000;
 
 /// Parses `/proc/PID/stat`. `comm` sits in parentheses and may itself contain them.
 pub fn parse_stat(pid: u32, text: &[u8]) -> Option<Stat> {
@@ -58,6 +65,7 @@ pub fn parse_stat(pid: u32, text: &[u8]) -> Option<Stat> {
             major_faults: num(12)?,
         },
         rss_pages: num(24)?,
+        kernel_thread: num(9)? & PF_KTHREAD != 0,
         exec: [28, 47, 48, 49, 50].map(|n| num(n).unwrap_or(0)),
     })
 }
@@ -199,6 +207,22 @@ pub struct Observed {
     pub stats: ProcessStats,
     /// Map outcome.
     pub maps: MapsRead,
+    /// Descriptors, on a relations scan's tick only.
+    pub fds: Option<(FdRead, FdCounts)>,
+    /// The addresses an exec replaces, as `stat` gave them; a change means descriptors
+    /// read before it belong to another program.
+    pub exec: [u64; 5],
+}
+
+/// A relations scan in progress, shared by the reader threads (ADR-200 decision 6).
+pub struct Scan<'a> {
+    /// Descriptors left in this scan.
+    pub budget: &'a Budget,
+    /// Most descriptors read per process.
+    pub per_process: usize,
+    /// Under `--conceal`, the user: a process not wholly theirs by its identity read
+    /// before the descriptors is not read, so it spends none of the budget.
+    pub only_own: Option<Reader>,
 }
 
 /// Largest `stat`, `status` or `cmdline` read; another user's process controls their size.
@@ -230,9 +254,10 @@ fn read_into(path: &str, buf: &mut Vec<u8>, limit: usize) -> io::Result<bool> {
 }
 
 /// [`read_into`] for a file already open.
-fn read_file(file: File, buf: &mut Vec<u8>, limit: usize) -> io::Result<bool> {
+pub fn read_file(file: File, buf: &mut Vec<u8>, limit: usize) -> io::Result<bool> {
     buf.clear();
-    file.take(limit as u64 + 1).read_to_end(buf)?;
+    file.take((limit as u64).saturating_add(1))
+        .read_to_end(buf)?;
     let longer = buf.len() > limit;
     buf.truncate(limit);
     Ok(longer)
@@ -260,12 +285,15 @@ fn same_process(before: &Stat, after: &Stat) -> Option<bool> {
 
 /// Reads one process. `previous_hash` is the hash of its map at the last read, if any, made
 /// with `hasher`, whose keys are random per run so no process can aim for a collision.
-/// Returns `None` when the process vanished or its pid was reused during the read.
+/// During a relations `scan` its descriptors are read too, between the same two `stat`
+/// reads, so a reused pid discards them with everything else. Returns `None` when the
+/// process vanished or its pid was reused during the read.
 pub fn read_process(
     pid: u32,
     page_size: u64,
     hasher: &RandomState,
     previous_hash: impl Fn(ProcessId) -> Option<u64>,
+    scan: Option<&Scan<'_>>,
     buf: &mut Buffers,
 ) -> Option<Observed> {
     let stat_path = format!("/proc/{pid}/stat");
@@ -307,6 +335,17 @@ pub fn read_process(
         Err(e) => MapsRead::Unreadable(e.to_string()),
     };
 
+    let fds = scan.map(|scan| {
+        let hidden = scan
+            .only_own
+            .is_some_and(|reader| !identity.is_some_and(|i| i.is_wholly(reader)));
+        if hidden {
+            (FdRead::Withheld, FdCounts::default())
+        } else {
+            fds::read_descriptors(pid, stat.kernel_thread, scan.per_process, scan.budget)
+        }
+    });
+
     // Same identity after the map read, or the map read between may belong to another user.
     let identity_after = read_identity(pid, &mut buf.status);
     // Same start time after all the reads, or this was a different process; and no exec
@@ -334,6 +373,8 @@ pub fn read_process(
             ..stat.stats
         },
         maps,
+        fds,
+        exec: stat.exec,
     })
 }
 
@@ -364,6 +405,7 @@ mod tests {
             (6011, 3)
         );
         assert_eq!(stat.rss_pages, 1234);
+        assert!(!stat.kernel_thread);
         assert_eq!(stat.exec, [0; 5], "hidden fields read as zero");
     }
 
@@ -397,6 +439,13 @@ mod tests {
             ..before.clone()
         };
         assert_eq!(same_process(&before, &reused), None, "another process");
+    }
+
+    #[test]
+    fn should_tell_a_kernel_thread_by_its_flags() {
+        let kthread = b"2 (kthreadd) S 0 0 0 0 -1 2129984 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0 \
+            18446744073709551615 0 0 0 0 0 0 0 2147483647 0 0 0 0 17 3 0 0 0 0 0 0 0 0 0 0 0 0 0\n";
+        assert!(parse_stat(2, kthread).unwrap().kernel_thread);
     }
 
     #[test]
@@ -515,19 +564,57 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    /// Under `--conceal`, a process not wholly the user's is not read and spends none of
+    /// the budget; the user's own is read.
+    #[test]
+    fn should_not_read_another_users_descriptors_under_conceal() {
+        let pid = std::process::id();
+        let hasher = RandomState::new();
+        let mut buf = Buffers::default();
+        let me = Reader::current();
+        if me.uid == 0 {
+            eprintln!("skipped: as root, this process holds capabilities and is never ours");
+            return;
+        }
+        let someone_else = Reader {
+            uid: me.uid.wrapping_add(1),
+            ..me
+        };
+        let budget = Budget::new(1_000_000);
+        let scan = |reader| Scan {
+            budget: &budget,
+            per_process: 16_384,
+            only_own: Some(reader),
+        };
+        let other = read_process(
+            pid,
+            4096,
+            &hasher,
+            |_| None,
+            Some(&scan(someone_else)),
+            &mut buf,
+        )
+        .unwrap();
+        assert!(matches!(other.fds, Some((FdRead::Withheld, _))));
+        assert_eq!(budget.left(), 1_000_000, "nothing spent");
+        let own = read_process(pid, 4096, &hasher, |_| None, Some(&scan(me)), &mut buf).unwrap();
+        assert!(matches!(own.fds, Some((FdRead::Read(_), _))));
+        assert!(budget.left() < 1_000_000);
+    }
+
     #[test]
     fn should_read_this_process_with_a_stable_identity() {
         let pid = std::process::id();
         let mut buf = Buffers::default();
         let hasher = RandomState::new();
-        let first = read_process(pid, 4096, &hasher, |_| None, &mut buf).unwrap();
+        let first = read_process(pid, 4096, &hasher, |_| None, None, &mut buf).unwrap();
         assert_eq!(first.info.id.pid, pid);
         let MapsRead::Changed { hash, .. } = first.maps else {
             panic!("expected a fresh map, got {:?}", first.maps);
         };
         assert!(first.stats.rss_bytes > 0);
         // Re-reading with the previous hash reports the map unchanged, unless it really moved.
-        let again = read_process(pid, 4096, &hasher, |_| Some(hash), &mut buf).unwrap();
+        let again = read_process(pid, 4096, &hasher, |_| Some(hash), None, &mut buf).unwrap();
         assert_eq!(again.info.id, first.info.id);
     }
 

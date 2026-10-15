@@ -7,11 +7,19 @@ from pathlib import Path
 from . import drift, prose, values
 from .memory_sheets import sheet_legend, sheet_marks, sheet_towers
 from .bus_sheets import sheet_buses, sheet_direction, sheet_trunks
-from .adr_sheets import sheet_terminals
-from .strata_sheets import sheet_strata
+from .adr_sheets import sheet_terminals as sheet_adr_303
+from .camera_sheet import sheet_camera as sheet_adr_312
+from .control_panel_sheet import sheet_control_panel as sheet_adr_310
+from .strata_sheet import sheet_strata
 from .inspector_sheet import sheet_inspector
+from .slots_sheet import sheet_slots
+from .ghosts_sheet import sheet_ghosts
+from .routing_sheet import sheet_routing
+from .terminal_sheets import sheet_terminals
+from .strata_sheets import sheet_strata as sheet_adr_304
 from .catalog_sky import sheet_groups, sheet_networks, sheet_sky
 from .catalog_deep import sheet_devices, sheet_firmware, sheet_machine, sheet_storage
+from .callouts_sheet import sheet_callouts
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -26,19 +34,27 @@ GUIDE_SHEETS = {
     "trunks": sheet_trunks,
     "direction": sheet_direction,
     "legend": sheet_legend,
+    "terminals": sheet_terminals,
+    "strata": sheet_strata,
+    "inspector": sheet_inspector,
 }
-# Sheets drawn for decision records, each with the file it is written to.
+# Concept sheets drawn for decision records, each with the file it is written to.
 OTHER_SHEETS = {
-    "terminals": (sheet_terminals, "ADR-303-terminals.svg"),
-    "strata": (sheet_strata, "ADR-304-strata.svg"),
-    "sky": (sheet_sky, "ADR-305-sky.svg"),
-    "networks": (sheet_networks, "ADR-305-networks.svg"),
-    "groups": (sheet_groups, "ADR-305-groups.svg"),
-    "devices": (sheet_devices, "ADR-305-devices.svg"),
-    "machine": (sheet_machine, "ADR-305-machine.svg"),
-    "storage": (sheet_storage, "ADR-305-storage.svg"),
-    "firmware": (sheet_firmware, "ADR-305-firmware.svg"),
-    "inspector": (sheet_inspector, "ADR-307-inspector.svg"),
+    "adr-303": (sheet_adr_303, "ADR-303-terminals.svg"),
+    "adr-304": (sheet_adr_304, "ADR-304-strata.svg"),
+    "adr-305-sky": (sheet_sky, "ADR-305-sky.svg"),
+    "adr-305-networks": (sheet_networks, "ADR-305-networks.svg"),
+    "adr-305-groups": (sheet_groups, "ADR-305-groups.svg"),
+    "adr-305-devices": (sheet_devices, "ADR-305-devices.svg"),
+    "adr-305-machine": (sheet_machine, "ADR-305-machine.svg"),
+    "adr-305-storage": (sheet_storage, "ADR-305-storage.svg"),
+    "adr-305-firmware": (sheet_firmware, "ADR-305-firmware.svg"),
+    "adr-307": (sheet_callouts, "ADR-307-inspector.svg"),
+    "adr-310": (sheet_adr_310, "ADR-310-control-panel.svg"),
+    "adr-311": (sheet_slots, "ADR-311-panel-slots.svg"),
+    "adr-312": (sheet_adr_312, "ADR-312-camera-sequencing.svg"),
+    "adr-313": (sheet_ghosts, "ADR-313-ghosts.svg"),
+    "adr-314": (sheet_routing, "ADR-314-routing.svg"),
 }
 EVERY = {**GUIDE_SHEETS, **{name: draw for name, (draw, _) in OTHER_SHEETS.items()}}
 
@@ -65,7 +81,7 @@ def check(names):
 def main():
     parser = argparse.ArgumentParser(
         prog=ENTRY, description="Draw the visual guide's sheets as SVG.",
-        epilog="With no SHEET, every guide sheet; a decision record's sheet only when named.")
+        epilog="With no SHEET, every guide sheet; a decision record's concept sheet (adr-N) only when named.")
     parser.add_argument("sheets", nargs="*", metavar="SHEET", help=", ".join(EVERY))
     parser.add_argument("--check", action="store_true",
                         help="draw in memory and exit 1 on a stale sheet, a drifted value or a stale number "
