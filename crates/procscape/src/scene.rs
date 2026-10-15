@@ -55,6 +55,18 @@ impl Default for FloorBounds {
     }
 }
 
+impl FloorBounds {
+    /// The floor drawn for these bounds, as its centre and half-extent in Bevy `(x, z)`:
+    /// the towers' extent and a margin, snapped to whole grid cells so the lines stay put in
+    /// the world as the floor grows.
+    pub fn floor(&self) -> (Vec2, Vec2) {
+        let centre = ((self.lo + self.hi) * 0.5 / GRID_CELL).round() * GRID_CELL;
+        let half = (((self.hi - self.lo) * 0.5 + Vec2::splat(FLOOR_MARGIN)) / GRID_CELL).ceil()
+            * GRID_CELL;
+        (centre, half)
+    }
+}
+
 /// Margin of floor beyond the outermost towers.
 const FLOOR_MARGIN: f32 = 24.0;
 
@@ -103,10 +115,7 @@ fn fit_floor(
     if !bounds.is_changed() {
         return;
     }
-    // Snap to whole grid cells so the lines stay put in the world as the floor grows.
-    let centre = ((bounds.lo + bounds.hi) * 0.5 / GRID_CELL).round() * GRID_CELL;
-    let half = (((bounds.hi - bounds.lo) * 0.5 + Vec2::splat(FLOOR_MARGIN)) / GRID_CELL).ceil()
-        * GRID_CELL;
+    let (centre, half) = bounds.floor();
     for mut slab in &mut slabs {
         *slab = Transform::from_xyz(centre.x, 0.0, centre.y).with_scale(Vec3::new(
             half.x * 2.0,

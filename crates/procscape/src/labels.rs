@@ -1,9 +1,11 @@
-//! Labels (SPEC §8, §14): a process's name over its lid, `family ×N` over each hull, and
-//! each terminal's ports or count over its end-piece (ADR-303).
+//! Labels (SPEC §8, §14): a process's name over its lid, `family ×N` over each hull, each
+//! terminal's ports or count over its end-piece (ADR-303), and each stratum's name at the
+//! corner of the strata frame (ADR-308).
 //!
 //! Labels are drawn in screen space with egui each frame. A process label fades out between
 //! 90 and 140 units from the camera; a tower inside a hull shows its label only within 45,
-//! since the hull's label names it. Hull labels reach farther. A terminal is labelled within
+//! since the hull's label names it. Hull labels reach farther, and stratum labels never fade,
+//! though one the floor hides from above is not drawn. A terminal is labelled within
 //! 45 of the camera, and every terminal of the selected process at any distance. The selected
 //! tower's label is always drawn in full and placed first, then its terminals'. Otherwise
 //! process and hull labels are placed before terminal labels, and among each nearer labels
@@ -25,7 +27,9 @@ use crate::{
     camera::OrbitCamera,
     hulls::HullLabels,
     palette,
+    scene::FloorBounds,
     select::Selected,
+    strata::{self, HeldHorizon},
     terminals::TerminalLabels,
     towers::{Extent, Tower},
 };
@@ -50,6 +54,10 @@ const LIFT: f32 = 0.6;
 const TOWER_FONT: f32 = 12.0;
 const HULL_FONT: f32 = 14.0;
 const TERMINAL_FONT: f32 = 11.0;
+const STRATUM_FONT: f32 = 14.0;
+/// A stratum's label stands at a corner at least this far inside the view, across and up or
+/// down, so the label centred on it reads whole.
+const STRATUM_INSET: Vec2 = Vec2::new(200.0, 30.0);
 
 /// Draws the labels every frame.
 pub struct LabelPlugin;
@@ -191,7 +199,7 @@ fn color32(color: Color, alpha: f32) -> egui::Color32 {
 /// A label that passed the distance and view checks this frame.
 struct Item {
     galley: Arc<egui::Galley>,
-    category: usize,
+    color: Color,
     alpha: f32,
 }
 
@@ -212,6 +220,8 @@ fn draw(
     hulls: Res<HullLabels>,
     terminals: Res<TerminalLabels>,
     selected: Res<Selected>,
+    bounds: Res<FloorBounds>,
+    horizon: Res<HeldHorizon>,
     mut scratch: Local<Scratch>,
 ) -> Result {
     let Ok((camera, view)) = cameras.single() else {
@@ -236,7 +246,7 @@ fn draw(
 
     // `depth` orders placement.
     let mut consider =
-        |text: &str, anchor: Vec3, depth: Depth, category: usize, alpha: f32, font: f32| {
+        |text: &str, anchor: Vec3, depth: Depth, color: Color, alpha: f32, font: f32| {
             let Ok(at) = camera.world_to_viewport(view, anchor) else {
                 return;
             };
@@ -258,7 +268,7 @@ fn draw(
             slots.push(slot);
             items.push(Item {
                 galley,
-                category,
+                color,
                 alpha,
             });
         };
@@ -271,7 +281,7 @@ fn draw(
                 name.as_str(),
                 anchor,
                 depth,
-                tower.category,
+                palette::CATEGORIES[tower.category],
                 alpha,
                 TOWER_FONT,
             );
@@ -285,21 +295,45 @@ fn draw(
                 tier: Tier::Landscape,
                 distance: eye.distance(anchor),
             };
-            consider(text, anchor, depth, *category, alpha, HULL_FONT);
+            let color = palette::CATEGORIES[*category];
+            consider(text, anchor, depth, color, alpha, HULL_FONT);
         }
     }
 
     for l in &terminals.0 {
         let chosen = selected.0.is_some_and(|s| s.id == l.id);
         if let Some(depth) = terminal_label(eye.distance(l.anchor), chosen) {
-            consider(&l.text, l.anchor, depth, l.category, 1.0, TERMINAL_FONT);
+            let color = palette::CATEGORIES[l.category];
+            consider(&l.text, l.anchor, depth, color, 1.0, TERMINAL_FONT);
         }
+    }
+    let project = |p: Vec3| camera.world_to_viewport(view, p).ok();
+    let sight = Rect::from_corners(viewport.min + STRATUM_INSET, viewport.max - STRATUM_INSET);
+    for (text, anchor) in strata::labels(&bounds, horizon.0, eye, project, sight) {
+        let anchor = anchor + Vec3::Y * LIFT;
+        let depth = Depth {
+            tier: Tier::Landscape,
+            distance: eye.distance(anchor),
+        };
+        consider(&text, anchor, depth, strata::STEEL, 1.0, STRATUM_FONT);
     }
 
     place(slots, order, placed);
-    let painter = ctx.layer_painter(egui::LayerId::background());
-    for &i in placed.iter() {
-        let (slot, item) = (&slots[i], &items[i]);
+    paint(
+        &ctx.layer_painter(egui::LayerId::background()),
+        zoom,
+        placed.iter().map(|&i| (&slots[i], &items[i])),
+    );
+    Ok(())
+}
+
+/// Paints placed labels, each with its anchor at its bottom centre.
+fn paint<'a>(
+    painter: &egui::Painter,
+    zoom: f32,
+    labels: impl Iterator<Item = (&'a Slot, &'a Item)>,
+) {
+    for (slot, item) in labels {
         let size = item.galley.size();
         let top_left = egui::pos2(slot.at.x / zoom - size.x * 0.5, slot.at.y / zoom - size.y);
         // A soft shadow keeps light text readable over light towers.
@@ -311,10 +345,9 @@ fn draw(
         painter.galley(
             top_left,
             item.galley.clone(),
-            color32(palette::CATEGORIES[item.category], item.alpha),
+            color32(item.color, item.alpha),
         );
     }
-    Ok(())
 }
 
 #[cfg(test)]

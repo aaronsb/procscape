@@ -36,6 +36,7 @@ use crate::{
     scene::FloorBounds,
     slabs::UpperFloors,
     slots::Stack,
+    strata::FullLayout,
     terminals::SocketEnds,
     tower_parts::{Finish, Part, parts},
 };
@@ -185,6 +186,7 @@ pub struct TowerPlugin;
 impl Plugin for TowerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Towers>()
+            .add_message::<FullLayout>()
             .add_systems(Update, (apply_feed.in_set(FeedApplied), glide).chain());
     }
 }
@@ -337,6 +339,7 @@ fn apply_feed(
     mut boxes: Boxes,
     mut names: Query<&mut Name, With<Tower>>,
     mut cameras: Query<&mut OrbitCamera>,
+    mut laid_out: MessageWriter<FullLayout>,
     mut wanted: Local<Vec<Part>>,
 ) {
     let Some(feed) = feed else { return };
@@ -344,6 +347,7 @@ fn apply_feed(
     for _ in 0..EVENTS_PER_FRAME {
         let (specs, glide) = match rx.try_recv() {
             Ok(FeedEvent::Reset(specs)) => {
+                laid_out.write(FullLayout::of(specs.iter().map(|s| s.at)));
                 let keep: HashSet<ProcessId> = specs.iter().map(|s| s.id).collect();
                 towers.placed.retain(|id, placed| {
                     let alive = keep.contains(id);
