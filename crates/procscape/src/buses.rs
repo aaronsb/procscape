@@ -439,6 +439,56 @@ mod tests {
     }
 
     #[test]
+    fn should_never_set_a_turn_tighter_than_half_a_band_in_the_demo_scene() {
+        let (ends, relations) = demo_scene();
+        for trunk_at in [routes::TRUNK_AT, 3] {
+            let routing = routes::route(&ends, &relations, trunk_at);
+            let tightest = routing
+                .strands
+                .iter()
+                .flat_map(|s| s.radii.iter().copied())
+                .filter(|&r| r > 0.0)
+                .fold(f32::MAX, f32::min);
+            assert!(
+                tightest >= routes::BAND_WIDTH * 0.5 - 1e-5,
+                "trunks at {trunk_at}: {tightest}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_never_fold_a_band_back_on_itself_in_the_demo_scene() {
+        let (ends, relations) = demo_scene();
+        for trunk_at in [routes::TRUNK_AT, 3, 2] {
+            let routing = routes::route(&ends, &relations, trunk_at);
+            let mut folded = Vec::new();
+            for (i, strand) in routing.strands.iter().enumerate() {
+                let s = sweep::samples(&strand.points, &strand.counts, &strand.radii);
+                let f = sweep::frames(&s);
+                for (k, (s, f)) in s.windows(2).zip(f.windows(2)).enumerate() {
+                    let a = s[0].corners(f[0].0, f[0].1);
+                    let b = s[1].corners(f[1].0, f[1].1);
+                    let ahead = s[0].tangent + s[1].tangent;
+                    let back: Vec<f32> = a
+                        .iter()
+                        .zip(&b)
+                        .map(|(a, b)| (*b - *a).dot(ahead))
+                        .collect();
+                    // Bands lie hundreds of units out, where f32 keeps about 1e-4; a fold
+                    // steps back by centimetres.
+                    if back.iter().any(|&d| d < -1e-3) {
+                        folded.push(format!(
+                            "strand {i} sample {k} at {} -> {} bends {:?} {:?} widths {} {} steps {back:?}",
+                            s[0].at, s[1].at, s[0].bend, s[1].bend, s[0].width, s[1].width
+                        ));
+                    }
+                }
+            }
+            assert!(folded.is_empty(), "trunks at {trunk_at}: {folded:?}");
+        }
+    }
+
+    #[test]
     fn should_keep_every_bus_clear_of_every_other_in_the_demo_scene() {
         let (ends, relations) = demo_scene();
         // With trunks off, a port's floor run can lie along another bus's lane (#46).

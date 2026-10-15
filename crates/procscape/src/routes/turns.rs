@@ -2,12 +2,13 @@
 
 use bevy::math::Vec3;
 
-use super::{EPS, Strand};
+use super::{BAND_WIDTH, EPS, Strand};
 
 /// Centreline radius of a turn on the floor for the innermost bus of a junction.
 pub const TURN_RADIUS: f32 = 0.5;
-/// The tightest a junction's innermost turn gets when its legs are short.
-pub(super) const MIN_TURN: f32 = 0.05;
+/// The tightest a junction's innermost turn gets when its legs are short: half a band's
+/// width, so a single band's inner edge comes to a point at the tightest and never folds.
+pub(super) const MIN_TURN: f32 = BAND_WIDTH * 0.5;
 /// How far apart, across each leg, two buses turning together may lie: side by side, or
 /// beside a trunk.
 pub(super) const BESIDE: f32 = 1.0;
