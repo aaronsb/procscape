@@ -218,6 +218,13 @@ pub(super) fn raise(strand: &mut Strand, mut spans: Vec<Span>) {
             .min(floor_hi - sp.hi)
             .max(MIN_RAMP);
     }
+    // A hop centred on a climb (a port's drop, a riser) has no level run to rise from.
+    spans.retain(|sp| {
+        let mid = (sp.lo + sp.hi) * 0.5;
+        (0..p.len() - 1)
+            .find(|&k| s_at[k] <= mid && mid <= s_at[k + 1])
+            .is_some_and(level)
+    });
     spans.retain(|sp| sp.hi > sp.lo);
     spans.sort_by(|a, b| a.lo.total_cmp(&b.lo));
     let mut merged: Vec<Span> = Vec::new();

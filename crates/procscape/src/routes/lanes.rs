@@ -74,11 +74,20 @@ pub(super) fn overlaps(a: &Stretch, b: &Stretch) -> bool {
     a.lo <= b.hi + EPS && b.lo <= a.hi + EPS
 }
 
-/// The most of `stretches` over any one point.
+/// The most routes of `stretches` over any one point: two legs of one route count once.
 pub(super) fn peak(stretches: &[Stretch]) -> usize {
     stretches
         .iter()
-        .map(|s| stretches.iter().filter(|o| overlaps(o, s)).count())
+        .map(|s| {
+            let mut routes: Vec<usize> = stretches
+                .iter()
+                .filter(|o| overlaps(o, s))
+                .map(|o| o.route)
+                .collect();
+            routes.sort_unstable();
+            routes.dedup();
+            routes.len()
+        })
         .max()
         .unwrap_or(0)
 }

@@ -108,7 +108,13 @@ considered:
   - operator: aaronsb
     said: "Corner steps, Face drops, Bends in general, Tall corridors,  I am working up some examples visually"
     via: session question on which parts of the articulated look are the problem
-status: proposed
+  - operator: aaronsb
+    said: "Routing looks good."
+    via: session reply to the first tray prototype screenshots
+  - operator: aaronsb
+    said: "That wide bundled channel looks great! It just needs shader lines that still show all the lines"
+    via: session reply to trunk screenshots
+status: accepted
 date: 2026-10-14
 deciders:
   - aaronsb
@@ -135,7 +141,7 @@ Towers stand in cells on floors 18 apart (SPEC §5). Gaps between cells are at l
 
 1. **Always shown.** Every relation has a bus at all times. Buses and trays are drawn muted and low in contrast, so they read as infrastructure under the towers; selection brightens the selected process's buses (SPEC §15).
 2. **One swept band per bus.** A bus is a cross-section 0.1 high and 0.3 wide, wide side horizontal, swept along one centreline from port to port, so it has no joints. A band never twists: its width stays horizontal through every bend.
-3. **Trays.** Each floor has a tray network on its plane: one tray along every gap between columns of cells and one along every gap between rows. A band's centre sits 0.15 above the floor. A tray's width is the sum of its lanes' widths with 0.1 between lanes, centred in its gap, and its two edges are drawn as faint rails. Parallel trays that would run into each other (their stretches overlap and their widths reach across the space between them) are laid out as one, at the mean of the gap lines it joins. A route whose two columns fall in one tray keeps a lane for each.
+3. **Trays.** Each floor has a tray network on its plane: one tray along every gap between columns of cells and one along every gap between rows. A band's centre sits 0.15 above the floor. A tray's width is the sum of its lanes' widths with 0.1 between lanes, centred in its gap, and its two edges are drawn as faint rails. Parallel trays that would run into each other (their stretches overlap and their widths reach across the space between them) are laid out as one, at the mean of the gap lines it joins. A route whose two columns meet in one tray runs straight along it from port to port.
 4. **Lanes.** Within a tray, bands are ordered across it by relation kind (unix socket, pipe, network, shared) and then category. Bands of one kind and category whose stretches overlap share a lane, side by side in slots 0.04 apart. Lanes and slots are assigned by interval colouring; a lane never takes a stretch that another group's lane member overlaps. Slots are handed out from the side most buses come in from, farthest entry along the travel first, so buses turning in together nest instead of crossing.
 5. **Trunks: a level of detail.** Where a group sharing a port, or a lane, reaches the trunk threshold (8 by default; `--trunk-at N`, or `trunks N|off` at the dev socket), its buses share one centreline as a trunk instead of lying side by side. A trunk is twice a band's thickness and wider than one band by half a band for each doubling of its count, at most 1.2. The shader rules its wide faces into one lane per bus, with lines that thin but stay drawn at any distance. A bus leaves a trunk where its way parts, and the trunk tapers behind it. A single bus is never ruled.
 6. **Ports.** A bus plugs into its tower perpendicular to the face, at the face of the tower's selection box and at mid-height, leaves it horizontally, and makes one flatwise bend down to the floor and one out along it. A face's ports start at its middle and spread out across it as more are needed, one bundle per group, bundles ordered by the direction their routes head; a bundle below the threshold lays its ports side by side, and one at or above it shares one port.

@@ -348,13 +348,18 @@ impl<'a> Plan<'a> {
         let (top_a, top_b) = (ya - LIFT + ha, yb - LIFT + hb);
         let travel = if xb + EPS < xa { -1.0 } else { 1.0 };
 
+        // Both columns in one tray at one place: the route runs straight along it from port
+        // to port, never out to the row and back.
+        let through = (xa - xb).abs() < EPS && ta.floor == tb.floor;
         let mut points = vec![
             Vec3::new(face_a, top_a, za),
             Vec3::new(face_a + STUB, top_a, za),
             Vec3::new(face_a + STUB, ya, za),
             Vec3::new(xa, ya, za),
-            Vec3::new(xa, ya, rz),
         ];
+        if !through {
+            points.push(Vec3::new(xa, ya, rz));
+        }
         if ta.floor > tb.floor {
             let x = xa + travel * RISER_RUN;
             points.extend([Vec3::new(x, ya, rz), Vec3::new(x, yr, rz)]);
@@ -363,8 +368,10 @@ impl<'a> Plan<'a> {
             let x = xb - travel * RISER_RUN;
             points.extend([Vec3::new(x, yr, rz), Vec3::new(x, yb, rz)]);
         }
+        if !through {
+            points.push(Vec3::new(xb, yb, rz));
+        }
         points.extend([
-            Vec3::new(xb, yb, rz),
             Vec3::new(xb, yb, zb),
             Vec3::new(face_b - STUB, yb, zb),
             Vec3::new(face_b - STUB, top_b, zb),
@@ -553,8 +560,14 @@ mod tests {
     fn should_keep_two_legs_in_one_tray_apart_when_neighbours_share_a_column() {
         // Neighbouring cells: the first tower's +x column is the second's -x column.
         let towers = HashMap::from([(id(1), tower(0.0, 0.0)), (id(2), tower(9.6, 0.0))]);
-        let routing = route(&towers, &[unix(1, 2)], TRUNK_AT);
-        sound(&routing);
+        for trunk_at in [2, TRUNK_AT] {
+            sound(&route(&towers, &[unix(1, 2)], trunk_at));
+            sound(&route(
+                &towers,
+                &[unix(1, 2), unix(1, 2), unix(1, 2), unix(1, 2)],
+                trunk_at,
+            ));
+        }
     }
 
     #[test]
