@@ -4,7 +4,12 @@
 //! rather than confirmed (ADR-200's candidate) is drawn like any other but without direction
 //! marks, since nothing confirmed which ends hold it.
 
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
+
+use procscape_protocol::ProcessId;
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -158,8 +163,22 @@ pub fn mesh(data: MeshData) -> Mesh {
     .with_inserted_indices(Indices::U32(data.indices))
 }
 
-/// Reroutes everything when a tower, the relations or the style change. Routing is a global
-/// pass over every relation (ADR-301 consequences, #48); the meshes are simply rebuilt.
+/// Whether any of the `changed` towers is an end of one of `relations`: only then can a
+/// tower's change move a route.
+fn touches(relations: &[Relation], mut changed: impl Iterator<Item = ProcessId>) -> bool {
+    let Some(first) = changed.next() else {
+        return false;
+    };
+    let ends: HashSet<ProcessId> = relations.iter().flat_map(|r| [r.a, r.b]).collect();
+    std::iter::once(first)
+        .chain(changed)
+        .any(|id| ends.contains(&id))
+}
+
+/// Reroutes everything when the relations, the style, or a tower at the end of a relation
+/// change. Routing is a global pass over every relation (ADR-301 consequences, #48) that
+/// takes about 170 ms at a live desktop's 1,400 relations, so a tower that no bus reaches,
+/// such as a short-lived process starting, never triggers it; the meshes are simply rebuilt.
 #[allow(clippy::too_many_arguments)]
 fn follow(
     mut commands: Commands,
@@ -168,12 +187,15 @@ fn follow(
     relations: Res<Relations>,
     style: Res<BusStyle>,
     towers: Query<&Tower>,
-    changed: Query<(), Changed<Tower>>,
+    changed: Query<&Tower, Changed<Tower>>,
     existing: Query<Entity, With<Bus>>,
     mut routed: ResMut<Routed>,
     mut stats: ResMut<RouteStats>,
 ) {
-    if !relations.is_changed() && !style.is_changed() && changed.is_empty() {
+    if !relations.is_changed()
+        && !style.is_changed()
+        && !touches(&relations.0, changed.iter().map(|t| t.id))
+    {
         return;
     }
     let started = Instant::now();
@@ -341,6 +363,27 @@ mod tests {
                 assert!(covered(&a, &b) && covered(&b, &a), "{:?}", strand.points);
             }
         }
+    }
+
+    #[test]
+    fn should_reroute_only_for_a_tower_a_bus_reaches() {
+        let id = |pid| procscape_protocol::ProcessId {
+            pid,
+            start_ticks: u64::from(pid),
+        };
+        let relations = [Relation {
+            a: id(1),
+            b: id(2),
+            kind: Kind::Unix,
+            candidate: false,
+        }];
+        assert!(touches(&relations, [id(7), id(2)].into_iter()));
+        assert!(
+            !touches(&relations, [id(7), id(8)].into_iter()),
+            "no bus reaches them"
+        );
+        assert!(!touches(&relations, std::iter::empty()));
+        assert!(!touches(&[], [id(1)].into_iter()));
     }
 
     #[test]
