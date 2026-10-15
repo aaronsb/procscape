@@ -429,7 +429,15 @@ fn should_route_a_pipe_from_its_writer_as_the_collector_sends_it() {
             },
         )
     }));
-    let routing = routes::route(&towers, &buses, routes::TRUNK_AT, routes::BUNDLING);
+    let routing = routes::route(
+        &towers,
+        &buses,
+        routes::Style {
+            trunk_at: routes::TRUNK_AT,
+            bundling: routes::BUNDLING,
+            ..routes::Style::default()
+        },
+    );
     assert!(
         routing.strands[0].reversed,
         "4 writes, so the data runs 4 → 2"

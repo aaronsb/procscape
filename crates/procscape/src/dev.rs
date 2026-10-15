@@ -22,6 +22,7 @@
 //! | `rearrange` | asks the collector link for a fresh layout |
 //! | `trunks <n>` or `trunks off` | sets the bus trunk threshold, or turns trunks off |
 //! | `bundling on` or `bundling off` | routes long buses along desire paths, or every bus in the fixed shape |
+//! | `levels on` or `levels off` | cruises buses at flight levels, or keeps them on the tray plane humping where they cross |
 //! | `routes <absolute path>` | writes what routing is given (every tower's endpoint and every relation) as text, for measuring routing offline |
 //! | `quit` | exits the viewer |
 //!
@@ -350,17 +351,23 @@ fn json_string(s: &str) -> String {
 }
 
 /// Sets how buses are drawn: the trunk threshold from `trunks <n>` or `trunks off`, or
-/// desire paths from `bundling on` or `bundling off`.
+/// desire paths from `bundling on` or `bundling off`, or flight levels from `levels on` or
+/// `levels off`.
 fn set_style(verb: &str, args: &str, buses: &mut BusStyle) -> String {
+    let style = &mut buses.0;
     match (verb, args) {
         ("bundling", "on" | "off") => {
-            buses.bundling = args == "on";
+            style.bundling = args == "on";
             ok_reply()
         }
-        ("bundling", _) => error_reply("usage: bundling on | off"),
+        ("levels", "on" | "off") => {
+            style.levels = args == "on";
+            ok_reply()
+        }
+        ("bundling" | "levels", _) => error_reply(&format!("usage: {verb} on | off")),
         _ => match parse_trunks(args) {
             Ok(at) => {
-                buses.trunk_at = at;
+                style.trunk_at = at;
                 ok_reply()
             }
             Err(e) => error_reply(&e),
@@ -749,7 +756,7 @@ fn handle_requests(
         let args = args.trim();
         let response = match (verb, args) {
             ("ping", "") => Some(ok_reply()),
-            ("trunks" | "bundling", args) => Some(set_style(verb, args, &mut buses)),
+            ("trunks" | "bundling" | "levels", args) => Some(set_style(verb, args, &mut buses)),
             ("routes", path) => Some(write_routes(path, &towers, &relations.0)),
             ("state", "") => {
                 let fps = diagnostics

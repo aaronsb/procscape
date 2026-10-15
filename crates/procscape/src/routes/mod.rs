@@ -20,6 +20,9 @@ use procscape_protocol::ProcessId;
 mod bundle;
 mod hops;
 mod lanes;
+mod levels;
+#[cfg(test)]
+pub use levels::{GRADES, MAX_LEVELS};
 mod ports;
 mod trunks;
 mod turns;
@@ -135,6 +138,9 @@ pub struct Strand {
     pub group: Group,
     /// Which relation it draws: its index in the relations given to [`route`].
     pub relation: usize,
+    /// Its cruise level above the floor's tray plane, 0 on the plane; always 0 with levels
+    /// off.
+    pub level: u32,
 }
 
 /// A tray's edge rail: a straight box.
@@ -157,11 +163,40 @@ pub struct Routing {
     pub bundled: usize,
     /// How many times a band humps over another: crossings on a floor's plane.
     pub crossings: usize,
+    /// How many levels the busiest floor needed; 0 with levels off.
+    pub levels: u32,
+    /// How many sets of routes (a trunk counts once) found no free level under the cap and
+    /// share one with routes they meet, humping where they cross.
+    pub over_levels: usize,
 }
 
 /// Whether long buses route over the tray graph along desire paths by default
 /// (see the `bundle` module); `bundling off` at the dev socket compares the fixed shape.
 pub const BUNDLING: bool = true;
+/// Whether buses cruise at flight levels by default (see the `levels` module) rather than
+/// humping where they cross; `levels off` at the dev socket compares the humps.
+pub const LEVELS: bool = true;
+
+/// How a routing pass lays buses out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Style {
+    /// Groups this large sharing a port or a stretch of tray run as one trunk.
+    pub trunk_at: usize,
+    /// Whether long buses take desire paths over the tray graph.
+    pub bundling: bool,
+    /// Whether buses cruise at flight levels instead of humping where they cross.
+    pub levels: bool,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            trunk_at: TRUNK_AT,
+            bundling: BUNDLING,
+            levels: LEVELS,
+        }
+    }
+}
 
 /// Band thickness.
 pub const BAND_HEIGHT: f32 = 0.1;
@@ -459,6 +494,7 @@ impl<'a> Plan<'a> {
             reversed: r.reversed,
             candidate: r.candidate,
             relation: r.relation,
+            level: 0,
         }
     }
 
@@ -591,30 +627,49 @@ pub fn height_of(count: u32) -> f32 {
     if count > 1 { TRUNK_HEIGHT } else { BAND_HEIGHT }
 }
 
-/// Routes every relation whose two endpoints are known; groups of `trunk_at` or more
-/// sharing a port or a stretch of tray run as trunks; with `bundling`, long buses take
-/// desire paths over the tray graph, and otherwise every bus takes the fixed shape.
+/// Routes every relation whose two endpoints are known, as `style` says: groups of
+/// `trunk_at` or more sharing a port or a stretch of tray run as trunks; with `bundling`,
+/// long buses take desire paths over the tray graph, and otherwise every bus takes the fixed
+/// shape; with `levels`, buses cruise at flight levels and never hump, and otherwise they
+/// run on the tray plane and hump where they cross.
 #[must_use]
 pub fn route(
     towers: &HashMap<ProcessId, Endpoint>,
     relations: &[Relation],
-    trunk_at: usize,
-    bundling: bool,
+    style: Style,
 ) -> Routing {
-    let plan = Plan::new(towers, relations, trunk_at.max(2), MERGE_ROUNDS, bundling);
+    let plan = Plan::new(
+        towers,
+        relations,
+        style.trunk_at.max(2),
+        MERGE_ROUNDS,
+        style.bundling,
+    );
     let mut strands: Vec<Strand> = (0..plan.routes.len()).map(|i| plan.strand(i)).collect();
     let rails = plan.rails(&strands);
     count_shared(&mut strands);
+    let levels = style.levels.then(|| levels::assign(&strands));
+    if let Some(levels) = &levels {
+        for (strand, &level) in strands.iter_mut().zip(&levels.of) {
+            levels::lift(strand, level);
+        }
+    }
+    if levels.is_some() {
+        levels::ramp_ports(&mut strands);
+    }
     // Radii first, so hops know how far a nearby bend swings; again after, as hops add
-    // points (but no corners on the floor).
+    // points (but no corners on the floor). With levels, only buses on one level still
+    // cross (trunk mates that part and cross), so only they hump.
     nest(&mut strands);
-    let crossings = hump(&mut strands);
+    let crossings = hump(&mut strands, levels.is_some());
     nest(&mut strands);
     Routing {
         strands,
         rails,
         bundled: plan.bundled,
         crossings,
+        levels: levels.as_ref().map_or(0, |l| l.used),
+        over_levels: levels.as_ref().map_or(0, |l| l.over),
     }
 }
 
@@ -664,8 +719,24 @@ mod tests {
     #[test]
     fn should_trace_a_relation_and_its_reverse_alike() {
         let towers = HashMap::from([(id(1), tower(0.0, 0.0)), (id(2), tower(28.8, 39.0))]);
-        let there = route(&towers, &[unix(1, 2)], TRUNK_AT, BUNDLING);
-        let back = route(&towers, &[unix(2, 1)], TRUNK_AT, BUNDLING);
+        let there = route(
+            &towers,
+            &[unix(1, 2)],
+            Style {
+                trunk_at: TRUNK_AT,
+                bundling: BUNDLING,
+                ..Style::default()
+            },
+        );
+        let back = route(
+            &towers,
+            &[unix(2, 1)],
+            Style {
+                trunk_at: TRUNK_AT,
+                bundling: BUNDLING,
+                ..Style::default()
+            },
+        );
         let mut turned = back.strands.clone();
         turned[0].reversed = false;
         assert_eq!(
@@ -684,12 +755,23 @@ mod tests {
         // Neighbouring cells: the first tower's +x column is the second's -x column.
         let towers = HashMap::from([(id(1), tower(0.0, 0.0)), (id(2), tower(9.6, 0.0))]);
         for trunk_at in [2, TRUNK_AT] {
-            sound(&route(&towers, &[unix(1, 2)], trunk_at, BUNDLING));
+            sound(&route(
+                &towers,
+                &[unix(1, 2)],
+                Style {
+                    trunk_at,
+                    bundling: BUNDLING,
+                    ..Style::default()
+                },
+            ));
             sound(&route(
                 &towers,
                 &[unix(1, 2), unix(1, 2), unix(1, 2), unix(1, 2)],
-                trunk_at,
-                BUNDLING,
+                Style {
+                    trunk_at,
+                    bundling: BUNDLING,
+                    ..Style::default()
+                },
             ));
         }
     }
@@ -713,7 +795,15 @@ mod tests {
         let plan = Plan::new(&towers, &relations, TRUNK_AT, 1, false);
         let strands: Vec<Strand> = (0..plan.routes.len()).map(|i| plan.strand(i)).collect();
         assert_eq!(strands.len(), relations.len());
-        let routing = route(&towers, &relations, TRUNK_AT, BUNDLING);
+        let routing = route(
+            &towers,
+            &relations,
+            Style {
+                trunk_at: TRUNK_AT,
+                bundling: BUNDLING,
+                ..Style::default()
+            },
+        );
         sound(&routing);
     }
 
@@ -799,18 +889,43 @@ mod tests {
             after > before + 4.0 * CELL.x,
             "desire paths share more tray: {before} before, {after} after"
         );
-        sound(&route(&towers, &relations, TRUNK_AT, true));
+        sound(&route(
+            &towers,
+            &relations,
+            Style {
+                trunk_at: TRUNK_AT,
+                bundling: true,
+                ..Style::default()
+            },
+        ));
     }
 
     #[test]
     fn should_leave_a_short_hop_in_the_fixed_shape() {
         let towers = HashMap::from([(id(1), tower(0.0, 0.0)), (id(2), tower(19.2, 13.0))]);
         let relations = [unix(1, 2)];
-        let bundled = route(&towers, &relations, TRUNK_AT, true);
+        let bundled = route(
+            &towers,
+            &relations,
+            Style {
+                trunk_at: TRUNK_AT,
+                bundling: true,
+                ..Style::default()
+            },
+        );
         assert_eq!(bundled.bundled, 0);
         assert_eq!(
             bundled.strands,
-            route(&towers, &relations, TRUNK_AT, false).strands
+            route(
+                &towers,
+                &relations,
+                Style {
+                    trunk_at: TRUNK_AT,
+                    bundling: false,
+                    ..Style::default()
+                }
+            )
+            .strands
         );
     }
 

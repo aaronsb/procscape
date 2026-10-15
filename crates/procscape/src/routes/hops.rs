@@ -131,8 +131,9 @@ type Crossed = (Span, usize, f32);
 /// sloped hop either side, high enough to clear both bands; hops close together merge. A
 /// crossed run that turns nearby swings its bend outside its line, and the hop covers it;
 /// a crossed run already raised there, by a hop of its own climbing through its turn, is
-/// cleared by that much more. Returns how many crossings it raised.
-pub(super) fn hump(strands: &mut [Strand]) -> usize {
+/// cleared by that much more. With `lattice`, a hop's slopes keep to 45°, one of the #73
+/// grades. Returns how many crossings it raised.
+pub(super) fn hump(strands: &mut [Strand], lattice: bool) -> usize {
     let runs = runs(strands);
     // Each z run's spans, with the run each crosses: its strand, and the crossing's
     // distance along that strand.
@@ -214,9 +215,13 @@ pub(super) fn hump(strands: &mut [Strand]) -> usize {
         .map(|(&s, spans)| {
             let spans = spans
                 .iter()
-                .map(|&(sp, crossed, at)| Span {
-                    rise: sp.rise + lifted(crossed, at),
-                    ..sp
+                .map(|&(sp, crossed, at)| {
+                    let rise = sp.rise + lifted(crossed, at);
+                    Span {
+                        rise,
+                        ramp: if lattice { rise } else { sp.ramp },
+                        ..sp
+                    }
                 })
                 .collect();
             (s, spans)
@@ -257,7 +262,8 @@ pub(super) fn raise(strand: &mut Strand, mut spans: Vec<Span>) {
         let (floor_lo, floor_hi) = (s_at[first], s_at[last + 1]);
         sp.lo = sp.lo.max(floor_lo + MIN_RAMP);
         sp.hi = sp.hi.min(floor_hi - MIN_RAMP);
-        sp.ramp = RAMP
+        sp.ramp = sp
+            .ramp
             .min(sp.lo - floor_lo)
             .min(floor_hi - sp.hi)
             .max(MIN_RAMP);

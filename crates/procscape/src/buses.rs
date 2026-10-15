@@ -21,7 +21,7 @@ use bevy::{
 use crate::{
     faceted::{self, Arrows, Faceted, Pattern},
     palette,
-    routes::{self, Endpoint, Group, Kind, Relation, Routing, Strand, TRUNK_AT},
+    routes::{self, Endpoint, Group, Kind, Relation, Routing, Strand},
     sweep::MeshData,
     towers::{FeedApplied, Tower},
 };
@@ -55,25 +55,11 @@ pub struct RouteStats {
     pub passes: u64,
 }
 
-/// How buses are drawn: groups this large sharing a port or a stretch of tray collapse into
-/// one ruled trunk, a level of detail for processes with more buses than the scene can show
-/// one by one; and whether long buses gather along desire paths.
-#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BusStyle {
-    /// The trunk threshold.
-    pub trunk_at: usize,
-    /// Whether long buses route along desire paths over the tray graph.
-    pub bundling: bool,
-}
-
-impl Default for BusStyle {
-    fn default() -> Self {
-        Self {
-            trunk_at: TRUNK_AT,
-            bundling: routes::BUNDLING,
-        }
-    }
-}
+/// How buses are drawn: the trunk threshold, a level of detail for processes with more
+/// buses than the scene can show one by one; whether long buses gather along desire paths;
+/// and whether buses cruise at flight levels.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BusStyle(pub routes::Style);
 
 /// Every tower as routing sees it: where it stands, and its selection box.
 pub fn endpoints<'a>(towers: impl Iterator<Item = &'a Tower>) -> HashMap<ProcessId, Endpoint> {
@@ -232,7 +218,7 @@ fn follow(
         commands.entity(entity).despawn();
     }
     let ends = endpoints(towers.iter());
-    let routing = routes::route(&ends, &relations.0, style.trunk_at, style.bundling);
+    let routing = routes::route(&ends, &relations.0, style.0);
     let mut groups: HashMap<(Group, bool), MeshData> = HashMap::new();
     for strand in &routing.strands {
         sweep_strand(

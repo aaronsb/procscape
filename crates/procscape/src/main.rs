@@ -164,10 +164,10 @@ fn main() -> AppExit {
     }
     app.insert_resource(towers::Feed(std::sync::Mutex::new(feed)))
         .insert_resource(link)
-        .insert_resource(buses::BusStyle {
+        .insert_resource(buses::BusStyle(routes::Style {
             trunk_at: cli.trunk_at,
             ..default()
-        })
+        }))
         .add_plugins((
             FrameTimeDiagnosticsPlugin::default(),
             faceted::FacetedPlugin,
