@@ -41,4 +41,4 @@ _Privilege, exposure of other users' data, the local socket_
 |-----|-------|--------|
 | [ADR-400](./security/ADR-400-other-users-maps-are-sent-raw-by-default-and-fully-concealed-on-request.md) | Other users' maps are sent raw by default and fully concealed on request | accepted |
 | [ADR-401](./security/ADR-401-another-user-s-process-is-one-this-user-could-not-read-without-privilege.md) | Another user's process is one this user could not read without privilege | accepted |
-| [ADR-402](./security/ADR-402-the-collector-reads-a-slice-s-memory-on-demand-only-with-the-privilege-it-was-started-with-for-the-user-s-own-processes.md) | The collector reads a slice's memory on demand, only with the privilege it was started with, for the user's own processes | proposed |
+| [ADR-402](./security/ADR-402-a-privileged-collector-reads-any-slice-s-memory-on-demand-and-serves-those-reads-only-to-a-paired-viewer.md) | A privileged collector reads any slice's memory on demand, and serves those reads only to a paired viewer | proposed |
