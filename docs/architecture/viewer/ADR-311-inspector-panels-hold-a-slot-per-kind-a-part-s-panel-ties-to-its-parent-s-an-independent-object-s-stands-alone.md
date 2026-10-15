@@ -271,7 +271,7 @@ Work in flight touches this record without blocking it. Bus selection (#71) is b
     - `state` reports every open slot: the process, the slice's region start, role, mark, slot and stripe, and the bus's relation and chosen entry;
     - `click <x> <y>` picks as a click would.
 
-    The bus routes follow whatever #71's work names them, if it differs.
+    The bus routes follow whatever #71's work names them, if it differs. A viewer serving as a privileged collector's restricted peer opens no dev socket (ADR-402, decision 3), so these routes drive unprivileged runs and the demo.
 
 14. **Not in this record.** These stay out:
     - SPEC §15's region table, address-space strip and linked hover;

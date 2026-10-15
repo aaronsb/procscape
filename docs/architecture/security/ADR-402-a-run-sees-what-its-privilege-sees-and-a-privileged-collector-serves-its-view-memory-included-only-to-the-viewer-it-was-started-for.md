@@ -29,20 +29,28 @@ basis:
     said: "if we launch privilged then we already technically have access to root processes don't we? we shouldn't obscure that this is possible"
     via: "session question 'Bytes are shown only for your own processes, never root's or another user's, even when a privileged collector could read them. Enough?', answered in the operator's own words"
   - evidence: "Reading of the collector and protocol on main at 31c9b45, the finding this record rests on: procscape-protocol local_socket.rs binds the collector's socket at $XDG_RUNTIME_DIR/procscape/collector.sock, mode 0600 in a 0700 directory, and peer_is_current_user admits a peer by its uid alone (SO_PEERCRED); procscape-collector server.rs accepts every such connection, up to MAX_VIEWERS = 8, and sends each the same Hello, snapshot and deltas. So a privileged collector, which sends every user's maps with absolute addresses by default (ADR-400), already serves root's view to any process of the user that connects, not only the viewer. Memory reads would widen that hole; they do not create it. The collector and the viewer are started separately (README), the viewer connects by path and retries every 2 s (link.rs), nothing passes a descriptor between them, and the collector marks itself non-dumpable (main.rs)"
+  - evidence: "Design security review of this record, 2026-10-15, before it landed (relayed by the coordinating session): two glaring findings, the viewer's dev socket bypassing the restricted peer (G1) and a uid-0 collector launching a root viewer (G2); four significant, privilege detection failing open (S1), the fallback code (S2), the real bar against code already running as the user (S3) and reads blocking on FUSE or network filesystems (S4); and nine minor (M1 to M9). The record was revised for each before landing; see Revisions"
+  - evidence: "Reading of the viewer on main at 31c9b45 for the review's G1: procscape/src/dev.rs (cargo feature dev) binds $XDG_RUNTIME_DIR/procscape/viewer-dev.sock through local_socket, admitting any process of the user by uid, and answers select <pid>, look, click and screenshot <absolute path>; ADR-311 adds select <pid> slice <address>. make preview, make headless, scripts/capture, scripts/shots and scripts/scenario-fly build with --features dev"
   - evidence: "Measured on the reference desktop, 2026-10-15, unprivileged (CapEff 0) with /proc/sys/kernel/yama/ptrace_scope = 1: a probe script that tried a 16-byte process_vm_readv of every process of its own user whose map it could read (it recorded only success or the errno, never the bytes) was refused with EPERM for 176 processes and allowed for 74; 11 more had maps it could not read. The 74 were Chromium- and Electron-based applications, Flatpak sandbox processes and one Python application, presumably processes that name any process as a permitted tracer (PR_SET_PTRACER); that cause was not verified per process. The host's sudo is 1.9.17p2"
-  - upstream: "Linux process_vm_readv(2): reading another process's memory needs a PTRACE_MODE_ATTACH_REALCREDS check. Linux Yama (Documentation/admin-guide/LSM/Yama.rst): with ptrace_scope 1, attaching is limited to descendants and declared tracers unless the caller holds CAP_SYS_PTRACE; Yama restricts attaching, while /proc/PID/environ, cmdline and fd need only the weaker read mode, which a process of the same user passes against a dumpable target. pidfd_getfd(2) needs the attach mode. sudoers(5): sudo closes descriptors above 2 before running a command unless closefrom_override allows -C. That a collector holding CAP_SYS_PTRACE can read every process is inferred from these rules, not measured here"
-  - upstream: "SPEC §2: the collector needs cap_sys_ptrace and cap_dac_read_search to read every user's maps, granted for one run (setpriv, ambient capabilities) instead of persistent file capabilities; its socket admits any process of the collector's user, which the collector cannot tell from the viewer; it should stay small enough to audit by eye. SPEC §11: a capture appends every received frame to a file"
+  - upstream: "Linux process_vm_readv(2): reading another process's memory needs a PTRACE_MODE_ATTACH_REALCREDS check. Linux Yama (Documentation/admin-guide/LSM/Yama.rst): with ptrace_scope 1, attaching is limited to descendants and declared tracers unless the caller holds CAP_SYS_PTRACE. ptrace(2) and proc(5): a non-dumpable process refuses ptrace and the /proc files guarded by ptrace access to any caller without CAP_SYS_PTRACE in its user namespace, whatever Yama says. pidfd_getfd(2) needs the attach mode. sudoers(5): sudo closes descriptors above 2 before running a command unless closefrom_override allows -C. That a collector holding CAP_SYS_PTRACE can read every process is inferred from these rules, not measured here"
+  - upstream: "Linux capabilities(7): when a process with uid 0 execs, its permitted and effective sets become full unless SECBIT_NOROOT is set, so clearing the ambient and inheritable sets does not unprivilege a uid-0 child; prctl(2) PR_SET_NO_NEW_PRIVS; close_range(2); getrandom(2); the PROCMAP_QUERY ioctl on /proc/PID/maps (Linux 6.11)"
+  - upstream: "SPEC §2: the collector needs cap_sys_ptrace and cap_dac_read_search to read every user's maps, and cap_bpf and cap_perfmon for activity, granted for one run (setpriv, ambient capabilities) instead of persistent file capabilities; its socket admits any process of the collector's user, which the collector cannot tell from the viewer; it should stay small enough to audit by eye. SPEC §11: a capture appends every received frame to a file. GitHub issue #60: statx on descriptor paths on NFS, CIFS or 9p can block. GitHub issue #79: state snapshots, future work"
   - precedent: ADR-400
   - precedent: ADR-401
 amends:
   - ADR-400#consequences
 observable:
   - "run: the collector started unprivileged; it serves its usual socket to any process of the user, and its memory panel shows bytes where the kernel allows (the user's processes that permit any tracer) and says the kernel refused elsewhere"
-  - "run: the collector started privileged and with the viewer (`procscape-collector --viewer`, under SPEC §2's one-run grant); no socket file appears under $XDG_RUNTIME_DIR/procscape; the viewer gets snapshots, deltas and memory of any process, root's included; ls -l /proc/<viewer>/fd shows the socket pair's end; the collector exits when the viewer does"
-  - "run: the collector started privileged without starting the viewer; it prints a per-launch code on its terminal; a connection by path gets a Hello saying a code is required and nothing else until it sends the code; a second program of the user that connects without it receives no snapshot, delta or memory, and three wrong codes close its connection"
+  - "run: `sudo procscape-collector --viewer /usr/local/bin/procscape`, and the setpriv form with --reuid; no socket file appears under $XDG_RUNTIME_DIR/procscape; the viewer runs as the invoking user with every uid and gid non-zero, CapPrm and CapEff empty and NoNewPrivs 1 in its /proc status; root sees the pair's end in /proc/<viewer>/fd and nothing else above 2; the collector exits when the viewer does"
+  - "run: --viewer given a relative path, a path the user can write, or a path under a directory the user can write, is refused before anything starts; with uid 0 and no SUDO_UID, the launch is refused"
+  - "run: a dev build of the viewer started with --collector-fd, or one admitted by code to a privileged collector, has no viewer-dev.sock, and `procscape dev ping` fails"
+  - "run: the collector started privileged without --viewer; it prints nothing until the operator types `code` on its standard input, then a code good for 60 s; a connection by path gets a Hello saying a code is required and nothing else; a second program of the user receives no snapshot, delta or memory, is closed after 10 s or three wrong codes, and cannot connect while a viewer is admitted"
+  - "run: a program of the user that binds an impostor socket at the collector's path is refused by the viewer before it asks for a code, because the peer holds no CAP_SYS_PTRACE or its pid differs from Hello.collector_pid"
   - "run: the collector started with --conceal, privileged or not; every memory request is answered 'withheld under --conceal'"
-  - "run: cargo test -p procscape-collector peer and memory, for privilege detection, the socket pair, the code (single use per connection, attempt limits), the region allowlist, the 128-byte bound, one pending request, the rate limit, identity checked before and after, zeroed buffers, and no bytes or codes in any log line; cargo test -p procscape link, for memory frames kept out of captures"
-  - "review: a security review of the implementation, covering the privileged socket and the memory reads, recorded on its pull request before it merges"
+  - "run: a memory request whose offset plus length overflows, or ends past its region, is refused unread (a unit test with u64::MAX)"
+  - "run: a read of a region on a FUSE or network filesystem is refused; a read that blocks past 250 ms is abandoned while the collector keeps sending deltas"
+  - "run: cargo test -p procscape-collector peer and memory, for privilege detection failing closed, the child's drop of privilege, the socket pair, the code (on request, expiry, single use, one peer, attempt limits, pre-code timeout), the region allowlist, the 128-byte bound with checked arithmetic, one pending request, the rate limit, identity checked before and after with a pidfd, zeroed buffers, and no bytes, codes or absolute addresses in any log line; cargo test -p procscape link and dev, for memory frames kept out of captures and the dev socket kept closed"
+  - "review: a security review of the implementation, covering the privileged socket, the launch of the viewer, the dev socket and the memory reads, recorded on its pull request before it merges"
 agent:
   name: claude
   model: claude-opus-5-5
@@ -69,6 +77,35 @@ considered:
   - operator: aaronsb
     said: "Accept it now"
     via: "session question 'should I accept it now along with ADR-311, or keep it proposed until its implementation and security review?'; rejected: 'Approve content, keep proposed'; option labels were agent-written"
+concern:
+  - said: "G1 (design security review, glaring): the viewer's dev socket admits any process of the user by uid and offers select, look, click and screenshot, so it bypasses the restricted peer; a screenshot carries root's maps, and with ADR-311's slice panel, memory bytes as pixels"
+    resolve: "A viewer started with --collector-fd, or admitted by code to a privileged collector, never opens its dev socket"
+    raised: 2026-10-15
+    answer:
+      operator: claude
+      said: "Decided in decision 3 (the viewer's side) and added to the review list and observable; see Revisions"
+      via: this record, revised before landing, 2026-10-15
+  - said: "G2 (design security review, glaring): a collector started with sudo runs as uid 0, and a uid-0 child gets a full capability set on exec whatever its ambient and inheritable sets, so --viewer would launch a root viewer that reads the user's environment and $HOME (Vulkan implicit layers, VK_*, MESA_*, WGPU_*, XDG): code execution as root for any program of the user"
+    resolve: "The child drops to the invoking user's uid, gid and groups, sets no_new_privs, clears ambient and inheritable, refuses to exec with any id 0, closes every other descriptor, and execs only a root-owned absolute path with an allowlisted environment"
+    raised: 2026-10-15
+    answer:
+      operator: claude
+      said: "Decided in decision 3 (a), with sudo kept working by dropping to SUDO_UID and SUDO_GID, and the setpriv --reuid form named as the other supported launch; see Revisions"
+      via: this record, revised before landing, 2026-10-15
+  - said: "S1 to S4 (design security review, significant): privileged detection missed cap_bpf and cap_perfmon and failed open; the fallback code stood on the terminal, admitted many peers and could be phished by an impostor socket; the record did not state the real bar against code already running as the user; and a read of a FUSE or network-backed region can block holding the target's mmap lock"
+    resolve: "Privileged means any capability or any id 0, failing closed; the code is printed on request, expires, is random, admits one peer, and is asked for only after the viewer verifies the server; the bar is stated with what is not stopped; reads run off the state thread with a timeout, and FUSE and network-backed regions are refused"
+    raised: 2026-10-15
+    answer:
+      operator: claude
+      said: "Decided in decisions 1, 3 (b), 6 and 7 and in Consequences; see Revisions"
+      via: this record, revised before landing, 2026-10-15
+  - said: "M1 to M9 (design security review, minor): pidfd and request-time region checks, checked arithmetic, pre-code limits, the viewer's first statements, the non-dumpable claim and wording, log lines without absolute addresses, how zeroing is done, spawning before threads, and what a capture of a privileged run does"
+    resolve: "One sentence each in the decisions"
+    raised: 2026-10-15
+    answer:
+      operator: claude
+      said: "Each fixed where a sentence does it; see Revisions"
+      via: this record, revised before landing, 2026-10-15
 status: accepted
 date: 2026-10-15
 deciders:
@@ -80,84 +117,116 @@ related: []
 
 ## Summary
 
-- **Decided:** The principle is the privilege differential: run as the user, see what the user can see; run as root, see everything. A privileged run's view goes only to the viewer it was started for.
+- **Decided:** The principle is the privilege differential: run as the user, see what the user can see; run as root, see everything. A privileged run's view goes only to the viewer it was started for, and that viewer runs as the user, never as root.
   - **Unprivileged:** the collector keeps its socket. Any process of the user may connect, and it shows only what the user could read anyway, memory included: the kernel allows what it allows.
-  - **Privileged (holding `CAP_SYS_PTRACE` or `CAP_DAC_READ_SEARCH`):** the collector serves its *whole* connection, maps, relations and memory alike, only to its restricted peer. That peer is the viewer it starts over a socket pair, with no socket file. Where the viewer cannot be started that way, the fallback is a filesystem socket that serves nothing until a per-launch code, printed on the collector's terminal, is presented.
+  - **Privileged:** any capability, or any id of 0. The collector serves its *whole* connection, maps, relations and memory alike, only to its restricted peer.
+  - **The peer:** the viewer the collector starts over a socket pair, with no socket file. The child drops to the invoking user and execs only a root-owned absolute path with an allowlisted environment.
+  - **Fallback:** where the viewer cannot be started that way, a filesystem socket serves nothing until a short-lived code is presented. The operator asks the collector for the code, and the viewer asks for it only after verifying that the server holds the privilege.
+  - **Dev socket:** a viewer serving as a privileged peer never opens it.
   - **Reach:** a privileged run reads any process its privilege reaches, root's and other users' included, and says so.
-  - **Memory reads:** on demand only, one region and one window of at most 128 bytes, never streamed, polled, cached, logged or stored, with no extra switch. `--conceal` withholds all contents.
-  - **Review:** the implementation, the privileged socket included, needs a security review before it merges.
-- **Trades away:** the finding behind it is that a privileged collector *today* serves root's view, every user's maps with absolute addresses, to every process of the user that connects. Its socket admits any process with the user's uid. Memory reads would turn that into a path from any program in the user's session, a browser or an extension, to root's secrets.
-  - **What changes:** the restricted peer closes that for programs that merely connect. In return, a privileged collector and its viewer start and stop together, and a privileged run no longer serves a second viewer or a script.
-  - **What it does not close:** a program that already controls the user's session at launch, by injecting into the viewer before it starts, capturing what the operator types, or reading the collector's terminal.
-- **One-way?** No. A launch shape, a peer rule and a protocol message, with nothing stored; reversible in one session.
+  - **Memory reads:** on demand only, one region and one window of at most 128 bytes, on their own thread, never streamed, polled, cached or stored, and contents are never logged. `--conceal` withholds all contents.
+  - **Review:** the implementation needs a security review before it merges. Revised before landing after a design security review (Revisions).
+- **Trades away:** the finding behind it is that a privileged collector *today* serves root's view, every user's maps with absolute addresses, to every process of the user that can reach its socket. Memory reads would turn that into a path to root's secrets.
+  - **What the restricted peer closes:** any program that merely connects.
+  - **What it does not close:** code that already runs as the user and can write the user's files at any earlier time, which can wrap the operator's own `sudo` (Consequences states this bar).
+  - **Costs:** a privileged collector and its viewer start and stop together, the viewer must be installed root-owned, and a privileged run serves no dev tools or second viewer.
+- **One-way?** No. A launch shape, a peer rule and a protocol message, with nothing stored; reversible in one session. Contents once shown cannot be unseen.
 - **Probes:**
   - *Confident (switch):* answered "On whenever privileged". There is no extra switch.
   - *Not confident (whose):* answered "if we launch privilged then we already technically have access to root processes don't we? we shouldn't obscure that this is possible". A privileged run reads any process its privilege reaches.
-  - *Confident (peer):* you guessed "restricted peer", and that is the recommendation. When the collector runs privileged, it starts the viewer itself and talks to it over a private pipe that nothing else can open, so no other program of yours, a browser or an extension, can reach what root sees, maps or memory. If you start the viewer separately, it must give a code the collector printed when it started. Is that what you meant?
-- **Inversion:** One end has any program of the user see what a privileged collector sees, which is today's socket. The other end has a privileged run show nothing beyond the user's own view, safe but blind. The answer is the differential: a privileged run shows everything, to exactly the peer it was started for.
+  - *Confident (peer):* you guessed "restricted peer", and that is the decision: when the collector runs privileged it starts the viewer itself, as you, over a private pipe nothing else can open. Answered "and when run as root, we can keep to restricted peer (the user)" and "The user's launched viewer only (Recommended)".
+- **Inversion:** One end has any program of the user see what a privileged collector sees, which is today's socket. The other end has a privileged run show nothing beyond the user's own view, safe but blind. The answer is the differential: a privileged run shows everything, to exactly the peer it was started for, which runs as the user.
 
 ## Context
 
-The operator's posture is a differential: "run as user, see user accessible things - run as root, see everything". Their guess for root's memory was a restricted peer. A privileged run reads memory without a further switch (their answer), and what it can reach should not be obscured (their answer). ADR-311's memory panel needs the bytes.
+The operator's posture is a differential: "run as user, see user accessible things - run as root, see everything". Their guess for root's memory was a restricted peer, which they confirmed. A privileged run reads memory without a further switch, and what it can reach should not be obscured (their answers). ADR-311's memory panel needs the bytes.
 
-Reading the code turned up the finding this record rests on. The collector's socket is a `0600` file in a `0700` directory under `$XDG_RUNTIME_DIR`, and it admits a peer by its uid alone. The collector serves up to eight such peers, each the same snapshot and deltas. A privileged collector sends every user's maps with absolute addresses by default (ADR-400), so today any program of the user that connects sees root's view of the machine. ADR-400 accepted that for layouts, because the operator who grants the capabilities already holds root. Memory is different in kind: it holds keys, passwords and tokens. Adding memory reads to that socket would hand root's secrets to every program in the session.
+Reading the code turned up the finding this record rests on. The collector's socket is a `0600` file in a `0700` directory under `$XDG_RUNTIME_DIR`, and it admits a peer by its uid alone. The collector serves up to eight such peers the same snapshot and deltas. A privileged collector sends every user's maps with absolute addresses by default (ADR-400). So today any program of the user that can reach the socket sees root's view of the machine, and adding memory reads would hand it root's secrets.
 
-The kernel governs memory reads by a ptrace check. On this host Yama's `ptrace_scope` is 1. Unprivileged, a process reads only its descendants and the processes that permit it: 74 of 250 same-user processes, measured. With `CAP_SYS_PTRACE` it reads every process (inferred), and SPEC §2's privileged launch already grants that capability for one run.
+The kernel governs memory reads by a ptrace check. On this host Yama's `ptrace_scope` is 1, and unprivileged reads succeed for 74 of 250 same-user processes, measured. With `CAP_SYS_PTRACE` every process can be read (inferred), and SPEC §2's privileged launch grants that capability for one run.
 
-The launch path today is two separate commands: the collector, started privileged through `sudo` and `setpriv`, and the viewer, which connects by path. Nothing passes a descriptor between them. `sudo` closes descriptors above 2 by default, so a socket pair made before the `sudo` hop cannot reach the collector; one made after it, by the privileged collector, can.
+The launch path today is two separate commands: the collector, privileged through `sudo` (and optionally `setpriv`), and the viewer, which connects by path. `sudo` closes descriptors above 2, so a socket pair must be made after the `sudo` hop, by the collector.
+
+A design security review of this record, before it landed, found that the viewer's dev socket bypassed the restricted peer and that a collector run with `sudo` would launch its viewer as root. It also found weaker points in privilege detection, the fallback code, the stated bar, and reads that can block. The decisions below include the fixes, and Revisions lists them.
 
 ## Decision
 
-1. **The differential.** At startup the collector checks its effective capabilities. Holding `CAP_SYS_PTRACE` or `CAP_DAC_READ_SEARCH` makes it privileged, since either extends what it reads past the user's own; holding neither makes it unprivileged. `Hello` says which, and what memory reading is available, so the viewer can say what is missing. The collector never asks for more privilege: no setuid helper, no prompt, no raising of a capability from its permitted set. The viewer never reads another process's memory itself.
+1. **The differential, failing closed.** At startup, before anything else, the collector reads its own `/proc/self/status`.
+   - **Privileged:** any capability in its permitted (`CapPrm`) or effective (`CapEff`) set, or any of its real, effective, saved or filesystem uids or gids equal to 0, makes it privileged. Capabilities such as `cap_bpf` and `cap_perfmon` count as much as `cap_sys_ptrace`.
+   - **Failing closed:** a status it cannot read or parse also makes it privileged.
+   - **Hello:** `Hello` says which applies, and what memory reading is available, so the viewer can say what is missing.
+   - **No escalation:** the collector never asks for more privilege: no setuid helper, no prompt, no raising of a capability. The viewer never reads another process's memory itself.
 
-2. **Unprivileged: the socket stays as it is.** The filesystem socket, its directory, and its peer check by uid stay as SPEC §2 describes. Any process of the user may connect, and up to eight at once. Nothing beyond what the user can read is served: maps are what the user could read, and memory reads succeed only where the kernel lets the collector, and so any program of the user, read the target.
+2. **Unprivileged: the socket stays as it is.** The filesystem socket, its directory, and its peer check by uid stay as SPEC §2 describes, and up to eight peers. Nothing beyond what the user can read is served: maps are what the user could read, and memory reads succeed only where the kernel lets the collector, and so any program of the user, read the target.
 
 3. **Privileged: the restricted peer, for the whole connection.** A privileged collector serves its snapshot, deltas, relations, focus figures and memory only to its restricted peer.
-   - **(a) The socket pair, the default.** Started with `--viewer <command>` under the same one-run grant (`sudo setpriv … procscape-collector --viewer procscape`):
-     - **Pair:** the collector creates a socket pair and binds no socket file.
-     - **Viewer:** it starts the viewer as its child: clearing its ambient and inheritable capability sets in the child before exec, so the viewer runs with none; handing it one end on an inherited descriptor, named by an argument (`--collector-fd N`); and passing on the session's display environment that the operator's `sudo --preserve-env` kept.
-     - **Serving:** it serves that end alone and exits when it closes.
-     - **Holding the end:** the viewer marks itself non-dumpable, so no other program of the user can reach its end through `/proc` or `pidfd_getfd`, given Yama's attach restriction and the non-dumpable read restriction. On a host without Yama's restriction, being non-dumpable still guards `/proc`, but ptrace by the same user remains possible.
-   - **(b) The per-launch code, the fallback,** for a privileged collector started without `--viewer`: a viewer started by other means, or one restarted while the collector runs.
-     - **Socket:** the collector binds the usual filesystem socket.
-     - **The code:** at startup, and again after each successful use, it prints a fresh code to its standard error, never to a file or log: 8 characters from a 32-symbol alphabet, 40 bits.
-     - **Before the code:** a connection receives only `Hello`, which says a code is required, and nothing else until it sends the code.
-     - **After the code:** a correct code admits that connection for its lifetime and is used up.
-     - **Attempt limits:** three wrong codes close the connection, and ten in all stop admitting until the collector restarts, which it says on its terminal.
-     - **Viewer:** it asks the operator for the code once, holds it only in memory, and marks itself non-dumpable.
-   - **Not chosen as guards:** matching the peer's PID (c) and serving the first connection (d). Their reasons are in Alternatives.
+   - **(a) The socket pair, the default.** Two launches are supported:
+     - `sudo procscape-collector --viewer <absolute path>`;
+     - SPEC §2's grant with `--reuid`: `sudo setpriv --reuid=<user> --regid=<group> --init-groups --inh-caps=… --ambient-caps=… procscape-collector --viewer <absolute path>`.
 
-4. **What a privileged run reads.** Any process its privilege reaches, root's and other users' included. The viewer says so plainly where it reports what reading is available: "privileged: any process can be read, root's included". This replaces nothing in ADR-400's raw-by-default maps, which now go only to the restricted peer.
+     The collector:
+     - **Spawns first:** it spawns the viewer before it starts any thread or opens any `/proc` descriptor, after parsing its arguments, with the socket pair as its only other descriptor.
+     - **Checks the path:** it refuses a viewer path that is not absolute, or whose file, or any directory above it, the invoking user can write. The file must be owned by root and not group- or world-writable. So a viewer built in the user's tree must first be installed, for example to `/usr/local/bin`.
+     - **Drops privilege in the child, before exec:**
+       - it moves the pair's end to descriptor 3 and closes every other descriptor above 2 (`close_range`);
+       - it drops to the invoking user's supplementary groups, gid and uid (`setgroups`, `setresgid`, `setresuid`). The ids are the collector's real ones when they are not 0, otherwise `SUDO_GID` and `SUDO_UID`, with the groups from that user's entry. With uid 0 and no `SUDO_UID`, it refuses to launch;
+       - it sets `PR_SET_NO_NEW_PRIVS`;
+       - it clears the ambient and inheritable capability sets;
+       - it refuses to exec if any uid or gid is still 0 or any capability remains;
+       - it execs the viewer with an allowlisted environment: `WAYLAND_DISPLAY`, `DISPLAY`, `XDG_RUNTIME_DIR`, `LANG`, `LC_*`, `TERM`, and `HOME` and `USER` taken from the user's own entry. No `VK_*`, `MESA_*`, `WGPU_*`, `LD_*`, `XDG_DATA_*` or `XDG_CONFIG_*` is passed, and `VK_LOADER_LAYERS_DISABLE=~implicit~` is set, so no user-installed Vulkan implicit layer loads. The implementation confirms GPU selection still works, or the review decides.
+     - **Serves:** it binds no socket file, serves that end alone, and exits when it closes.
+   - **The viewer's side.**
+     - **First statements:** making itself non-dumpable (`PR_SET_DUMPABLE` 0) is the first statement in `main`. Marking `--collector-fd` close-on-exec is the next, as soon as the argument is read.
+     - **Dev socket:** a viewer started with `--collector-fd`, or about to be admitted by code to a privileged collector, never opens its dev socket. A dev build closes any dev socket it holds before it sends a code, and refuses to send one if it cannot.
+     - **X11:** under X11 or XWayland, where any client can read keystrokes, capture windows and inject input, the viewer shows a standing warning on a privileged link and refuses the fallback code.
+   - **(b) The code, the fallback,** for a privileged collector started without `--viewer`: a viewer started by other means, or one restarted while the collector runs.
+     - **Socket:** the collector binds the usual filesystem socket, and a connection receives only `Hello`, saying a code is required, until it is admitted.
+     - **No standing code:** the collector prints no code until the operator types `code` on its standard input. It then prints one code: 8 characters from a 32-symbol alphabet (40 bits) drawn from `getrandom` (through `rustix`, no new crate), good for 60 s and for one admission. It never writes the code to a file or log.
+     - **One peer:** one connection is admitted at a time. While it is open, others are refused.
+     - **Unadmitted limits:** at most two unadmitted connections are held at once, apart from the cap of eight that applies unprivileged. Each is closed after 10 s without a correct code or after three wrong ones. Ten wrong codes in all stop admission until the collector restarts, which it says on its terminal.
+     - **Before prompting:** before the viewer asks the operator for a code, it verifies the server. The `SO_PEERCRED` pid of the socket must equal `Hello.collector_pid`, and that pid's `/proc/<pid>/status` must show `CAP_SYS_PTRACE` in `CapEff`. Otherwise the viewer refuses, which defeats an impostor socket.
+     - **Holding the code:** the viewer holds the code only in memory, and its dev socket stays closed.
+   - **Not chosen as guards:** matching the peer's PID (c) and serving the first connection (d); see Alternatives.
 
-5. **`--conceal` withholds all contents.** The operator runs it when the session is not trusted (ADR-400), so no contents are read under it, privileged or not. Maps are concealed as ADR-400 and ADR-401 decide, and still go only to the restricted peer when privileged.
+4. **What a privileged run reads.** Any process its privilege reaches, root's and other users' included. The viewer says so plainly where it reports what reading is available: "privileged: any process can be read, root's included". ADR-400's raw-by-default maps stand, and now go only to the restricted peer.
 
-6. **Memory reads: on demand, one bounded window.** A request names one process, one region by the start the collector's stored map holds for it, an offset, and a length of at most 128 bytes inside the region.
+5. **`--conceal`, captures and snapshots.**
+   - **`--conceal`:** no contents are read under it, privileged or not, and maps are concealed as ADR-400 and ADR-401 decide.
+   - **Captures:** a capture (SPEC §11) of a privileged run warns before it starts that the file will hold every user's maps, and records in its header that the run was privileged. It does not conceal; `--conceal` does that. Memory frames are never captured.
+   - **Snapshots:** state snapshots (#79) follow their own record, and no memory byte goes into one (decision 8).
+
+6. **Memory reads: on demand, one bounded window, never on the state thread.** A request names one process, one region by the start the collector's stored map holds for it, an offset, and a length of at most 128 bytes.
+   - **Bounds:** `offset + len` is computed with checked arithmetic, and the window must lie wholly inside the region. Anything else is refused unread.
+   - **Region check:** the region is checked against the process at request time, by `PROCMAP_QUERY` where the kernel has it (Linux 6.11) or a fresh read of its map line, not only the stored map.
+   - **Identity:** a pidfd is opened at the identity check. The identity, start time, credentials, and the fields an exec replaces (the stack's and heap's starts, the argument and environment bounds) are read before and after, and the pidfd is polled after the read. Any change, or an exit, withholds the bytes.
+   - **Thread and timeout:** reads run on their own reader thread, never the state thread, so deltas keep flowing. A read not finished within 250 ms is abandoned: its result is zeroed and discarded when it returns, and further reads are answered "busy" until it does (#60).
    - **When it reads:** the collector reads only in answer to a request. It never reads on its own, never streams, and never repeats on a timer.
-   - **Merging:** each connection keeps one pending request, a newer one replacing one not yet served.
-   - **Rate:** at most 8 reads a second per connection; past that, "busy".
-   - **Short reads:** a short read returns the bytes before the unreadable page and says where and why it stopped. It never retries.
-   - **Identity:** the target's identity, start time and credentials included, is read before and after, and any change withholds the bytes.
+   - **Merging and rate:** each connection keeps one pending request, a newer one replacing one not yet served. At most 8 reads a second; past that, "busy".
+   - **Short reads:** a short read returns the bytes before the unreadable page and says where it stopped. It never retries.
 
 7. **Which regions are read.** A region is read only when it has read permission and is backed by one of:
    - anonymous memory, including a named anonymous region;
    - `[heap]` or `[stack]`;
-   - a regular file;
+   - a regular file on a local filesystem;
    - shared memory (`/dev/shm`, System V, `memfd`);
    - `/dev/zero`.
 
    Every other region is answered "this region cannot be read", with its kind:
    - a region without read permission, guards included;
    - the kernel's pages (`[vdso]`, `[vvar]`, `[vvar_vclock]`, `[vsyscall]`);
-   - device nodes, whose reads may reach hardware;
+   - device nodes;
    - `anon_inode:` mappings;
-   - other pseudo-paths.
+   - other pseudo-paths;
+   - a file whose device belongs to a FUSE (`fuse`, `fuse.*`, sshfs included), NFS, CIFS/SMB or 9p filesystem, or to a filesystem the collector cannot identify from `/proc/self/mountinfo`. A read of those can block while it holds the target's mmap lock.
 
-   A region no longer in the collector's map with that start is answered "the region changed".
-
-8. **Nothing kept; every read accounted for.**
-   - **Collector:** reads into a buffer of at most 128 bytes, encodes the reply for the requesting connection alone, and overwrites both with zeros once written or dropped. The zeroing is done by hand, with no new crate. Contents never enter its state.
-   - **Logging:** every memory read is logged to its standard error by target PID, region start, length and outcome. No log line carries a byte or a code.
-   - **Viewer:** holds only the window on screen, drops it when the window moves or the panel closes, and never reports bytes through the dev socket. A memory frame, and any byte read for the memory panel, never goes into:
+8. **Nothing kept; contents are never logged.**
+   - **Zeroing:** these buffers are zeroed once used, byte by byte with `core::ptr::write_volatile` followed by `compiler_fence(SeqCst)`, with no new crate:
+     - the reader thread's 128-byte read buffer;
+     - the encode scratch buffer that held a memory frame;
+     - the queued frame's bytes, once written or dropped;
+     - the viewer's window buffer.
+   - **Logging:** contents are never logged, and no log line carries a byte or a code. Every memory read is logged to the collector's standard error by target PID, the region's index in its map (never its absolute address), length and outcome.
+   - **The viewer:** it holds only the window on screen, drops it when the window moves or the panel closes, and never reports bytes through the dev socket, which a privileged peer does not open. A memory frame, and any byte read for the memory panel, never goes into:
      - a capture (SPEC §11);
      - a log;
      - a state snapshot. Saving what the viewer holds (processes, maps, relations) to a file for development is filed as #79 and will get its own security record; this record does not decide it.
@@ -166,25 +235,29 @@ The launch path today is two separate commands: the collector, started privilege
    - `Hello` gains `peer: PeerRule`, one of:
      - `Open`, unprivileged;
      - `Launched`, the socket pair;
-     - `CodeRequired`, the fallback, before the code.
+     - `CodeRequired`, the fallback, before admission.
 
      It also gains `memory: MemoryAccess`, one of `Withheld` (`--conceal`), `KernelAllows` (unprivileged) or `Privileged`.
-   - `ClientFrame::Code([u8; 8])` presents the fallback's code, answered by `ServerFrame::Admitted { ok: bool, attempts_left: u8 }`.
-   - `ClientFrame::Memory(MemoryRequest { id: ProcessId, region: u64, offset: u64, len: u16 })` asks for one window, `len` at most 128 (`MAX_MEMORY_WINDOW`). A larger one is refused unread.
+   - `ClientFrame::Code([u8; 8])` presents the code, answered by `ServerFrame::Admitted { ok: bool, attempts_left: u8 }`. A refusal because another viewer is admitted says so.
+   - `ClientFrame::Memory(MemoryRequest { id: ProcessId, region: u64, offset: u64, len: u16 })` asks for one window, `len` at most 128 (`MAX_MEMORY_WINDOW`).
    - `ServerFrame::Memory(MemoryReply { id, region, offset, outcome })` answers it, where `outcome` is one of:
      - `Bytes { bytes: Vec<u8>, stopped: Option<Stop> }`;
-     - `Withheld(Reason)`, `Reason` one of `Concealed`, `NoPrivilege`, `NotReadable(Kind)`, `Changed` or `Busy`.
+     - `Withheld(Reason)`, `Reason` one of `Concealed`, `NoPrivilege`, `NotReadable(Kind)`, `Changed`, `Busy` or `TimedOut`.
 
-10. **A security review before merge.** The implementation does not merge without a security review recorded on its pull request. The review covers both the privileged socket and the memory reads:
-    - privilege detection;
-    - the socket pair: no socket file, the child's capabilities cleared, the descriptor's lifetime;
-    - the fallback code and its limits;
-    - the viewer's non-dumpable state;
-    - the region allowlist;
-    - the bounds and the rate limit;
-    - identity checked before and after;
+10. **A security review before merge.** The implementation does not merge without a security review recorded on its pull request. The review covers:
+    - privilege detection failing closed;
+    - the child's drop of privilege, its environment, its descriptors, and the viewer path check;
+    - the socket pair;
+    - the dev socket kept closed for a privileged peer;
+    - the fallback code: on request, expiry, randomness, one peer, the server check, the limits;
+    - the viewer's first statements;
+    - X11 handling;
+    - the region allowlist and the filesystem check;
+    - checked bounds and the rate limit;
+    - identity with the pidfd and the request-time region check;
+    - the reader thread and its timeout;
     - the zeroing;
-    - that no log, capture or dev reply carries a byte or a code.
+    - that no log, capture, snapshot or dev reply carries a byte, a code or an absolute address.
 
     The tests in `observable` are its floor.
 
@@ -192,38 +265,72 @@ The launch path today is two separate commands: the collector, started privilege
 
 ### Positive
 
-- The privilege differential holds end to end: an unprivileged run shows only what the user can see, and a privileged run shows everything, to the one viewer the operator started.
-- The hole the code shows today closes: no program of the user can take a privileged collector's raw maps by connecting, and memory reads do not widen what was open.
+- The privilege differential holds end to end: an unprivileged run shows only what the user can see, and a privileged run shows everything, to the one viewer the operator started, running as the operator.
+- The hole the code shows today closes: no program of the user can take a privileged collector's raw maps by connecting, or through the viewer's dev socket, and memory reads do not widen what was open.
 - The memory panel shows real bytes of any process a privileged run reaches, as the operator asked, and says exactly why when it cannot.
-- No privilege is added: the collector reads with what the operator chose to grant.
+- No privilege is added, and the viewer never holds any.
 
 ### Negative
 
-- **A privileged collector is still a path to root's view for whatever controls its peer.** The restricted peer stops a program that merely connects. It does not stop a program that already controls the user's session at launch: one that replaces or preloads into the viewer before it starts, captures the code as the operator types it (any X11 client can read keystrokes; Wayland keeps clients' input apart), or reads the collector's terminal. A collector whose standard error goes to a journal the user can read leaks the fallback's code there.
-- **Coupled lifetimes:** a privileged collector and its viewer start and stop together. A restarted viewer needs the fallback's code or a new collector.
-- **One peer only:** a privileged run serves one viewer, so `scripts/capture`, a second viewer and the dev tools cannot attach to it without the code.
-- **More privileged code:** the collector gains a socket-pair launch: a fork, clearing the child's capabilities, an exec. This is new code in the privileged process.
+- **The real bar.** Code that runs as the user and can write the user's files, at any earlier time, still gets in.
+  - **Stopped:** a program that merely connects, a viewer replaced earlier in `PATH` (`~/.cargo/bin`, `~/.local/bin`), user-installed Vulkan layers, and preserved `VK_*`, `MESA_*` and `WGPU_*` variables.
+  - **Not stopped:** npm `postinstall` scripts, editor extensions, or anything else running as the user that can rewrite the user's shell startup files. Such code can wrap the operator's own `sudo` and take root without procscape. Under X11 or XWayland, any client can also read keystrokes, capture the viewer's window and inject input into it, which the viewer only warns about.
+  - **Sandboxes:** a sandboxed program (Flatpak, a browser renderer) can reach the socket only if its sandbox exposes `$XDG_RUNTIME_DIR/procscape`.
+- **Coupled lifetimes:** a privileged collector and its viewer start and stop together. A restarted viewer needs the fallback code, typed after asking the collector, or a new collector.
+- **Installed viewer:** `--viewer` needs a root-owned viewer, so a development build is installed before a privileged run.
+- **One peer only:** a privileged run serves one viewer with no dev socket, so `make preview`, `make headless`, `scripts/capture`, `scripts/shots` and `scripts/scenario-fly` cannot drive it. They drive unprivileged runs and the demo.
+- **More privileged code:** the collector gains a careful launch: a fork, a privilege drop, a descriptor sweep, an exec. It is new code in the privileged process, reviewed under decision 10.
 - **Unprivileged reach:** most processes' contents are refused on a Yama host.
 
 ### Neutral
 
 - ADR-400's consequence that "any process of the operator's user can read other users' layouts while the collector runs" no longer holds for a privileged run; this record amends it. ADR-400's raw-by-default maps and its `--conceal` stand.
-- SPEC §2 (transport and privileged launch), §3.3 (protocol version 4), the README and the collector's help change once this is built.
-- The protocol moves to version 4, and a viewer of version 3 cannot connect.
-- Persistent capabilities (`setcap cap_sys_ptrace+ep`) stay out of this record, an operator decision recommended against (Alternatives).
+- SPEC §2 (privilege, transport and the two launches), §3.3 (protocol version 4), §11 (captures of privileged runs), the README and the collector's help change once this is built.
+- Persistent capabilities (`setcap cap_sys_ptrace+ep`) stay out of this record, an operator decision recommended against.
 
 ## Alternatives Considered
 
-- **(a) A socket pair from a launcher, with no socket file.** Chosen as the default. It closes every connection but the launched viewer's, since no path exists to connect to and the end cannot be taken from a non-dumpable process under Yama. It does not close tampering with the viewer before it starts. The pair is made by the privileged collector after `sudo`, because `sudo` closes descriptors above 2 and a pair made before it could not reach the collector. A separate root launcher would avoid the fork in the collector, but would run more code as root.
-- **(b) A per-launch secret in the first frame.** Chosen as the fallback where a socket pair cannot reach the viewer. It closes connections from programs that do not know the code. It does not close a program that reads the collector's terminal or captures the code as it is typed. The code cannot travel in an argument or the environment, which other programs of the user can read through `/proc` against a dumpable process, so the operator carries it.
-- **(c) Match the peer's PID from `SO_PEERCRED` against the viewer the launcher started.** Rejected as a guard. PIDs are reused: once the viewer exits, a program that lands on its PID, which a fast-forking program can arrange, connects as it. The credentials are also those of whoever called `connect`, so a descendant of the viewer passes too. A launcher that knows the viewer's PID can use the socket pair instead.
-- **(d) Serve only the first connection.** Rejected. A program polling for the socket file connects first and wins, and the viewer's reconnect after a dropped connection is refused.
-- **Confine memory reads to processes the viewer has a panel open for.** Rejected: the collector cannot verify what the viewer shows, so a requester simply claims it. It closes nothing.
+- **(a) A socket pair from a launcher, with no socket file.** Chosen as the default.
+  - **Closes:** every connection but the launched viewer's, since no path exists to connect to, and the end cannot be taken from a non-dumpable process by any caller without `CAP_SYS_PTRACE`.
+  - **Does not close:** tampering with the user's files before launch, as stated above.
+  - **Where the pair is made:** by the privileged collector after `sudo`, because `sudo` closes descriptors above 2. A separate root launcher would keep the fork out of the collector but run more code as root.
+- **(b) A per-launch secret in the first frame.** Chosen as the fallback. It closes connections from programs that do not know the code. Asking for the code on request, with expiry and one admission, keeps it off a terminal that multiplexers and some emulators let programs read. It does not close a program that captures it as it is typed, which X11 allows. The code cannot travel in an argument or the environment, which other programs of the user can read through `/proc` against a dumpable process.
+- **(c) Match the peer's PID from `SO_PEERCRED` against the viewer the launcher started.** Rejected as a guard. PIDs are reused, and a fast-forking program can land on the viewer's once it exits. The credentials are also those of whoever called `connect`. The viewer does use the same check in the other direction, against the collector, together with its capabilities.
+- **(d) Serve only the first connection.** Rejected. A program polling for the socket file connects first, and the viewer's reconnect is refused.
+- **Confine memory reads to processes the viewer has a panel open for.** Rejected: the collector cannot verify what the viewer shows. It closes nothing.
 - **Rely on the rate limit.** Kept as a bound, not as a guard. A key is 32 bytes, read in one request.
-- **Restrict memory reads only, keeping maps open to any connection.** Rejected: the finding is that the open socket already gives away root's view, every user's layout with absolute addresses, and the differential asks that a privileged view go to its peer alone.
+- **Restrict memory reads only, keeping maps open to any connection.** Rejected: the open socket already gives away root's view.
+- **Clear only the ambient and inheritable sets in the viewer's child.** Rejected by the review: a uid-0 child regains every capability on exec (capabilities(7)).
+- **Refuse `--viewer` when the collector runs as uid 0.** Rejected: the operator's intent is a restricted peer that is the user, so the child drops to the invoking user instead.
 - **Opt in with `--read-memory`.** Rejected by the operator: a privileged run reads on request.
-- **Read only the user's own processes when privileged.** Rejected by the operator: a privileged run already reaches root's processes, and hiding that would obscure it.
-- **Grant `CAP_SYS_PTRACE` persistently (`setcap cap_sys_ptrace+ep`).** Not decided here: it is the operator's decision, recommended **against**. A file capability applies to every run by anyone who can execute the binary, and SPEC §2 recommends grants for one run.
+- **Read only the user's own processes when privileged.** Rejected by the operator: hiding what a privileged run reaches would obscure it.
+- **Grant `CAP_SYS_PTRACE` persistently (`setcap cap_sys_ptrace+ep`).** Not decided here: it is the operator's decision, recommended **against**. A file capability applies to every run by anyone who can execute the binary.
 - **Lower Yama's `ptrace_scope` to 0.** Rejected: it weakens the whole system to serve one viewer.
 - **The viewer reads memory itself.** Rejected: on a Yama host the viewer is refused for most targets.
-- **A larger window, or streaming while the panel is open.** Rejected: a bulk read turns the panel into a dump tool, and one request per read keeps every byte tied to a reader's action.
+- **A larger window, or streaming while the panel is open.** Rejected: a bulk read turns the panel into a dump tool.
+
+## Revisions
+
+### 2026-10-15: design security review, before landing
+
+A design security review of the accepted record found two glaring problems, four significant ones and nine minor ones. The operator had made merging conditional on the review finding nothing glaring. The record was revised before it landed; the decision stands, and each finding is handled where shown. The findings are also recorded as answered `concern` entries.
+
+| Finding | Where the record now handles it |
+|---|---|
+| G1: the viewer's dev socket admits any process of the user and bypasses the restricted peer | Decision 3, the viewer's side: a viewer serving as a privileged peer never opens its dev socket; decision 10; `observable` |
+| G2: a uid-0 collector would launch a root viewer, since clearing ambient and inheritable does not unprivilege uid 0 | Decision 3 (a): drop to the invoking user (`SUDO_UID`/`SUDO_GID` under uid 0, refuse if none), no_new_privs, refuse any id 0, `close_range`, a root-owned absolute viewer path, an allowlisted environment; the `setpriv --reuid` launch named |
+| S1: "privileged" missed `cap_bpf` and `cap_perfmon` and failed open | Decision 1: any capability in `CapPrm` or `CapEff`, or any id 0; unreadable status counts as privileged |
+| S2: the fallback code | Decision 3 (b): printed only on request, 60 s, from `getrandom`, one peer at a time, and the viewer verifies the server's pid and `CAP_SYS_PTRACE` before asking |
+| S3: the real bar | Consequences, Negative: what is and is not stopped, the root-owned path, the environment allowlist, X11 |
+| S4: reads that block on FUSE or network filesystems | Decision 6 (reader thread, 250 ms, #60) and decision 7 (those filesystems refused) |
+| M1: pidfd and request-time region check | Decision 6 |
+| M2: checked arithmetic | Decision 6; `observable` |
+| M3: pre-code timeout and a cap for unadmitted connections | Decision 3 (b) |
+| M4: the viewer's first statements | Decision 3, the viewer's side |
+| M5: the non-dumpable claim, "never logged", sandboxed programs | Basis (ptrace(2), proc(5)); decision 8; Consequences |
+| M6: no absolute addresses in log lines | Decision 8 |
+| M7: how zeroing is done, and which buffers | Decision 8 |
+| M8: spawn before threads and `/proc` descriptors | Decision 3 (a) |
+| M9: captures of a privileged run | Decision 5, tied to #79 |
+
+The review named `make run` among the dev builds; the Makefile has none, and the dev builds are `make preview`, `make headless`, `scripts/capture`, `scripts/shots` and `scripts/scenario-fly`.
