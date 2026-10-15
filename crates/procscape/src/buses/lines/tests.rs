@@ -165,9 +165,9 @@ fn should_list_as_many_buses_on_a_trunk_as_it_carries_in_the_demo_scene() {
         for (i, line) in lines.iter().enumerate() {
             for (k, w) in line.corners.windows(2).enumerate() {
                 let at = w[0].lerp(w[1], 0.5);
-                let (count, members) = carried(&lines, i, at);
-                assert_eq!(count, line.counts[k]);
-                assert_eq!(members.len(), count as usize, "trunks at {trunk_at}, {at}");
+                let members = carried(&lines, i, at);
+                let count = line.counts[k] as usize;
+                assert_eq!(members.len(), count, "trunks at {trunk_at}, {at}");
                 assert!(members.contains(&i));
                 assert!(members.iter().all(|&j| lines[j].group == line.group));
                 trunks += usize::from(count > 1);

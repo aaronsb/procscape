@@ -82,7 +82,7 @@ pub struct BusPanel {
     /// them has been chosen.
     pub detail: Option<Detail>,
     /// Where the clicked stretch carries several buses: how many, and each of them.
-    pub carried: Option<(u32, Vec<Entry>)>,
+    pub carried: Option<(usize, Vec<Entry>)>,
 }
 
 /// What joins a relation's ends in a title or a list: a pipe runs from one to the other,
@@ -153,14 +153,14 @@ pub fn panel(
     chosen: bool,
     name: impl Fn(ProcessId) -> Option<String>,
 ) -> BusPanel {
-    let (count, carried) = lines::carried(lines, i, at);
-    let single = count <= 1;
+    let carried = lines::carried(lines, i, at);
+    let single = carried.len() <= 1;
     let picked = (chosen || single).then(|| lines[i].key);
     BusPanel {
         detail: picked.map(|_| detail(&lines[i], &name)),
         carried: (!single).then(|| {
             let keys: Vec<BusKey> = carried.iter().map(|&j| lines[j].key).collect();
-            (count, entries(&keys, picked, &name))
+            (keys.len(), entries(&keys, picked, &name))
         }),
     }
 }

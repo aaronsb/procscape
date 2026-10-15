@@ -55,7 +55,7 @@ impl BusSelection {
         if self.chosen {
             vec![i]
         } else {
-            lines::carried(&buses.0, i, self.at).1
+            lines::carried(&buses.0, i, self.at)
         }
     }
 }

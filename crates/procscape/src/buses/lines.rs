@@ -213,28 +213,28 @@ pub fn middle(line: &BusLine) -> Vec3 {
     line.drawn.last().copied().unwrap_or_default()
 }
 
-/// What the segment of bus `i` nearest `at` carries: its count, and the buses running along
-/// it, `i` among them, in the order of `lines`. A single bus carries only itself.
+/// The buses running along the segment of bus `i` nearest `at`, `i` among them, in the order
+/// of `lines`. A segment its routing counts as carrying one bus carries only `i`; one that
+/// carries more is matched from the geometry, and what is listed is what was matched, so a
+/// count and its list never disagree.
 #[must_use]
-pub fn carried(lines: &[BusLine], i: usize, at: Vec3) -> (u32, Vec<usize>) {
+pub fn carried(lines: &[BusLine], i: usize, at: Vec3) -> Vec<usize> {
     let line = &lines[i];
     let Some((on, k)) = nearest_on(&line.corners, at) else {
-        return (1, vec![i]);
+        return vec![i];
     };
-    let count = line.counts.get(k).copied().unwrap_or(1);
-    if count <= 1 {
-        return (count, vec![i]);
+    if line.counts.get(k).copied().unwrap_or(1) <= 1 {
+        return vec![i];
     }
     let along = line.corners[k + 1] - line.corners[k];
-    let members = lines
+    lines
         .iter()
         .enumerate()
         .filter(|&(j, other)| {
             j == i || (other.group == line.group && runs_through(other, on, along))
         })
         .map(|(j, _)| j)
-        .collect();
-    (count, members)
+        .collect()
 }
 
 /// Whether `other`'s corners run through `on` the way `along` runs. A trunk's buses share
