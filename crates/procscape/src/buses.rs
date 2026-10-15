@@ -439,10 +439,43 @@ mod tests {
     }
 
     #[test]
+    fn should_never_set_a_turn_tighter_than_half_a_band_in_the_demo_scene() {
+        let (ends, relations) = demo_scene();
+        for trunk_at in [routes::TRUNK_AT, 3] {
+            let routing = routes::route(&ends, &relations, trunk_at);
+            let tightest = routing
+                .strands
+                .iter()
+                .flat_map(|s| s.radii.iter().copied())
+                .filter(|&r| r > 0.0)
+                .fold(f32::MAX, f32::min);
+            assert!(
+                tightest >= routes::BAND_WIDTH * 0.5 - 1e-5,
+                "trunks at {trunk_at}: {tightest}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_never_fold_a_band_back_on_itself_in_the_demo_scene() {
+        let (ends, relations) = demo_scene();
+        for trunk_at in [routes::TRUNK_AT, 3, 2] {
+            let routing = routes::route(&ends, &relations, trunk_at);
+            for (i, strand) in routing.strands.iter().enumerate() {
+                let folded = sweep::fold_steps(&strand.points, &strand.counts, &strand.radii);
+                assert!(
+                    folded.is_empty(),
+                    "trunks at {trunk_at}, strand {i}: {folded:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn should_keep_every_bus_clear_of_every_other_in_the_demo_scene() {
         let (ends, relations) = demo_scene();
         // With trunks off, a port's floor run can lie along another bus's lane (#46).
-        for trunk_at in [routes::TRUNK_AT, 3] {
+        for trunk_at in [routes::TRUNK_AT, 3, 2] {
             let routing = routes::route(&ends, &relations, trunk_at);
             assert_eq!(
                 routing.strands.len(),

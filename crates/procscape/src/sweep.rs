@@ -57,6 +57,28 @@ pub(crate) struct Sample {
     /// Distance along the centreline from its start, measured in the band's own width as
     /// it goes, so it keeps rising through a taper.
     pub(crate) along: f32,
+    /// On an arc, the unit direction from here to its centre, and its radius. Kept as a
+    /// direction rather than the centre's position, which far out on the floor would lose
+    /// the precision a tight bend needs.
+    pub(crate) bend: Option<(Vec3, f32)>,
+}
+
+impl Sample {
+    /// The band's four long edges here, given its frame: across `w` and up `n`, in the
+    /// order (−w, −n), (+w, −n), (+w, +n), (−w, +n). On a bend tighter than the band, an
+    /// edge that would pass the bend's axis stops on it, so the inner side pivots about the
+    /// axis instead of folding back on itself.
+    pub(crate) fn corners(&self, w: Vec3, n: Vec3) -> [Vec3; 4] {
+        let (hw, hh) = (self.width * 0.5, self.height * 0.5);
+        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(sw, sn): (f32, f32)| {
+            let offset = w * (sw * hw) + n * (sn * hh);
+            let Some((inward, radius)) = self.bend else {
+                return self.at + offset;
+            };
+            let reach = offset.dot(inward);
+            self.at + offset - inward * (reach - radius).max(0.0)
+        })
+    }
 }
 
 /// How far along each leg corner `i` of `points` wants to reach (its tangent length), before
@@ -126,6 +148,7 @@ pub(crate) fn samples(points: &[Vec3], counts: &[u32], radii: &[f32]) -> Vec<Sam
         height: height_of(c),
         lanes: c,
         along: 0.0,
+        bend: None,
     };
     let reach = reaches(points, radii);
     let mut out = vec![sample(points[0], dir(0), count(0))];
@@ -154,6 +177,7 @@ pub(crate) fn samples(points: &[Vec3], counts: &[u32], radii: &[f32]) -> Vec<Sam
             );
             s.width = width_of(c0) + (width_of(c1) - width_of(c0)) * f;
             s.height = height_of(c0) + (height_of(c1) - height_of(c0)) * f;
+            s.bend = Some(((across * cos - d0 * sin).normalize(), radius));
             out.push(s);
         }
     }
@@ -202,10 +226,12 @@ impl MeshData {
         index
     }
 
-    /// The quad `a b c d`, wound so it faces along `normal`.
+    /// The quad `a b c d`, wound so it faces along `normal`. The winding comes from the
+    /// diagonals, whose cross product is the quad's area even where two of its corners meet,
+    /// as on the inside of a bend that pivots.
     fn quad(&mut self, [a, b, c, d]: [u32; 4], normal: Vec3) {
         let at = |i: u32| Vec3::from_array(self.positions[i as usize]);
-        let facing = (at(b) - at(a)).cross(at(c) - at(a)).dot(normal) >= 0.0;
+        let facing = (at(c) - at(a)).cross(at(d) - at(b)).dot(normal) >= 0.0;
         if facing {
             self.indices.extend([a, b, c, a, c, d]);
         } else {
@@ -238,45 +264,17 @@ impl MeshData {
             }
             q = end + 1;
         }
-        // Each long face: which way it faces, its two edges as offsets in the frame, their
-        // UVs, and whether it is a wide face the shader rules into lanes.
+        // Each long face: which way it faces, the two corners that are its edges, their UVs,
+        // and whether it is a wide face the shader rules into lanes.
         for face in 0..4 {
             let mut prev: Option<(u32, u32, Vec3)> = None;
             for (k, (s, &(w, n))) in samples.iter().zip(&frames).enumerate() {
-                let (hw, hh) = (s.width * 0.5, s.height * 0.5);
-                let (normal, e0, e1, uv0, uv1, wide) = match face {
-                    0 => (
-                        n,
-                        -w * hw + n * hh,
-                        w * hw + n * hh,
-                        [0.0, 0.5],
-                        [1.0, 0.5],
-                        true,
-                    ),
-                    1 => (
-                        -n,
-                        -w * hw - n * hh,
-                        w * hw - n * hh,
-                        [0.0, 0.5],
-                        [1.0, 0.5],
-                        true,
-                    ),
-                    2 => (
-                        w,
-                        w * hw - n * hh,
-                        w * hw + n * hh,
-                        [0.5, 0.0],
-                        [0.5, 1.0],
-                        false,
-                    ),
-                    _ => (
-                        -w,
-                        -w * hw - n * hh,
-                        -w * hw + n * hh,
-                        [0.5, 0.0],
-                        [0.5, 1.0],
-                        false,
-                    ),
+                let c = s.corners(w, n);
+                let (normal, p0, p1, uv0, uv1, wide) = match face {
+                    0 => (n, c[3], c[2], [0.0, 0.5], [1.0, 0.5], true),
+                    1 => (-n, c[0], c[1], [0.0, 0.5], [1.0, 0.5], true),
+                    2 => (w, c[1], c[2], [0.5, 0.0], [0.5, 1.0], false),
+                    _ => (-w, c[0], c[3], [0.5, 0.0], [0.5, 1.0], false),
                 };
                 // Each quad holds one lane count, the larger of its two ends', so the shader
                 // never rules a fan of lines across a taper, and a band swept either way
@@ -287,16 +285,16 @@ impl MeshData {
                 let set_out = at(k + 1).map(|l| l.max(lanes(s)));
                 let mut ends = None;
                 if let (Some(count), Some((pa, pb, pn))) = (closing, prev) {
-                    let a = self.vertex(s.at + e0, normal, uv0, count, s.along, stretch[k - 1]);
-                    let b = self.vertex(s.at + e1, normal, uv1, count, s.along, stretch[k - 1]);
+                    let a = self.vertex(p0, normal, uv0, count, s.along, stretch[k - 1]);
+                    let b = self.vertex(p1, normal, uv1, count, s.along, stretch[k - 1]);
                     self.quad([pa, pb, b, a], pn + normal);
                     ends = Some((count, a, b));
                 }
                 prev = set_out.map(|count| match ends {
                     Some((closed, a, b)) if closed == count => (a, b, normal),
                     _ => (
-                        self.vertex(s.at + e0, normal, uv0, count, s.along, stretch[k]),
-                        self.vertex(s.at + e1, normal, uv1, count, s.along, stretch[k]),
+                        self.vertex(p0, normal, uv0, count, s.along, stretch[k]),
+                        self.vertex(p1, normal, uv1, count, s.along, stretch[k]),
                         normal,
                     ),
                 });
@@ -305,21 +303,49 @@ impl MeshData {
         for (i, outward) in [(0, -1.0), (samples.len() - 1, 1.0)] {
             let (s, (w, n)) = (samples[i], frames[i]);
             let normal = s.tangent * outward;
-            let (hw, hh) = (s.width * 0.5, s.height * 0.5);
-            let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
-            let ids = corners.map(|(sw, sn): (f32, f32)| {
-                self.vertex(
-                    s.at + w * (sw * hw) + n * (sn * hh),
-                    normal,
-                    [(sw + 1.0) * 0.5, (sn + 1.0) * 0.5],
-                    0,
-                    0.0,
-                    [0.0, 0.0],
-                )
-            });
+            let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+            let mut ids = [0; 4];
+            for ((id, p), uv) in ids.iter_mut().zip(s.corners(w, n)).zip(uvs) {
+                *id = self.vertex(p, normal, uv, 0, 0.0, [0.0, 0.0]);
+            }
             self.quad(ids, normal);
         }
     }
+}
+
+/// Each step between two samples of the band swept along `points` where a long edge steps
+/// backwards along the band: a fold. Bands lie hundreds of units out, where f32 keeps about
+/// 1e-4, so a step counts only past 1e-3; a fold steps back by centimetres.
+#[cfg(test)]
+pub(crate) fn fold_steps(points: &[Vec3], counts: &[u32], radii: &[f32]) -> Vec<(usize, Vec3)> {
+    let s = samples(points, counts, radii);
+    let f = frames(&s);
+    s.windows(2)
+        .zip(f.windows(2))
+        .enumerate()
+        .filter(|(_, (s, f))| {
+            let (a, b) = (s[0].corners(f[0].0, f[0].1), s[1].corners(f[1].0, f[1].1));
+            let ahead = s[0].tangent + s[1].tangent;
+            a.iter().zip(&b).any(|(a, b)| (*b - *a).dot(ahead) < -1e-3)
+        })
+        .map(|(k, (s, _))| (k, s[0].at))
+        .collect()
+}
+
+/// Every triangle of `mesh` with real area whose winding faces away from its vertices'
+/// normals, so it would be culled.
+#[cfg(test)]
+fn backwards(mesh: &MeshData) -> Vec<[u32; 3]> {
+    let at = |i: u32| Vec3::from_array(mesh.positions[i as usize]);
+    let normal = |i: u32| Vec3::from_array(mesh.normals[i as usize]);
+    mesh.indices
+        .chunks(3)
+        .map(|t| [t[0], t[1], t[2]])
+        .filter(|&[a, b, c]| {
+            let facing = (at(b) - at(a)).cross(at(c) - at(a));
+            facing.length() > 1e-6 && facing.dot(normal(a) + normal(b) + normal(c)) < 0.0
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -329,6 +355,89 @@ mod tests {
 
     fn near(a: Vec3, b: Vec3) -> bool {
         a.distance(b) < 1e-4
+    }
+
+    fn folds(points: &[Vec3], counts: &[u32], radii: &[f32]) -> bool {
+        !fold_steps(points, counts, radii).is_empty()
+    }
+
+    /// A name, then a band's points, counts and radii.
+    type Case = (String, Vec<Vec3>, Vec<u32>, Vec<f32>);
+
+    #[test]
+    fn should_wind_every_face_outward_on_bends_of_any_tightness_either_way() {
+        let turn = |side: f32| {
+            [
+                Vec3::ZERO,
+                Vec3::new(2.0, 0.0, 0.0),
+                Vec3::new(2.0, 0.0, 2.0 * side),
+            ]
+        };
+        let drop = |down: f32| {
+            [
+                Vec3::new(0.0, 2.0, 0.0),
+                Vec3::new(1.0, 2.0, 0.0),
+                Vec3::new(1.0, 2.0 - 2.0 * down, 0.0),
+                Vec3::new(3.0, 2.0 - 2.0 * down, 0.0),
+            ]
+        };
+        let mut cases: Vec<Case> = Vec::new();
+        for side in [1.0, -1.0] {
+            for (count, radius) in [(1, 0.1), (1, BAND_WIDTH * 0.5), (1, 0.3), (30, 0.0)] {
+                cases.push((
+                    format!("turn {side} count {count} radius {radius}"),
+                    turn(side).to_vec(),
+                    vec![count; 2],
+                    vec![0.0, radius, 0.0],
+                ));
+            }
+            cases.push((
+                format!("drop {side}"),
+                drop(side).to_vec(),
+                vec![30; 3],
+                vec![0.0, 0.02, 0.02, 0.0],
+            ));
+        }
+        for (name, points, counts, radii) in cases {
+            let mut mesh = MeshData::default();
+            mesh.sweep(&points, &counts, &radii);
+            assert!(
+                backwards(&mesh).is_empty(),
+                "{name}: {:?}",
+                backwards(&mesh)
+            );
+        }
+    }
+
+    #[test]
+    fn should_pivot_the_inside_of_a_bend_tighter_than_the_band_instead_of_folding_it() {
+        let turn = [
+            Vec3::ZERO,
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 2.0),
+        ];
+        // A single band at a tight radius, and a wide trunk at the usual one.
+        assert!(!folds(&turn, &[1, 1], &[0.0, 0.05, 0.0]));
+        assert!(!folds(&turn, &[30, 30], &[]));
+        let drop = [
+            Vec3::new(0.0, 2.0, 0.0),
+            Vec3::new(1.0, 2.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(3.0, 0.0, 0.0),
+        ];
+        assert!(!folds(&drop, &[30, 30, 30], &[0.0, 0.02, 0.02, 0.0]));
+        // The inner edge pivots on the bend's axis: the corner's vertical line.
+        let s = samples(&turn, &[1, 1], &[0.0, 0.05, 0.0]);
+        let f = frames(&s);
+        let (inward, radius) = s[2].bend.unwrap();
+        let centre = s[2].at + inward * radius;
+        let inner = s[2].corners(f[2].0, f[2].1);
+        assert!(
+            inner
+                .iter()
+                .any(|p| Vec3::new(p.x - centre.x, 0.0, p.z - centre.z).length() < 1e-4),
+            "{inner:?}"
+        );
     }
 
     #[test]
