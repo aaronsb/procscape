@@ -42,7 +42,7 @@ observable:
 agent:
   name: claude
   model: claude-opus-5-5
-status: proposed
+status: accepted
 date: 2026-10-14
 deciders:
   - aaronsb
@@ -103,6 +103,7 @@ The operator asked for an adopted standard rather than an invented mark. IEC 606
 - ArchiMate's line styles are not adopted; a reader who knows the notation sees arrowheads without the dashed or dotted line that usually carries them.
 - A bus that runs only inside trunks shows its direction only on its single stretches near its ends.
 - Which arrowhead end ArchiMate assigns to read and to write is unconfirmed; the marks do not depend on it today, but a future read-only or write-only mark would.
+- **A deliberate departure:** ArchiMate may draw access with a small open arrowhead on a dotted line; sockets here take the same filled heads as pipes, since filled heads stay legible over the kinds' patterns at a distance. Scope: socket marks only. Ends when the operator prefers open heads for access, or the specification, once read, shows access heads filled.
 
 ### Neutral
 

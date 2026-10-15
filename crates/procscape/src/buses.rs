@@ -252,6 +252,11 @@ mod tests {
         for trunk_at in [routes::TRUNK_AT, 3] {
             let routing = routes::route(&ends, &relations, trunk_at);
             for strand in &routing.strands {
+                // As a pipe, so every strand takes the reversal path.
+                let strand = &Strand {
+                    group: (Kind::Pipe, strand.group.1),
+                    ..strand.clone()
+                };
                 let (mut there, mut back) = (MeshData::default(), MeshData::default());
                 sweep_strand(
                     &mut there,
