@@ -1,0 +1,2261 @@
+#!/usr/bin/env python3
+"""Draw the visual guide's sheets (docs/guide/visual-guide.md) as SVG.
+
+Usage:
+    docs/scripts/visual-guide [--check] [SHEET...]
+
+Sheets: towers, marks, buses, trunks, direction, legend, and terminals.
+
+With no SHEET it writes every guide sheet to docs/guide/figures/SHEET.svg.
+`terminals` is ADR-303's concept sheet, written to
+docs/architecture/viewer/figures/ADR-303-terminals.svg and drawn only when
+named. With --check it draws the sheets in memory and exits 1 when a file on
+disk is missing or differs, naming each one.
+
+Every sheet is an isometric, schematic view: x runs to the lower right, z (the
+layout's depth) to the lower left and y up, so a tower shows its top, its +x
+face and its +z face, as from the viewer's default orbit. Colours, proportions
+and names follow the viewer's source under crates/procscape/src; each constant
+names the file it comes from. The same script writes the same bytes.
+"""
+
+import argparse
+import math
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+GUIDE_DIR = ROOT / "docs" / "guide" / "figures"
+ADR_DIR = ROOT / "docs" / "architecture" / "viewer" / "figures"
+
+KIB, MIB, GIB = 1 << 10, 1 << 20, 1 << 30
+
+# ------------------------------------------------------------ the viewer's values
+
+# palette.rs, category.rs
+CATEGORIES = [
+    ("graphics", "#ff5fa8"), ("storage", "#f5b84a"), ("memory", "#a98bff"),
+    ("network", "#4fa8ff"), ("devices", "#ff8f4d"), ("security", "#ff7a7a"),
+    ("message bus", "#3fd9b0"), ("media", "#d6e65a"), ("kernel core", "#93a4b8"),
+    ("services", "#d8dee6"), ("shell & dev", "#7ee07e"), ("apps", "#8be9fd"),
+    ("other", "#bef6e8"),
+]
+CAT = dict(CATEGORIES)
+FLOOR_ALBEDO = "#020609"
+GRID = "#1c3c4c"
+SELECTION = "#d1ffce"
+
+# procscape-protocol classify.rs: Role::ALL, rgb, label
+ROLES = [
+    ("guard", "#0f1d26"), ("kernel", "#7a8696"), ("stack", "#ab8add"), ("heap", "#6cda92"),
+    ("shared", "#e8a65a"), ("code", "#5ddad4"), ("writable", "#347d91"), ("read-only", "#244b5e"),
+]
+ROLE = dict(ROLES)
+
+# cards.rs Mark (precedence order), palette.rs mark_pattern, faceted.rs Pattern::ink
+MARKS = [
+    ("write + exec", "diagonal", "#ffb020"),
+    ("deleted file", "crosshatch", "#ff4060"),
+    ("shared", "dots", "#f2f2f2"),
+    ("address cage", "vertical", "#9fe8ff"),
+]
+MARK = {name: (pattern, ink) for name, pattern, ink in MARKS}
+
+# routes/mod.rs Kind (tray order), buses.rs pattern and arrows
+KINDS = [
+    ("unix socket", "solid", "two"),
+    ("pipe", "diagonal", "one"),
+    ("network socket", "dots", "two"),
+    ("shared resource", "crosshatch", None),
+]
+KIND = {name: (pattern, arrows) for name, pattern, arrows in KINDS}
+PATTERN_NAMES = {"diagonal": "diagonal stripes", "crosshatch": "crosshatch", "dots": "dots",
+                 "vertical": "upright stripes"}
+
+# tower_parts.rs, cards.rs
+FOOTPRINT = 2.2
+LID_OVERHANG, LID_HEIGHT = 0.3, 0.35
+CARD_GAP, CARD_GAP_SHARE = 0.12, 0.4
+BROKEN_END = 0.3
+SOLID_WIDTH, SOLID_HEIGHT = 0.8, 2.0
+GAMMA, CARD_HEIGHT, MIN_CARD_HEIGHT = 1 / 3, 0.25, 0.06
+MIN_WIDTH, MAX_WIDTH = 0.6, 3.0
+BREAK_HEIGHT, TOWER_CAP, FIT_HEIGHT = 4.0, 16.0, 14.4
+GUARD_BYTES = 4096
+NOMINAL_HEIGHT = 8.0
+
+# select.rs
+OUTLINE_MARGIN, OUTLINE_LIFT = 0.3, 0.1
+
+# routes/mod.rs, routes/turns.rs, sweep.rs, buses.rs
+BAND_WIDTH, BAND_HEIGHT, TRUNK_HEIGHT = 0.3, 0.1, 0.2
+SLOT_GAP = 0.04
+PITCH = BAND_WIDTH + SLOT_GAP
+LANE_GAP = 0.1
+LIFT, CLEAR, RAMP, STUB = 0.15, 0.15, 0.3, 0.4
+TURN_RADIUS = 0.5
+TRUNK_AT = 8
+TAPER = 0.3
+BOX_MARGIN = 0.3
+MUTE = 0.45
+CELL_X, CELL_Z = 9.6, 13.0
+GRID_CELL = 4.8
+
+# faceted.wesl
+PERIOD = 0.4
+STRIPE, HATCH, DOT = 0.16, 0.1, 0.22
+PATTERN_PX = 6.0
+EDGE_SHADE = 0.45
+BUS_TINT, ARROW_TINT = 0.35, 0.8
+ARROW_OFFSET, ARROW_PERIOD = 2.0, 8.0
+ARROW_LENGTH, ARROW_BASE, ARROW_GAP, ARROW_CLEAR = 0.8, 0.7, 0.55, 0.15
+
+# legend.rs
+MARK_GROUND = "#3a444e"
+LEGEND_FILL = "#03090e"
+LEGEND_EDGE = "#1c3c4c"
+SWATCH_OUTLINE = "#5a5a5a"
+ARROW_INK = "#e8e8e8"
+
+# ------------------------------------------------------------ the sheets' own look
+
+PAGE = "#03090e"
+PANEL = "#06121a"
+PANEL_EDGE = "#1c3c4c"
+TEXT = "#d8dee6"
+DIM = "#8a9aa8"
+LEADER = "#5f7584"
+FLOOR = "#08151d"
+FONT = "DejaVu Sans, Verdana, sans-serif"
+# Light on each visible face, as a factor in linear light: the key light follows the
+# camera, which looks more at +z faces than at +x faces from the default orbit.
+TOP_LIGHT, Z_LIGHT, X_LIGHT = 1.0, 0.72, 0.5
+
+C30 = math.cos(math.radians(30))
+
+
+# ------------------------------------------------------------ numbers and colours
+
+def num(v, places=2):
+    """A coordinate as short, stable text."""
+    s = f"{v:.{places}f}".rstrip("0").rstrip(".")
+    return "0" if s in ("", "-0") else s
+
+
+def rgb(h):
+    return [int(h[i:i + 2], 16) for i in (1, 3, 5)]
+
+
+def hexs(c):
+    return "#" + "".join(f"{max(0, min(255, round(v))):02x}" for v in c)
+
+
+def to_linear(v):
+    v /= 255
+    return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+
+
+def to_srgb(v):
+    v = max(0.0, min(1.0, v))
+    return 255 * (v * 12.92 if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055)
+
+
+def mix(a, b, t):
+    """Mixes two sRGB colours in sRGB, as Bevy's `Color::mix` on sRGB colours does."""
+    return hexs([x + (y - x) * t for x, y in zip(rgb(a), rgb(b))])
+
+
+def mix_linear(a, b, t):
+    return hexs([to_srgb(to_linear(x) + (to_linear(y) - to_linear(x)) * t)
+                 for x, y in zip(rgb(a), rgb(b))])
+
+
+def lit(h, k):
+    """A colour under light `k`, in linear light."""
+    return hexs([to_srgb(to_linear(x) * k) for x in rgb(h)])
+
+
+def card_colour(role, category, shade=0.0):
+    """A stripe's colour: its role blended halfway toward the category (tower_parts.rs)."""
+    c = [(r + k + 1) // 2 for r, k in zip(rgb(ROLE[role]), rgb(CAT[category]))]
+    return shaded(hexs(c), shade)
+
+
+def shaded(h, shade):
+    """Leans a colour toward black or white by a family member's shade (SPEC §8)."""
+    if shade < 0:
+        return hexs([c * (1 + shade) for c in rgb(h)])
+    return hexs([c + (255 - c) * shade for c in rgb(h)])
+
+
+def bus_colour(category):
+    """A bus's colour: its category drawn toward the floor (buses.rs `color`)."""
+    return mix(CAT[category], FLOOR_ALBEDO, MUTE)
+
+
+def bus_ink(colour):
+    """A bus pattern's ink: its colour drawn toward white (buses.rs `ink`)."""
+    return mix_linear(colour, "#ffffff", BUS_TINT)
+
+
+def esc(s):
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def text_width(s, size):
+    """Rough width of `s` in DejaVu Sans at `size`, for layout."""
+    return 0.6 * size * len(s)
+
+
+def wrap(s, width, size):
+    """Splits `s` into lines no wider than `width` at `size`."""
+    lines, line = [], ""
+    for word in s.split():
+        trial = f"{line} {word}".strip()
+        if line and text_width(trial, size) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = trial
+    if line:
+        lines.append(line)
+    return lines
+
+
+# ------------------------------------------------------------ vectors
+
+def add(a, b):
+    return tuple(x + y for x, y in zip(a, b))
+
+
+def sub(a, b):
+    return tuple(x - y for x, y in zip(a, b))
+
+
+def scale(a, k):
+    return tuple(x * k for x in a)
+
+
+def dot(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+def length(a):
+    return math.sqrt(dot(a, a))
+
+
+def unit(a):
+    n = length(a)
+    return scale(a, 1 / n) if n > 1e-9 else (0.0, 0.0, 0.0)
+
+
+def cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+# ------------------------------------------------------------ the SVG document
+
+class Svg:
+    """One sheet: its elements in drawing order and the patterns they use."""
+
+    def __init__(self, w, h):
+        self.w, self.h = w, h
+        self.defs = {}
+        self.items = []
+
+    def add(self, s):
+        self.items.append(s)
+
+    def render(self):
+        head = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{self.w}" height="{self.h}" '
+                f'viewBox="0 0 {self.w} {self.h}" font-family="{FONT}">')
+        defs = ["<defs>", *self.defs.values(), "</defs>"] if self.defs else []
+        body = [f'<rect width="{self.w}" height="{self.h}" fill="{PAGE}"/>', *self.items]
+        return "\n".join([head, *defs, *body, "</svg>"]) + "\n"
+
+    def clip(self, x, y, w, h):
+        """Opens a group clipped to a rectangle; close it with `unclip`."""
+        cid = f"clip{len([k for k in self.defs if k.startswith('clip')])}"
+        self.defs[cid] = (f'<clipPath id="{cid}"><rect x="{num(x)}" y="{num(y)}" width="{num(w)}" '
+                          f'height="{num(h)}"/></clipPath>')
+        self.add(f'<g clip-path="url(#{cid})">')
+
+    def unclip(self):
+        self.add("</g>")
+
+    def text(self, x, y, s, size=12, fill=TEXT, weight="normal", anchor="start", extra=""):
+        w = ' font-weight="bold"' if weight == "bold" else ""
+        a = f' text-anchor="{anchor}"' if anchor != "start" else ""
+        self.add(f'<text x="{num(x, 1)}" y="{num(y, 1)}" font-size="{size}" fill="{fill}"{w}{a}'
+                 f'{extra}>{esc(s)}</text>')
+
+    def lines(self, x, y, rows, size=12, fill=TEXT, anchor="start", lead=None):
+        lead = lead or size * 1.3
+        for i, row in enumerate(rows):
+            self.text(x, y + i * lead, row, size, fill, anchor=anchor)
+        return y + len(rows) * lead
+
+    def para(self, x, y, s, width, size=12, fill=TEXT, lead=None):
+        """Wrapped text from its first baseline; returns the baseline after it."""
+        return self.lines(x, y, wrap(s, width, size), size, fill, lead=lead)
+
+    def pattern(self, kind, ink, period):
+        """The id of a tile of `kind` in `ink`, `period` user units square (faceted.wesl)."""
+        key = f"p-{kind}-{ink[1:]}-{num(period, 3)}".replace(".", "_")
+        if key in self.defs:
+            return key
+        p = period
+        if kind == "diagonal":
+            w = 2 * STRIPE * p / math.sqrt(2)
+            d = " ".join(f"M{num(k * p - p, 3)},{num(-p, 3)} L{num(k * p + 2 * p, 3)},{num(2 * p, 3)}"
+                         for k in (-1, 0, 1))
+            body = f'<path d="{d}" stroke="{ink}" stroke-width="{num(w, 4)}"/>'
+        elif kind == "crosshatch":
+            w = 2 * HATCH * p / math.sqrt(2)
+            d = " ".join(f"M{num(k * p - p, 3)},{num(-p, 3)} L{num(k * p + 2 * p, 3)},{num(2 * p, 3)}"
+                         for k in (-1, 0, 1))
+            d += " " + " ".join(f"M{num(k * p + p, 3)},{num(-p, 3)} L{num(k * p - 2 * p, 3)},{num(2 * p, 3)}"
+                                for k in (-1, 0, 1, 2))
+            body = f'<path d="{d}" stroke="{ink}" stroke-width="{num(w, 4)}"/>'
+        elif kind == "dots":
+            r = num(DOT * p, 4)
+            body = "".join(f'<circle cx="{num(x, 3)}" cy="{num(y, 3)}" r="{r}" fill="{ink}"/>'
+                           for x in (0, p) for y in (0, p))
+        elif kind == "vertical":
+            w = num(2 * STRIPE * p, 4)
+            body = "".join(f'<line x1="{num(x, 3)}" y1="0" x2="{num(x, 3)}" y2="{num(p, 3)}" '
+                           f'stroke="{ink}" stroke-width="{w}"/>' for x in (0, p))
+        else:
+            raise ValueError(kind)
+        self.defs[key] = (f'<pattern id="{key}" width="{num(p, 3)}" height="{num(p, 3)}" '
+                          f'patternUnits="userSpaceOnUse">{body}</pattern>')
+        return key
+
+
+# ------------------------------------------------------------ the isometric view
+
+class View:
+    """Isometric projection onto the sheet: x to the lower right, z to the lower left, y up."""
+
+    def __init__(self, svg, ox, oy, s):
+        self.svg, self.ox, self.oy, self.s = svg, ox, oy, s
+
+    def p(self, x, y, z):
+        return (self.ox + (x - z) * C30 * self.s, self.oy + (x + z) * 0.5 * self.s - y * self.s)
+
+    def j(self, d):
+        """Where a direction goes on the sheet, per unit."""
+        return ((d[0] - d[2]) * C30 * self.s, (d[0] + d[2]) * 0.5 * self.s - d[1] * self.s)
+
+    def pts(self, points):
+        return " ".join(f"{num(a, 1)},{num(b, 1)}" for a, b in (self.p(*q) for q in points))
+
+    def poly(self, points, fill, stroke="none", sw=1.0, extra=""):
+        st = f' stroke="{stroke}" stroke-width="{num(sw)}" stroke-linejoin="round"' if stroke != "none" else ""
+        self.svg.add(f'<polygon points="{self.pts(points)}" fill="{fill}"{st}{extra}/>')
+
+    def line(self, a, b, stroke, sw=1.0, extra=""):
+        (x1, y1), (x2, y2) = self.p(*a), self.p(*b)
+        self.svg.add(f'<line x1="{num(x1, 1)}" y1="{num(y1, 1)}" x2="{num(x2, 1)}" y2="{num(y2, 1)}" '
+                     f'stroke="{stroke}" stroke-width="{num(sw)}"{extra}/>')
+
+    def polyline(self, points, stroke, sw=1.0, extra=""):
+        self.svg.add(f'<polyline points="{self.pts(points)}" fill="none" stroke="{stroke}" '
+                     f'stroke-width="{num(sw)}" stroke-linejoin="round"{extra}/>')
+
+    def plane(self, origin, u, v, local, fill, shift=0.0, extra=""):
+        """A polygon given in a plane's own coordinates: `origin` plus multiples of `u` and `v`.
+        `shift` moves the plane's coordinates along `v`, so a pattern can keep its phase."""
+        (a, b), (c, d) = self.j(u), self.j(v)
+        e, f = self.p(*origin)
+        t = f"matrix({num(a, 3)} {num(b, 3)} {num(c, 3)} {num(d, 3)} {num(e, 2)} {num(f, 2)})"
+        if shift:
+            t += f" translate(0 {num(-shift, 3)})"
+        pts = " ".join(f"{num(x, 3)},{num(y, 3)}" for x, y in local)
+        self.svg.add(f'<polygon points="{pts}" transform="{t}" fill="{fill}"{extra}/>')
+
+    def fade(self, period):
+        """How much of a pattern shows when one repeat spans `period` units (faceted.wesl)."""
+        px = period * self.s
+        return max(0.0, min(1.0, (px - PATTERN_PX * 0.5) / (PATTERN_PX * 0.5)))
+
+    def patterned(self, origin, u, v, local, kind, ink, period, shift=0.0):
+        if kind in (None, "solid"):
+            return
+        k = self.fade(period)
+        if k <= 0:
+            return
+        pid = self.svg.pattern(kind, ink, period)
+        op = f' opacity="{num(k)}"' if k < 1 else ""
+        self.plane(origin, u, v, local, f"url(#{pid})", shift, op)
+
+    def floor(self, x0, z0, x1, z1, step=GRID_CELL, fill=FLOOR, grid=GRID):
+        self.poly([(x0, 0, z0), (x1, 0, z0), (x1, 0, z1), (x0, 0, z1)], fill)
+        segs = []
+        k = math.ceil(x0 / step - 1e-9)
+        while k * step <= x1 + 1e-9:
+            segs.append(((k * step, 0, z0), (k * step, 0, z1)))
+            k += 1
+        k = math.ceil(z0 / step - 1e-9)
+        while k * step <= z1 + 1e-9:
+            segs.append(((x0, 0, k * step), (x1, 0, k * step)))
+            k += 1
+        self.segments(segs, grid, 0.6)
+
+    def box(self, centre, size, colour, pattern=None, ink=None, hide_bottom=False,
+            hide_top=False, alpha=None, edges=True):
+        """A faceted box (faceted.wesl): lit faces, a pattern measured from its centre on each
+        face's plane, and principal edges at 45% of the face colour."""
+        cx, cy, cz = centre
+        sx, sy, sz = size
+        x0, x1, y0, y1, z0, z1 = cx - sx / 2, cx + sx / 2, cy - sy / 2, cy + sy / 2, cz - sz / 2, cz + sz / 2
+        faces = []
+        if not hide_top:
+            faces.append(("top", [(x0, y1, z0), (x1, y1, z0), (x1, y1, z1), (x0, y1, z1)], TOP_LIGHT,
+                          (cx, y1, cz), (1, 0, 0), (0, 0, 1), sx, sz))
+        faces.append(("x", [(x1, y0, z0), (x1, y0, z1), (x1, y1, z1), (x1, y1, z0)], X_LIGHT,
+                      (x1, cy, cz), (0, 0, -1), (0, 1, 0), sz, sy))
+        faces.append(("z", [(x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)], Z_LIGHT,
+                      (cx, cy, z1), (1, 0, 0), (0, 1, 0), sx, sy))
+        op = f' fill-opacity="{num(alpha)}"' if alpha is not None else ""
+        for _, quad, light, *_ in faces:
+            self.poly(quad, lit(colour, light), extra=op)
+        if pattern and ink:
+            for _, _, _, origin, u, v, w, h in faces:
+                local = [(-w / 2, -h / 2), (w / 2, -h / 2), (w / 2, h / 2), (-w / 2, h / 2)]
+                self.patterned(origin, u, v, local, pattern, ink, PERIOD)
+        if not edges:
+            return
+        for name, quad, light, *_ in faces:
+            if name == "top":
+                segs = [(quad[i], quad[(i + 1) % 4]) for i in range(4)]
+            else:
+                a, b, c, d = quad  # bottom two, then top two
+                segs = [(a, d), (b, c)] + ([] if hide_bottom else [(a, b)]) + ([] if hide_top else [(c, d)])
+            self.segments(segs, lit(colour, light * EDGE_SHADE), 1.1)
+
+    def segments(self, segs, stroke, sw=1.0):
+        """Several straight edges as one path."""
+        d = " ".join(f"M{self.pts([a])}L{self.pts([b])}" for a, b in segs)
+        self.svg.add(f'<path d="{d}" fill="none" stroke="{stroke}" stroke-width="{num(sw)}"/>')
+
+
+# ------------------------------------------------------------ towers
+
+class Card:
+    """A card: stripes bottom to top as (role, mark, bytes); sized by `stack`."""
+
+    def __init__(self, stripes, note=None):
+        self.stripes = [(r, m, GUARD_BYTES if r == "guard" else b) for r, m, b in stripes]
+        self.note = note
+        self.m = self.h = 1.0
+        self.broken = False
+
+    @property
+    def bytes(self):
+        return sum(b for _, _, b in self.stripes)
+
+
+def file_card(ro, code, ro2, rw, mark=None, note=None):
+    """A mapped file: its read-only, code, read-only and writable mappings in one card."""
+    return Card([("read-only", mark, ro), ("code", mark, code), ("read-only", mark, ro2),
+                 ("writable", mark, rw)], note)
+
+
+def region(role, n, mark=None, note=None):
+    return Card([(role, mark, n)], note)
+
+
+def height_at(v, m):
+    return max(MIN_CARD_HEIGHT, CARD_HEIGHT * v / (m * m))
+
+
+def even(v):
+    return min(MAX_WIDTH, max(MIN_WIDTH, v ** (1 / 3)))
+
+
+def volumes(cards, ref):
+    return [(c.bytes / ref) ** GAMMA for c in cards]
+
+
+def uncapped(cards, ref):
+    """A stack's height before its layout fits it, as calibration measures it (cards.rs)."""
+    return sum(min(BREAK_HEIGHT, height_at(v, even(v))) for v in volumes(cards, ref))
+
+
+def search(fails, holds, ok):
+    bad, good = fails, holds
+    for _ in range(40):
+        mid = (bad + good) / 2
+        if ok(mid):
+            good = mid
+        else:
+            bad = mid
+    return good
+
+
+def size_cards(cards, ref):
+    """The volume rule and a layout's fit (cards.rs, slots.rs `Fit`): volume
+    v = (size / ref)^⅓, width m = v^⅓ within its bounds, height 0.25·v/m², broken past 4.
+    A stack over 14.4 widens its cards by a common factor, then breaks its largest lower,
+    then scales every card down; returns whether it scaled (its lid then stands twice as tall)."""
+    vs = volumes(cards, ref)
+
+    def total(k, brk):
+        return sum(min(brk, height_at(v, min(MAX_WIDTH, even(v) * k))) for v in vs)
+
+    widest = MAX_WIDTH / MIN_WIDTH
+    if total(1.0, BREAK_HEIGHT) <= FIT_HEIGHT:
+        widen = 1.0
+    elif total(widest, BREAK_HEIGHT) > FIT_HEIGHT:
+        widen = widest
+    else:
+        widen = search(1.0, widest, lambda k: total(k, BREAK_HEIGHT) <= FIT_HEIGHT)
+    if total(widen, BREAK_HEIGHT) <= FIT_HEIGHT:
+        brk = BREAK_HEIGHT
+    elif total(widen, 1.0) > FIT_HEIGHT:
+        brk = 1.0
+    else:
+        brk = search(BREAK_HEIGHT, 1.0, lambda b: total(widen, b) <= FIT_HEIGHT)
+    full = total(widen, brk)
+    k = FIT_HEIGHT / full if full > FIT_HEIGHT else 1.0
+    for c, v in zip(cards, vs):
+        c.m = min(MAX_WIDTH, even(v) * widen)
+        h = height_at(v, c.m)
+        c.broken = h > brk
+        c.h = min(h, brk) * k
+    return k < 1.0
+
+
+def calibrate(stacks):
+    """The reference size that stands the median stack at the nominal height (cards.rs)."""
+    stacks = [s for s in stacks if s]
+    lo, hi = 1.0, float(1 << 50)
+    for _ in range(80):
+        mid = math.sqrt(lo * hi)
+        heights = sorted(uncapped(s, mid) for s in stacks)
+        if heights[len(heights) // 2] > NOMINAL_HEIGHT:
+            lo = mid
+        else:
+            hi = mid
+    return hi
+
+
+class Tower:
+    """One process's tower at a spot on the floor."""
+
+    def __init__(self, x, z, category, cards=None, label=None, shade=0.0):
+        self.x, self.z, self.category = x, z, category
+        self.cards = cards or []
+        self.label, self.shade = label, shade
+        self.clipped = False
+
+    @property
+    def widest(self):
+        if not self.cards:
+            return FOOTPRINT * SOLID_WIDTH
+        return max(c.m for c in self.cards) * FOOTPRINT
+
+    @property
+    def height(self):
+        return sum(c.h for c in self.cards) if self.cards else SOLID_HEIGHT
+
+    @property
+    def half(self):
+        """Half the selection box's width: where a bus's port stands."""
+        return self.widest / 2 + BOX_MARGIN
+
+    @property
+    def port_y(self):
+        return (self.height + BOX_MARGIN) / 2
+
+    def slot_of(self, card):
+        bottom = 0.0
+        for c in self.cards:
+            if c is card:
+                return bottom
+            bottom += c.h
+        raise ValueError(card)
+
+
+def draw_card(v, x, z, bottom, card, category, shade, alpha_join=0.3):
+    """One card's boxes (tower_parts.rs `card_parts`): a box per stripe, sized by its share
+    of the bytes; a broken card shows them in two solid ends joined by a translucent section."""
+    width = card.m * FOOTPRINT
+    drawn = card.h - min(CARD_GAP, card.h * CARD_GAP_SHARE)
+    windows = [(0.0, BROKEN_END), (1 - BROKEN_END, 1.0)] if card.broken else [(0.0, 1.0)]
+    total = max(1, card.bytes)
+    for lo, hi in windows:
+        below, start = 0, 0.0
+        for role, mark, n in card.stripes:
+            below += n
+            end = below / total
+            a, b = max(start, lo), min(end, hi)
+            if b > a:
+                pattern, ink = MARK.get(mark, (None, None))
+                y0, y1 = bottom + drawn * a, bottom + drawn * b
+                v.box((x, (y0 + y1) / 2, z), (width, y1 - y0, width), card_colour(role, category, shade),
+                      pattern, ink, hide_bottom=a > lo, hide_top=b < hi)
+            start = end
+    if card.broken:
+        role = max(card.stripes, key=lambda s: s[2])[0]
+        y0, y1 = bottom + drawn * BROKEN_END, bottom + drawn * (1 - BROKEN_END)
+        v.box((x, (y0 + y1) / 2, z), (width, y1 - y0, width), card_colour(role, category, shade),
+              alpha=alpha_join)
+
+
+def draw_tower(v, t, label=True, label_size=12):
+    """A tower: its cards bottom to top and its lid (tower_parts.rs `parts`)."""
+    shade = t.shade
+    body = shaded(CAT[t.category], shade)
+    if t.cards:
+        bottom = 0.0
+        for c in t.cards:
+            draw_card(v, t.x, t.z, bottom, c, t.category, shade)
+            bottom += c.h
+        top_width = t.cards[-1].m * FOOTPRINT
+    else:
+        w = FOOTPRINT * SOLID_WIDTH
+        v.box((t.x, SOLID_HEIGHT / 2, t.z), (w, SOLID_HEIGHT, w), body)
+        top_width = w
+    lid = top_width + LID_OVERHANG
+    lid_h = LID_HEIGHT * (2 if t.clipped else 1)
+    v.box((t.x, t.height + lid_h / 2, t.z), (lid, lid_h, lid), body)
+    if label and t.label:
+        x, _ = v.p(t.x, 0, t.z)
+        _, y = v.p(t.x - lid / 2, t.height + lid_h + 0.6, t.z - lid / 2)
+        v.svg.text(x, y, t.label, label_size, CAT[t.category], anchor="middle")
+    return t.height + lid_h
+
+
+def outline_edges(t):
+    """The selection outline's corners (select.rs): 0.3 clear of the sides and top, its base
+    0.1 above the floor; split into the edges a tower hides and the ones in front."""
+    h = t.widest / 2 + OUTLINE_MARGIN
+    x0, x1, z0, z1 = t.x - h, t.x + h, t.z - h, t.z + h
+    y0, y1 = OUTLINE_LIFT, t.height + LID_HEIGHT * (2 if t.clipped else 1) + OUTLINE_MARGIN
+    back = [((x0, y0, z0), (x1, y0, z0)), ((x0, y0, z0), (x0, y0, z1)), ((x0, y0, z0), (x0, y1, z0))]
+    front = [((x1, y0, z0), (x1, y0, z1)), ((x0, y0, z1), (x1, y0, z1)),
+             ((x1, y0, z0), (x1, y1, z0)), ((x1, y0, z1), (x1, y1, z1)), ((x0, y0, z1), (x0, y1, z1)),
+             ((x0, y1, z0), (x1, y1, z0)), ((x1, y1, z0), (x1, y1, z1)),
+             ((x1, y1, z1), (x0, y1, z1)), ((x0, y1, z1), (x0, y1, z0))]
+    return back, front
+
+
+# ------------------------------------------------------------ buses
+
+def round_corners(points, radius=TURN_RADIUS, wedges=5):
+    """Rounds each turn on the floor into an in-plane bend (sweep.rs), keeping climbs sharp."""
+    out = [points[0]]
+    for i in range(1, len(points) - 1):
+        a, b, c = points[i - 1], points[i], points[i + 1]
+        d1, d2 = sub(b, a), sub(c, b)
+        level = abs(d1[1]) < 1e-9 and abs(d2[1]) < 1e-9
+        turn = length(cross(unit(d1), unit(d2)))
+        if not level or turn < 1e-6:
+            out.append(b)
+            continue
+        r = min(radius, length(d1) / 2, length(d2) / 2)
+        u1, u2 = unit(d1), unit(d2)
+        half = math.acos(max(-1.0, min(1.0, dot(u1, u2)))) / 2
+        cut = r * math.tan(half)
+        p1, p2 = sub(b, scale(u1, cut)), add(b, scale(u2, cut))
+        bis = unit(sub(u2, u1))
+        centre = add(b, scale(bis, r / math.cos(half)))
+        a1 = math.atan2(p1[2] - centre[2], p1[0] - centre[0])
+        a2 = math.atan2(p2[2] - centre[2], p2[0] - centre[0])
+        while a2 - a1 > math.pi:
+            a2 -= 2 * math.pi
+        while a1 - a2 > math.pi:
+            a2 += 2 * math.pi
+        for k in range(wedges + 1):
+            ang = a1 + (a2 - a1) * k / wedges
+            out.append((centre[0] + r * math.cos(ang), b[1], centre[2] + r * math.sin(ang)))
+    out.append(points[-1])
+    return out
+
+
+def trunk_width(n):
+    """A trunk of `n` buses (routes/mod.rs `trunk_width`)."""
+    return min(1.2, BAND_WIDTH * (1 + 0.5 * math.log2(max(1, n))))
+
+
+def path_length(points):
+    return sum(length(sub(b, a)) for a, b in zip(points, points[1:]))
+
+
+def head(t, sign, w):
+    """A filled arrowhead centred `t` along, pointing along `sign`, in band coordinates."""
+    tip, back, half = t + sign * ARROW_LENGTH * w / 2, t - sign * ARROW_LENGTH * w / 2, ARROW_BASE * w / 2
+    return [(0, tip), (half, back), (-half, back)]
+
+
+def band(v, points, colour, pattern="solid", width=BAND_WIDTH, lanes=1, arrows=None,
+         along0=0.0, stretch=None, world=False, rounded=True, edges=True):
+    """A swept band (sweep.rs, faceted.wesl): its visible wide face, its pattern in a lighter
+    tone of its colour, a trunk's lane ruling, and a single band's direction marks.
+
+    `along0` is the distance from the band's origin to `points[0]`, so a band drawn in pieces
+    keeps its pattern's phase and marks; `stretch` is the single-band stretch, from and to,
+    in distance from the origin, that a mark must stay inside."""
+    pts = round_corners(points) if rounded else list(points)
+    segs = []
+    along = along0
+    across = None
+    for a, b in zip(pts, pts[1:]):
+        d = unit(sub(b, a))
+        flat = (d[0], 0.0, d[2])
+        if length(flat) > 1e-6:
+            f = unit(flat)
+            across = (-f[2], 0.0, f[0])
+        segs.append([a, b, d, length(sub(b, a)), along, across])
+        along += segs[-1][3]
+    first = next((s[5] for s in segs if s[5] is not None), (0.0, 0.0, 1.0))
+    for s in segs:
+        if s[5] is None:
+            s[5] = first
+        first = s[5]
+    # Offsets at each vertex, mitred where the band turns on the floor.
+    left, right = [], []
+    for i, p in enumerate(pts):
+        a_prev = segs[i - 1][5] if i > 0 else segs[0][5]
+        a_next = segs[i][5] if i < len(segs) else segs[-1][5]
+        m = unit(add(a_prev, a_next))
+        k = 1 / max(0.2, dot(m, a_prev))
+        left.append(add(p, scale(m, k * width / 2)))
+        right.append(sub(p, scale(m, k * width / 2)))
+    ink = bus_ink(colour)
+    period = 0.4 if world else width
+    for i, (a, b, d, ln, at, ac) in enumerate(segs):
+        if ln < 1e-9:
+            continue
+        n = unit(cross(ac, d))
+        light = TOP_LIGHT if abs(n[1]) >= 0.5 else (X_LIGHT if abs(n[0]) > abs(n[2]) else Z_LIGHT)
+        quad = [left[i], left[i + 1], right[i + 1], right[i]]
+        v.poly(quad, lit(colour, light))
+        if world and abs(n[1]) >= 0.5:
+            local = [(q[0], q[2]) for q in quad]
+            v.patterned((0, a[1], 0), (1, 0, 0), (0, 0, 1), local, pattern, lit(ink, light), period)
+        elif not world:
+            local = [(dot(sub(q, a), ac), dot(sub(q, a), d) + at) for q in quad]
+            v.patterned(a, ac, d, local, pattern, lit(ink, light), period, shift=at)
+    if lanes > 1:
+        e = lit(colour, TOP_LIGHT * EDGE_SHADE)
+        for k in range(1, lanes):
+            f = k / lanes
+            v.polyline([add(r, scale(sub(l, r), f)) for l, r in zip(left, right)], e, 0.8)
+    if arrows and lanes == 1:
+        total = along
+        s0, s1 = stretch if stretch else (along0, total)
+        w = width
+        reach = (ARROW_GAP + ARROW_LENGTH / 2) * w if arrows == "two" else ARROW_LENGTH / 2 * w
+        mark_ink = mix_linear(colour, "#ffffff", ARROW_TINT)
+        c = ARROW_OFFSET * w
+        while c + reach <= s1 + 1e-9:
+            if c - reach >= s0 - 1e-9 and along0 - 1e-9 <= c <= total + 1e-9:
+                seg = next((s for s in segs if s[4] - 1e-9 <= c <= s[4] + s[3] + 1e-9 and s[3] > 1e-9), None)
+                if seg:
+                    a, b, d, ln, at, ac = seg
+                    t = c - at
+                    n = unit(cross(ac, d))
+                    light = TOP_LIGHT if abs(n[1]) >= 0.5 else (X_LIGHT if abs(n[0]) > abs(n[2]) else Z_LIGHT)
+                    heads = [head(t, 1, w)] if arrows == "one" else [head(t + ARROW_GAP * w, 1, w),
+                                                                    head(t - ARROW_GAP * w, -1, w)]
+                    for hd in heads:
+                        v.plane(a, ac, d, hd, lit(colour, light),
+                                extra=f' stroke="{lit(colour, light)}" stroke-width="{num(2 * ARROW_CLEAR * w, 3)}" '
+                                      'stroke-linejoin="round"')
+                    for hd in heads:
+                        v.plane(a, ac, d, hd, lit(mark_ink, light))
+            c += ARROW_PERIOD * w
+    if edges:
+        e = lit(colour, TOP_LIGHT * EDGE_SHADE)
+        v.polyline(left, e, 0.9)
+        v.polyline(right, e, 0.9)
+        v.line(left[0], right[0], e, 0.9)
+        v.line(left[-1], right[-1], e, 0.9)
+    return along
+
+
+class Route:
+    """A bus's centreline from its origin, drawn in pieces so towers can stand between them:
+    the stub and drop at the first tower, the run on the floor, and the climb at the last."""
+
+    def __init__(self, points, category, kind, width=BAND_WIDTH, lanes=1, arrows="kind"):
+        self.points, self.category, self.kind = points, category, kind
+        self.width, self.lanes = width, lanes
+        self.colour = bus_colour(category)
+        self.pattern, kind_arrows = KIND[kind]
+        self.arrows = kind_arrows if arrows == "kind" else arrows
+        self.total = path_length(points)
+
+    def draw(self, v, i0=0, i1=None, stretch=None):
+        i1 = len(self.points) - 1 if i1 is None else i1
+        along0 = path_length(self.points[:i0 + 1])
+        band(v, self.points[i0:i1 + 1], self.colour, self.pattern, self.width, self.lanes,
+             self.arrows if self.lanes == 1 else None, along0, stretch or (0.0, self.total))
+
+
+def port_out(t, dz=0.0):
+    """A port on a tower's +x face: out 0.4, then down to the floor (routes/mod.rs)."""
+    x, y = t.x + t.half, t.port_y
+    return [(x, y, t.z + dz), (x + STUB, y, t.z + dz), (x + STUB, LIFT, t.z + dz)]
+
+
+def port_in(t, dz=0.0):
+    """A port on a tower's −x face, reached from the floor."""
+    x, y = t.x - t.half, t.port_y
+    return [(x - STUB, LIFT, t.z + dz), (x - STUB, y, t.z + dz), (x, y, t.z + dz)]
+
+
+def rails(v, a, b, half):
+    """A tray's two edge rails beside the floor run from `a` to `b` (routes/mod.rs)."""
+    d = unit(sub(b, a))
+    side = (-d[2], 0, d[0])
+    for k in (1, -1):
+        off = scale(side, k * half)
+        v.line(add(a, off), add(b, off), lit(GRID, 1.6), 1.0)
+
+
+# ------------------------------------------------------------ sheet furniture
+
+def frame(svg, x, y, w, h, title, sub=None, sub_width=None):
+    svg.add(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" fill="{PANEL}" stroke="{PANEL_EDGE}"/>')
+    svg.text(x + 14, y + 22, title, 14, weight="bold")
+    if sub:
+        svg.para(x + 14, y + 41, sub, sub_width or w - 28, 12, DIM)
+
+
+def callout(svg, at, to, rows, anchor="start", size=12, fill=TEXT):
+    """A labelled leader from the point `at` to text whose first baseline is at `to`."""
+    if isinstance(rows, str):
+        rows = [rows]
+    ax, ay = at
+    tx, ty = to
+    w = max(text_width(r, size) for r in rows)
+    ex = tx - 4 if anchor == "start" else (tx + 4 if anchor == "end" else tx)
+    ey = ty - size * 0.35
+    if anchor == "middle":
+        ey = ty - size if ay < ty else ty + size * 0.3 * len(rows)
+    svg.add(f'<line x1="{num(ax, 1)}" y1="{num(ay, 1)}" x2="{num(ex, 1)}" y2="{num(ey, 1)}" '
+            f'stroke="{LEADER}" stroke-width="1"/>')
+    svg.add(f'<circle cx="{num(ax, 1)}" cy="{num(ay, 1)}" r="2.2" fill="{LEADER}"/>')
+    svg.lines(tx, ty, rows, size, fill, anchor=anchor)
+    return w
+
+
+def header(svg, title, lines_):
+    svg.text(24, 36, title, 22, weight="bold")
+    y = 60
+    for row in lines_:
+        y = svg.para(24, y, row, svg.w - 48, 13, DIM, lead=18)
+    return y
+
+
+# ------------------------------------------------------------ the in-app legend
+
+def clip(x1, y1, x2, y2, r):
+    """A segment clipped to the rectangle r = (left, top, right, bottom), or None."""
+    t0, t1 = 0.0, 1.0
+    dx, dy = x2 - x1, y2 - y1
+    for p, q in ((-dx, x1 - r[0]), (dx, r[2] - x1), (-dy, y1 - r[1]), (dy, r[3] - y1)):
+        if abs(p) < 1e-12:
+            if q < 0:
+                return None
+            continue
+        t = q / p
+        if p < 0:
+            t0 = max(t0, t)
+        else:
+            t1 = min(t1, t)
+    if t0 > t1:
+        return None
+    return x1 + dx * t0, y1 + dy * t0, x1 + dx * t1, y1 + dy * t1
+
+
+def swatch(svg, x, y, k, colour, pattern="solid", ink=None):
+    """A legend swatch as legend.rs paints it, `k` sheet units per point: 10 points square,
+    its pattern repeating every 4, and a grey outline."""
+    size, period = 10 * k, 4 * k
+    if pattern == "solid":
+        svg.add(f'<rect x="{num(x, 1)}" y="{num(y, 1)}" width="{num(size, 1)}" height="{num(size, 1)}" '
+                f'rx="{num(2 * k, 1)}" fill="{colour}" stroke="{SWATCH_OUTLINE}" stroke-width="{num(k, 2)}"/>')
+        return
+    r = (x, y, x + size, y + size)
+    svg.add(f'<rect x="{num(x, 1)}" y="{num(y, 1)}" width="{num(size, 1)}" height="{num(size, 1)}" fill="{colour}"/>')
+    segs, sw = [], 1.2 * k
+
+    def diagonals(rising):
+        t = -size
+        while t < size:
+            a = (x + t, y + size, x + t + size, y)
+            if not rising:
+                a = (a[0], y, a[2], y + size)
+            segs.append(a)
+            t += period
+
+    if pattern == "diagonal":
+        diagonals(True)
+    elif pattern == "crosshatch":
+        sw = 0.8 * k
+        diagonals(True)
+        diagonals(False)
+    elif pattern == "vertical":
+        xx = x + period / 2
+        while xx < x + size:
+            segs.append((xx, y, xx, y + size))
+            xx += period
+    elif pattern == "dots":
+        yy = y + period / 2
+        while yy < y + size:
+            xx = x + period / 2
+            while xx < x + size:
+                svg.add(f'<circle cx="{num(xx, 1)}" cy="{num(yy, 1)}" r="{num(0.9 * k, 2)}" fill="{ink}"/>')
+                xx += period
+            yy += period
+    for s in segs:
+        c = clip(*s, r)
+        if c:
+            svg.add(f'<line x1="{num(c[0], 2)}" y1="{num(c[1], 2)}" x2="{num(c[2], 2)}" y2="{num(c[3], 2)}" '
+                    f'stroke="{ink}" stroke-width="{num(sw, 2)}"/>')
+    svg.add(f'<rect x="{num(x + k / 2, 2)}" y="{num(y + k / 2, 2)}" width="{num(size - k, 2)}" '
+            f'height="{num(size - k, 2)}" fill="none" stroke="{SWATCH_OUTLINE}" stroke-width="{num(k, 2)}"/>')
+
+
+def arrow_swatch(svg, x, y, k, two_way):
+    """A direction row's swatch (legend.rs `arrow_row`): filled heads on the mark ground."""
+    size = 10 * k
+    svg.add(f'<rect x="{num(x, 1)}" y="{num(y, 1)}" width="{num(size, 1)}" height="{num(size, 1)}" fill="{MARK_GROUND}"/>')
+    cx, cy, h = x + size / 2, y + size / 2, size * 0.32
+
+    def hd(tip, base):
+        pts = [(cx + tip * k, cy), (cx + base * k, cy - h), (cx + base * k, cy + h)]
+        svg.add(f'<polygon points="{" ".join(f"{num(a, 2)},{num(b, 2)}" for a, b in pts)}" fill="{ARROW_INK}"/>')
+
+    if two_way:
+        hd(4.5, 1.0)
+        hd(-4.5, -1.0)
+    else:
+        hd(3.0, -3.0)
+
+
+def legend_groups():
+    """The legend's groups as legend.rs lays them out: (column, title, rows); each row is
+    (kind, colour, pattern, ink, name)."""
+    ground_ink = bus_ink(MARK_GROUND)
+    processes = [("swatch", c, "solid", None, name) for name, c in CATEGORIES]
+    memory = [("swatch", c, "solid", None, name) for name, c in ROLES]
+    marked = [("swatch", MARK_GROUND, p, ink, name) for name, p, ink in MARKS]
+    buses = [("swatch", MARK_GROUND, p, ground_ink, name) for name, p, _ in KINDS]
+    buses += [("arrow", None, False, None, "pipe: one way"), ("arrow", None, True, None, "socket: both ways")]
+    return [(0, "Processes", processes), (1, "Memory", memory), (1, "Marked", marked), (1, "Buses", buses)]
+
+
+def legend_row(svg, x, y, k, row, size=11):
+    kind, colour, pattern, ink, name = row
+    if kind == "arrow":
+        arrow_swatch(svg, x, y, k, pattern)
+    else:
+        swatch(svg, x, y, k, colour, pattern, ink)
+    svg.text(x + 18 * k, y + 9 * k, name, round(size * k, 1), TEXT)
+
+
+ROW_PT = 15  # one legend row in points: a 13-point line and 2 of spacing
+GROUP_GAP_PT = 4
+
+
+def legend_panel(svg, x, y, k):
+    """The legend panel (legend.rs `legend`) at `k` sheet units per point; returns its size."""
+    groups = legend_groups()
+    col_w = [96, 136]
+    rows_in = {0: 0, 1: 0}
+    for col, _, rows in groups:
+        rows_in[col] += 1 + len(rows)
+    height = 8 + max(rows_in[0] * ROW_PT, rows_in[1] * ROW_PT + 2 * GROUP_GAP_PT) + 6
+    width = 8 + col_w[0] + 12 + col_w[1] + 8
+    svg.add(f'<rect x="{num(x, 1)}" y="{num(y, 1)}" width="{num(width * k, 1)}" height="{num(height * k, 1)}" '
+            f'rx="{num(4 * k, 1)}" fill="{LEGEND_FILL}" fill-opacity="0.78" stroke="{LEGEND_EDGE}" '
+            f'stroke-width="{num(k, 2)}"/>')
+    cursor = {0: y + 8 * k, 1: y + 8 * k}
+    seen = set()
+    places = {}
+    for col, title, rows in groups:
+        cx = x + (8 + (col_w[0] + 12 if col else 0)) * k
+        if col in seen:
+            cursor[col] += GROUP_GAP_PT * k
+        seen.add(col)
+        svg.text(cx, cursor[col] + 10 * k, title, round(11 * k, 1), TEXT, weight="bold")
+        top = cursor[col]
+        cursor[col] += ROW_PT * k
+        for row in rows:
+            legend_row(svg, cx, cursor[col] + 1.5 * k, k, row)
+            cursor[col] += ROW_PT * k
+        places[title] = (cx, top, cursor[col])
+    return width * k, height * k, places
+
+
+# ------------------------------------------------------------ sample processes
+
+class Lcg:
+    """A fixed pseudo-random sequence, the same on every Python."""
+
+    def __init__(self, seed):
+        self.state = seed
+
+    def __call__(self):
+        self.state = (self.state * 6364136223846793005 + 1442695040888963407) % (1 << 64)
+        return (self.state >> 11) / float(1 << 53)
+
+
+def sample_map(seed, libs, heap=4 * MIB, big=(), marks=None):
+    """A process's cards in address order: its program, heap, `big` anonymous regions,
+    `libs` libraries with small regions between them, its stack and the kernel's pages.
+    `marks` maps a card index to a mark for its stripes."""
+    r = Lcg(seed)
+    cards = [file_card(64 * KIB, 900 * KIB, 300 * KIB, 40 * KIB), region("heap", heap)]
+    cards += [region("writable", n) for n in big]
+    for i in range(libs):
+        code = int((80 + 2400 * r() ** 2) * KIB)
+        cards.append(file_card(code // 8, code, code // 4, max(4 * KIB, code // 30)))
+        if r() < 0.35:
+            cards.append(region("writable", int((4 + 400 * r()) * KIB)))
+        if r() < 0.12:
+            cards.append(region("guard", 0))
+    cards += [region("stack", 132 * KIB), region("kernel", 16 * KIB), region("kernel", 8 * KIB)]
+    for i, mark in (marks or {}).items():
+        cards[i].stripes = [(role, mark, n) for role, _, n in cards[i].stripes]
+    return cards
+
+
+def scene(towers, ref=None):
+    """Sizes the towers' cards against one reference, as a Rearrange does."""
+    ref = ref or calibrate([t.cards for t in towers if t.cards])
+    for t in towers:
+        if t.cards:
+            t.clipped = size_cards(t.cards, ref)
+    return towers
+
+
+def at(col, row):
+    return col * CELL_X, row * CELL_Z
+
+
+def draw_scene(v, towers, routes=(), selected=None, floor=None, labels=True):
+    """A floor, its buses and towers, painted back to front: floor runs first, then each
+    tower with its own ports (a −x climb behind it, a +x stub in front)."""
+    if floor:
+        v.floor(*floor)
+    for r in routes:
+        r.draw(v, 2, len(r.points) - 3)
+    order = sorted(towers, key=lambda t: (t.x + t.z, t.x))
+    for t in order:
+        for r in routes:
+            if r.points[-1][0] < t.x and abs(r.points[-1][2] - t.z) < t.half + 1e-6 \
+                    and abs(r.points[-1][0] - (t.x - t.half)) < 1e-6:
+                r.draw(v, len(r.points) - 3, len(r.points) - 1)
+        if t is selected:
+            back, _ = outline_edges(t)
+            for a, b in back:
+                v.line(a, b, SELECTION, 2)
+        draw_tower(v, t, label=labels)
+        if t is selected:
+            _, front = outline_edges(t)
+            for a, b in front:
+                v.line(a, b, SELECTION, 2)
+        for r in routes:
+            if abs(r.points[0][0] - (t.x + t.half)) < 1e-6 and abs(r.points[0][2] - t.z) < t.half + 1e-6:
+                r.draw(v, 0, 2)
+
+
+def legend_strip(svg, y, title, groups, k=1.6, cols=4, note=None):
+    """A strip of legend rows as the app paints them, enlarged `k` times, and a note under them."""
+    rows = [row for _, _, rs in groups for row in rs]
+    per = math.ceil(len(rows) / cols)
+    notes = wrap(note, svg.w - 68, 12) if note else []
+    h = 46 + per * ROW_PT * k + 10 + len(notes) * 16
+    frame(svg, 16, y, svg.w - 32, h, title)
+    colw = (svg.w - 64) / cols
+    for i, row in enumerate(rows):
+        c, r = divmod(i, per)
+        legend_row(svg, 34 + c * colw, y + 40 + r * ROW_PT * k, k, row)
+    svg.lines(34, y + 52 + per * ROW_PT * k, notes, 12, DIM, lead=16)
+    return y + h
+
+
+# ------------------------------------------------------------ sheet: towers
+
+def landscape():
+    """The six processes most sheets show, sized together."""
+    return scene([
+        Tower(*at(0, 0), "services", sample_map(3, 14), "systemd"),
+        Tower(*at(1, 0), "network", sample_map(5, 10), "sshd"),
+        Tower(*at(2, 0), "kernel core", None, "kworker/2:1"),
+        Tower(*at(0, 1), "apps", sample_map(7, 30, 64 * MIB, (2 * GIB, 256 * MIB, 24 * GIB)), "firefox"),
+        Tower(*at(1, 1), "shell & dev", sample_map(11, 5), "bash"),
+        Tower(*at(2, 1), "media", sample_map(13, 16, 16 * MIB, (64 * MIB,)), "pipewire"),
+    ])
+
+
+REF = calibrate([t.cards for t in landscape() if t.cards])
+
+
+def card_point(v, t, card, side="z", up=0.5, along=0.5):
+    """A point on a card's +z or +x face, `up` of the way up it and `along` across it."""
+    y = t.slot_of(card) + (card.h - min(CARD_GAP, card.h * CARD_GAP_SHARE)) * up
+    h = card.m * FOOTPRINT / 2
+    if side == "z":
+        return v.p(t.x - h + 2 * h * along, y, t.z + h)
+    return v.p(t.x + h, y, t.z + h - 2 * h * along)
+
+
+def sized(card, m, h, broken=False):
+    """A card given its size directly, for a close-up of one rule."""
+    card.m, card.h, card.broken = m, h, broken
+    return card
+
+
+def rows_layout(svg, y, rows, h=246, gap=12):
+    """Row frames down the sheet; yields each row's (y, title, caption) in turn."""
+    for title, caption in rows:
+        frame(svg, 16, y, svg.w - 32, h, title, caption, sub_width=svg.w - 60)
+        yield y
+        y += h + gap
+
+
+def sheet_towers():
+    svg = Svg(1000, 2280)
+    header(svg, "Towers and memory cards", [
+        "Every process is a tower on its cell of the floor, its memory map stacked inside it as "
+        "cards. The cards' tint, the lid and the label carry the process's category."])
+
+    frame(svg, 16, 84, 968, 430, "A corner of the landscape",
+          "Six processes on a block of 3 × 2 cells, each cell 9.6 across and 13 deep; pipewire is selected.")
+    towers = landscape()
+    v = View(svg, 470, 268, 11)
+    draw_scene(v, towers, selected=towers[5], floor=(-4.8, -6.5, 24.0, 19.5))
+    ss, kw, ff, pw = towers[1], towers[2], towers[3], towers[5]
+    callout(svg, v.p(ff.x, ff.height + 1.3, ff.z), (30, 150),
+            ["label: the process name in", "its category colour"])
+    callout(svg, card_point(v, ff, ff.cards[20], up=0.5, along=0.1), (30, 236),
+            ["cards: memory in address", "order, tinted toward the", "category colour"])
+    callout(svg, card_point(v, ff, ff.cards[2], up=0.5, along=0.1), (30, 340),
+            ["a large process stands", "wider and taller; a layout", "fits every tower under 16"])
+    callout(svg, v.p(ss.x + 0.6, ss.height + LID_HEIGHT, ss.z + 0.6), (790, 172),
+            ["lid: the category colour,", "0.35 tall, 0.3 wider than", "the top card"])
+    callout(svg, v.p(kw.x + 0.88, SOLID_HEIGHT * 0.6, kw.z), (790, 280),
+            ["no readable map (a kernel", "thread): one solid block in", "the category colour"])
+    callout(svg, v.p(pw.x + pw.half, pw.height * 0.4, pw.z - pw.half * 0.2), (790, 388),
+            ["selected: a pale outline", "0.3 clear of the tower, its", "base 0.1 above the floor"])
+
+    rows = rows_layout(svg, 526, [
+        ("Cards stack in address order",
+         "Lowest addresses at the floor: the program, its heap, then libraries and anonymous memory, "
+         "with the stack and the kernel's pages at the top. Gaps between regions are not drawn."),
+        ("One card per mapped object",
+         "Consecutive regions mapping one file (same device and inode) form one card, striped by "
+         "role, each stripe as thick as its share of the bytes. Every other region is its own card."),
+        ("Size: the volume rule",
+         "Volume is (bytes / ref)^⅓, with ref set at each Rearrange so the median tower stands 8. "
+         "Width and height share it: eight times the bytes is twice the volume."),
+        ("Broken cards",
+         "A card still taller than 4 at its widest is drawn like a broken chart axis: two solid ends "
+         "and a translucent join, 4 tall together. Hover and the details panel give its true size."),
+        ("Colour",
+         "A card is its role colour blended halfway toward the category colour. Members of a family "
+         "step from a sixth toward black to a sixth toward white in PID order."),
+        ("Lids and clipped towers",
+         "A tower over the cap of 16 after widening and breaking its cards has every card scaled down, "
+         "and its lid stands twice as tall to say so."),
+    ])
+
+    # -- address order
+    y = next(rows)
+    sshd = scene([Tower(0, 0, "network", sample_map(5, 10), "sshd")], REF)[0]
+    v = View(svg, 190, y + 178, 11)
+    v.floor(-3.5, -3.5, 3.5, 3.5, 3.5)
+    draw_tower(v, sshd)
+    cards = sshd.cards
+    callout(svg, card_point(v, sshd, cards[0], "x"), (300, y + 214), "the program's own file")
+    callout(svg, card_point(v, sshd, cards[1], "x"), (300, y + 190), "heap")
+    callout(svg, card_point(v, sshd, cards[-3], "x", along=0.3), (300, y + 120), "stack")
+    callout(svg, card_point(v, sshd, cards[-1], "x", along=0.3), (300, y + 96), "kernel pages: vvar, vdso")
+    near = Tower(0, 0, "network", cards[:5])
+    v = View(svg, 620, y + 200, 30)
+    v.floor(-2.4, -2.4, 2.4, 2.4, 1.2)
+    for c in near.cards:
+        draw_card(v, 0, 0, near.slot_of(c), c, "network", 0)
+    top = near.slot_of(near.cards[1])
+    gx, gy = v.p(near.cards[0].m * 1.1, top - 0.06, near.cards[0].m * 1.1)
+    callout(svg, (gx, gy), (800, y + 196), ["0.12 gap between cards", "(at most 40% of a thin card)"])
+    callout(svg, card_point(v, near, near.cards[2], "x", along=0.2), (800, y + 140), "anonymous memory")
+
+    # -- one card per object
+    y = next(rows)
+    libc = file_card(160 * KIB, 1600 * KIB, 400 * KIB, 52 * KIB)
+    t = scene([Tower(0, 0, "network", sample_map(5, 10)[:6] + [libc] + sample_map(5, 10)[6:])], REF)[0]
+    v = View(svg, 190, y + 178, 11)
+    v.floor(-3.5, -3.5, 3.5, 3.5, 3.5)
+    draw_tower(v, t)
+    callout(svg, card_point(v, t, libc, "x"), (300, y + 150), "libc.so.6: one card")
+    one = Tower(0, 0, "network", [sized(libc, 1.0, 2.4)])
+    v = View(svg, 620, y + 214, 46)
+    draw_card(v, 0, 0, 0, libc, "network", 0)
+    shares = [s[2] for s in libc.stripes]
+    total = sum(shares)
+    below = 0
+    labels = ["read-only (headers, 160 KiB)", "code (1.6 MiB)", "read-only (constants, 400 KiB)",
+              "writable (data, 52 KiB)"]
+    ys = [y + 214, y + 168, y + 122, y + 96]
+    for (role, _, n), label, ty in zip(libc.stripes, labels, ys):
+        mid = (below + n / 2) / total
+        below += n
+        callout(svg, card_point(v, one, libc, "x", up=mid, along=0.3), (800, ty), label)
+
+    # -- volume rule
+    y = next(rows)
+    small = scene([Tower(-3.5, 0, "shell & dev", sample_map(11, 5), "bash"),
+                   Tower(5.5, 0, "apps", sample_map(7, 30, 64 * MIB, (2 * GIB, 256 * MIB, 24 * GIB)), "firefox")], REF)
+    v = View(svg, 200, y + 190, 8)
+    v.floor(-8, -4.5, 10, 4.5, 4.5)
+    for tw in small:
+        draw_tower(v, tw)
+    v = View(svg, 520, y + 150, 30)
+    for k, d in zip((1, 8, 64), (-2.6, 0.0, 2.9)):
+        vol = k ** (1 / 3)
+        m = vol ** (1 / 3)
+        c = sized(region("heap", k), m, CARD_HEIGHT * vol / (m * m))
+        draw_card(v, d, -d, 0, c, "network", 0)
+        px, py = v.p(d + m * 1.1, 0, -d + m * 1.1)
+        svg.text(px, py + 18, f"{k}× the bytes", 12, TEXT, anchor="middle")
+        svg.text(px, py + 33, f"volume {round(vol)}, {m * FOOTPRINT:.2f} wide", 11, DIM, anchor="middle")
+    svg.para(800, y + 96, "A card grows evenly: width 2.2·v^⅓ within 1.3–6.6, height 0.25·v / m² "
+             "(at least 0.06). Where a width bound binds, height takes up the rest.", 190, 11.5, DIM)
+
+    # -- broken cards
+    y = next(rows)
+    body = sample_map(17, 9)
+    big = region("writable", 3 * GIB)
+    tb = scene([Tower(0, 0, "storage", body[:5] + [big] + body[5:], "postgres")], REF)[0]
+    sized(big, MAX_WIDTH, BREAK_HEIGHT, True)
+    v = View(svg, 190, y + 194, 10)
+    v.floor(-4, -4, 4, 4, 4)
+    draw_tower(v, tb)
+    callout(svg, card_point(v, tb, big, "x", along=0.2), (300, y + 150), "a broken card")
+    one = Tower(0, 0, "storage", [sized(region("writable", 3 * GIB), 1.4, BREAK_HEIGHT, True)])
+    v = View(svg, 620, y + 226, 27)
+    draw_card(v, 0, 0, 0, one.cards[0], "storage", 0)
+    c = one.cards[0]
+    callout(svg, card_point(v, one, c, "x", up=0.85, along=0.3), (790, y + 96), "solid end, 30%")
+    callout(svg, card_point(v, one, c, "x", up=0.5, along=0.3), (790, y + 150), ["translucent join,", "tinted in its colour"])
+    callout(svg, card_point(v, one, c, "x", up=0.15, along=0.3), (790, y + 214), "solid end, 30%")
+
+    # -- colour
+    y = next(rows)
+    fam = scene([Tower(x, 0, "message bus", sample_map(19, 6), "dbus-broker", s)
+                 for x, s in ((-6.0, -1 / 6), (0.0, 0.0), (6.0, 1 / 6))], REF)
+    v = View(svg, 220, y + 180, 9)
+    v.floor(-9, -3.5, 9, 3.5, 3.5)
+    for tw in fam:
+        draw_tower(v, tw, label=False)
+    svg.text(80, y + 232, "three members of one family, in PID order", 11, DIM)
+    xs = 480
+    for i, (role, cat) in enumerate((("heap", "network"), ("code", "graphics"), ("stack", "storage"))):
+        yy = y + 92 + i * 52
+        svg.add(f'<rect x="{xs}" y="{yy}" width="34" height="34" rx="3" fill="{ROLE[role]}"/>')
+        svg.text(xs + 46, yy + 22, "+", 16, DIM)
+        svg.add(f'<rect x="{xs + 66}" y="{yy}" width="34" height="34" rx="3" fill="{CAT[cat]}"/>')
+        svg.text(xs + 112, yy + 22, "=", 16, DIM)
+        svg.add(f'<rect x="{xs + 132}" y="{yy}" width="34" height="34" rx="3" fill="{card_colour(role, cat)}"/>')
+        svg.text(xs + 180, yy + 15, f"{role} role in a {cat} process", 12)
+        svg.text(xs + 180, yy + 30, f"{ROLE[role]} + {CAT[cat]} → {card_colour(role, cat)}", 11, DIM)
+
+    # -- lids and clipped towers
+    y = next(rows)
+    huge = [region("writable", 6 * GIB) for _ in range(16)]
+    lt = scene([Tower(-4.5, 0, "graphics", sample_map(23, 12), "kwin_wayland"),
+                Tower(4.5, 0, "devices", huge, "clipped")], REF)
+    v = View(svg, 190, y + 222, 7.5)
+    v.floor(-9, -4.5, 9, 4.5, 4.5)
+    for tw in lt:
+        draw_tower(v, tw, label=False)
+    ct = lt[1]
+    callout(svg, v.p(ct.x + ct.widest / 2 + 0.15, ct.height + LID_HEIGHT, ct.z), (330, y + 110),
+            ["lid twice as tall:", "cards scaled to fit"])
+    lid = Tower(0, 0, "graphics", [sized(sample_map(23, 12)[-4], 1.0, 0.5),
+                                   sized(region("stack", 1), 1.0, 0.3)])
+    v = View(svg, 640, y + 200, 40)
+    for c in lid.cards:
+        draw_card(v, 0, 0, lid.slot_of(c), c, "graphics", 0)
+    lw = FOOTPRINT + LID_OVERHANG
+    v.box((0, lid.height + LID_HEIGHT / 2, 0), (lw, LID_HEIGHT, lw), CAT["graphics"])
+    callout(svg, v.p(lw / 2, lid.height + LID_HEIGHT * 0.5, 0), (800, y + 100),
+            ["lid 0.35 tall, in the", "category colour"])
+    callout(svg, v.p(lw / 2, lid.height + LID_HEIGHT, lw / 2), (800, y + 150),
+            ["0.15 overhang each side", "of the top card"])
+    y += 246 + 12
+
+    end = legend_strip(svg, y, "In the legend: Processes and Memory",
+                       [g for g in legend_groups() if g[1] in ("Processes", "Memory")], k=1.4)
+    svg.h = end + 16
+    return svg
+
+
+def in_place(svg, y, t, s=11.0, ox=190, oy=178):
+    """One tower alone on a patch of floor, for a row's left side."""
+    v = View(svg, ox, y + oy, s)
+    r = t.widest / 2 + 1.4
+    v.floor(t.x - r, t.z - r, t.x + r, t.z + r, r)
+    draw_tower(v, t)
+    return v
+
+
+def marked(card, mark):
+    card.stripes = [(role, mark, n) for role, _, n in card.stripes]
+    return card
+
+
+# ------------------------------------------------------------ sheet: marks
+
+def sheet_marks():
+    svg = Svg(1000, 2000)
+    header(svg, "Memory marks", [
+        "Memory worth singling out carries a mark: a pattern in a fixed ink from outside the card "
+        "colours' families, laid over the card's own colour so it reads from afar. A region carries "
+        "at most one mark."])
+
+    jit = marked(region("code", 48 * MIB), "write + exec")
+    cage = marked(region("guard", 0), "address cage")
+    old = marked(file_card(420 * KIB, 2600 * KIB, 640 * KIB, 130 * KIB), "deleted file")
+    shm = marked(region("shared", 32 * MIB), "shared")
+    shm2 = marked(region("shared", 8 * MIB), "shared")
+    node = sample_map(29, 12, 32 * MIB, (512 * MIB,))
+    node[3:3] = [cage, jit]
+    sshd = sample_map(5, 10)
+    sshd[4] = old
+    pipe = sample_map(13, 16, 16 * MIB, (64 * MIB,))
+    pipe[6:6] = [shm, shm2]
+    towers = scene([Tower(*at(0, 0), "shell & dev", node, "node"),
+                    Tower(*at(1, 0), "network", sshd, "sshd"),
+                    Tower(*at(2, 0), "media", pipe, "pipewire")], REF)
+    frame(svg, 16, 102, 968, 400, "Marks in the landscape",
+          "From the default view a mark shows on a card's top, +x and +z faces.")
+    v = View(svg, 340, 306, 12)
+    draw_scene(v, towers, floor=(-4.8, -6.5, 24.0, 6.5))
+    nd, sd, pw = towers
+    callout(svg, card_point(v, nd, jit, along=0.3), (40, 380), ["write + exec: JIT code"])
+    callout(svg, card_point(v, nd, cage, along=0.6), (40, 440), ["address cage: a 1 GiB+", "guard reservation"])
+    callout(svg, card_point(v, sd, old, along=0.5), (360, 470), ["deleted file: a library replaced", "on disk while sshd runs"])
+    callout(svg, card_point(v, pw, shm, "x", along=0.5), (720, 300), ["shared: memory another", "process can map"])
+    svg.para(720, 400, "Precedence, highest first: write + exec, deleted file, shared, address cage.",
+             240, 12, DIM)
+
+    rows = rows_layout(svg, 514, [
+        ("write + exec",
+         "A region both writable and executable: JIT code, or a security smell. Rising diagonal "
+         "stripes in amber."),
+        ("deleted file",
+         "A real file deleted since it was mapped: an upgrade under a running process, or a hidden "
+         "binary. memfds, System V and /dev/shm names, /dev/zero and /anon_hugepage carry none. "
+         "Cross-hatch in red."),
+        ("shared",
+         "The shared role: a shared mapping, /dev/shm or System V memory. Dots in white."),
+        ("address cage",
+         "A guard reservation of at least 1 GiB, such as a runtime's address-space cage. Guards hold "
+         "no memory, so the card is drawn at the smallest volume. Upright stripes in pale blue."),
+        ("Merged cards",
+         "A tower with more than 64 cards merges neighbours evenly into 64. A merged card shows one "
+         "stripe for every role and mark inside it, ordered by role and then mark."),
+    ])
+    examples = [
+        (towers[0], jit, "code", "write + exec", "a JIT code region in node", "shell & dev"),
+        (towers[1], old, "read-only", "deleted file", "libcrypto, replaced on disk", "network"),
+        (towers[2], shm, "shared", "shared", "a shared buffer in pipewire", "media"),
+        (towers[0], cage, "guard", "address cage", "a guard reservation in node", "shell & dev"),
+    ]
+    for t, card, role, mark, what, cat in examples:
+        y = next(rows)
+        t = Tower(0, 0, t.category, [Card([*c.stripes]) for c in t.cards], t.label)
+        mine = next(c for c in t.cards if c.stripes == card.stripes)
+        scene([t], REF)
+        v = in_place(svg, y, t, 10, oy=200)
+        callout(svg, card_point(v, t, mine, "x", along=0.3), (310, y + 150), what)
+        pattern, ink = MARK[mark]
+        big = Tower(0, 0, cat, [sized(Card([*card.stripes]), 1.0, 1.4)])
+        v = View(svg, 610, y + 196, 42)
+        draw_card(v, 0, 0, 0, big.cards[0], cat, 0)
+        c = big.cards[0]
+        callout(svg, card_point(v, big, c, "x", up=0.7, along=0.25), (790, y + 112),
+                [PATTERN_NAMES[pattern], f"in {ink}"])
+        callout(svg, card_point(v, big, c, "z", up=0.3, along=0.4), (790, y + 176),
+                [f"on the {role} colour of a", f"{cat} process"])
+
+    # -- merged
+    y = next(rows)
+    members = [file_card(64 * KIB, 900 * KIB, 300 * KIB, 40 * KIB), region("heap", 4 * MIB),
+               marked(region("code", 2 * MIB), "write + exec"), region("writable", 8 * MIB),
+               marked(region("shared", 4 * MIB), "shared")]
+    order = {r: i for i, (r, _) in enumerate(ROLES)}
+    mark_order = {None: 0, **{m: i + 1 for i, (m, _, _) in enumerate(MARKS)}}
+    gathered = {}
+    for c in members:
+        for role, mark, n in c.stripes:
+            gathered[(role, mark)] = gathered.get((role, mark), 0) + n
+    stripes = sorted(((r, m, n) for (r, m), n in gathered.items()),
+                     key=lambda s: (order[s[0]], mark_order[s[1]]))
+    merged = Tower(0, 0, "apps", [sized(Card(stripes), 1.0, 2.2)])
+    small = View(svg, 190, y + 196, 30)
+    for i, c in enumerate(members):
+        sized(c, 0.8, 0.42)
+        draw_card(small, 0, 0, i * 0.42, c, "apps", 0)
+    svg.text(190, y + 238, "five cards, in address order", 11, DIM, anchor="middle")
+    svg.text(370, y + 160, "→", 28, DIM, anchor="middle")
+    v = View(svg, 560, y + 214, 40)
+    draw_card(v, 0, 0, 0, merged.cards[0], "apps", 0)
+    c = merged.cards[0]
+    total = c.bytes
+    below = 0
+    ys = iter([y + 226, y + 196, y + 166, y + 136, y + 106, y + 76])
+    for role, mark, n in c.stripes:
+        mid = (below + n / 2) / total
+        below += n
+        label = role + (f", marked {mark}" if mark else "")
+        callout(svg, card_point(v, merged, c, "x", up=mid, along=0.3), (760, next(ys)), label)
+
+    y += 246 + 12
+    end = legend_strip(svg, y, "In the legend: Marked",
+                       [g for g in legend_groups() if g[1] == "Marked"], k=1.6,
+                       note="Each mark on a neutral ground (#3a444e), since a mark can fall on any "
+                            "role. The details panel totals each mark a process holds.")
+    svg.h = end + 16
+    return svg
+
+
+# ------------------------------------------------------------ sheet: buses
+
+def via_trays(a, b, legs, dz_a=0.0, dz_b=0.0):
+    """A route from `a`'s +x port to `b`'s −x port through the floor points `legs`, each an
+    (x, z) the run turns at."""
+    pts = port_out(a, dz_a)
+    pts += [(x, LIFT, z) for x, z in legs]
+    pts += port_in(b, dz_b)
+    return pts
+
+
+def hump(points, at_z, half):
+    """Raises a run along z over bands crossing it at `at_z`, `half` either side, with 0.15
+    clear (routes/hops.rs): the band in depth hops over the one across."""
+    out = []
+    top = LIFT + BAND_HEIGHT + CLEAR
+    for a, b in zip(points, points[1:]):
+        out.append(a)
+        if abs(a[0] - b[0]) < 1e-9 and abs(a[1] - LIFT) < 1e-9 and abs(b[1] - LIFT) < 1e-9 \
+                and min(a[2], b[2]) < at_z < max(a[2], b[2]):
+            s = 1 if b[2] > a[2] else -1
+            z0, z1 = at_z - s * half, at_z + s * half
+            out += [(a[0], LIFT, z0 - s * RAMP), (a[0], top, z0), (a[0], top, z1), (a[0], LIFT, z1 + s * RAMP)]
+    out.append(points[-1])
+    return out
+
+
+def bus_slab(v, x0, x1, z, category, kind, along0=0.0):
+    """A close-up of a straight piece of band along x: its body and its patterned top."""
+    colour = bus_colour(category)
+    v.box(((x0 + x1) / 2, LIFT, z), (x1 - x0, BAND_HEIGHT, BAND_WIDTH), colour)
+    band(v, [(x0, LIFT + BAND_HEIGHT / 2, z), (x1, LIFT + BAND_HEIGHT / 2, z)], colour,
+         KIND[kind][0], along0=along0, edges=False)
+
+
+def bus_scene():
+    """Six processes and four relations, one of each kind, routed through the trays."""
+    ts = scene([
+        Tower(*at(0, 0), "network", sample_map(31, 8), "systemd-resolved"),
+        Tower(*at(1, 0), "message bus", sample_map(19, 6), "dbus-broker"),
+        Tower(*at(2, 0), "media", sample_map(13, 12), "pipewire"),
+        Tower(*at(0, 1), "shell & dev", sample_map(11, 5), "bash"),
+        Tower(*at(1, 1), "shell & dev", sample_map(37, 4), "less"),
+        Tower(*at(2, 1), "apps", sample_map(7, 18), "firefox"),
+    ], REF)
+    res, dbus, pw, sh, less, ff = ts
+    lane = BAND_WIDTH + LANE_GAP
+    shared = Route(via_trays(pw, less, [(24.0, 0), (24.0, 6.5 + lane / 2), (4.8 + lane / 2, 6.5 + lane / 2),
+                                        (4.8 + lane / 2, 13 - PITCH)], 0, -PITCH), "media", "shared resource")
+    net = Route(via_trays(res, ff, [(4.8 - lane / 2, 0), (4.8 - lane / 2, 6.5 - lane / 2),
+                                    (14.4 + lane / 2, 6.5 - lane / 2), (14.4 + lane / 2, 13)]),
+                "network", "network socket")
+    pipe = Route(via_trays(sh, less, [], 0, 0), "shell & dev", "pipe")
+    unix = Route(hump(via_trays(dbus, ff, [(14.4 - lane / 2, 0), (14.4 - lane / 2, 13 - PITCH)], 0, -PITCH),
+                      6.5, lane + BAND_WIDTH / 2), "message bus", "unix socket")
+    return ts, [shared, net, pipe, unix]
+
+
+def sheet_buses():
+    svg = Svg(1000, 2000)
+    header(svg, "Buses", [
+        "Every relation between two processes is a bus: one flat band swept from port to port, "
+        "running in trays along the gaps between cells. Its colour is the category of the process "
+        "it leaves from, drawn toward the floor; its kind is a pattern along it in a lighter tone "
+        "of that colour."])
+    frame(svg, 16, 120, 968, 520, "Buses in the trays",
+          "Four relations, one of each kind. Tray edges are drawn as faint rails.")
+    ts, routes = bus_scene()
+    v = View(svg, 470, 330, 14)
+    v.floor(-4.8, -6.5, 26.4, 17.0)
+    lane = BAND_WIDTH + LANE_GAP
+    for a, b in (((4.8, 0), (4.8, 13)), ((14.4, 0), (14.4, 13)), ((24, 0), (24, 6.5)), ((4.8, 6.5), (24, 6.5))):
+        rails(v, (a[0], 0.02, a[1]), (b[0], 0.02, b[1]), lane + 0.1)
+    draw_scene(v, ts, routes)
+    res, dbus, pw, sh, less, ff = ts
+    shared, net, pipe, unix = routes
+    callout(svg, v.p(*port_out(res)[1]), (40, 200), ["port: the +x face of the", "process with the lower", "identity, at mid-height"])
+    callout(svg, v.p(4.8 - lane / 2, LIFT, 2.5), (40, 300), ["column tray beside", "the first process"])
+    callout(svg, v.p(*port_in(less, -PITCH)[0]), (40, 560), ["enters the other process's", "−x face"])
+    callout(svg, v.p(12, LIFT, 6.5 - lane / 2), (350, 620), ["row tray: lanes ordered by kind, then category"])
+    callout(svg, v.p(14.4 - lane / 2, 0.4, 6.5), (800, 560), ["a band running in depth", "hops over the bands", "it crosses, 0.15 clear"])
+    callout(svg, v.p(24.0 + lane + 0.1, 0.02, 3.0), (820, 330), ["tray rails"])
+
+    rows = rows_layout(svg, 652, [
+        ("unix socket: plain", "A unix socket pair. The band carries no pattern."),
+        ("pipe: diagonal stripes", "A pipe or FIFO between a writer and a reader."),
+        ("network socket: dots", "A TCP or UDP socket pair whose two ends are both on this host."),
+        ("shared resource: crosshatch", "Shared memory or a shared file held by both processes."),
+        ("Ports and bends",
+         "A bus plugs into the face of its tower's selection box, at mid-height, and bends flatwise "
+         "down to the floor; turns on the floor are in-plane bends of radius 0.5."),
+    ])
+    examples = [("unix socket", "message bus", "dbus-broker", "media", "pipewire"),
+                ("pipe", "shell & dev", "bash", "shell & dev", "less"),
+                ("network socket", "apps", "firefox", "network", "cupsd"),
+                ("shared resource", "media", "pipewire", "apps", "firefox")]
+    for kind, cat_a, name_a, cat_b, name_b in examples:
+        y = next(rows)
+        a, b = scene([Tower(0, 0, cat_a, sample_map(41, 5), name_a),
+                      Tower(9.6, 0, cat_b, sample_map(43, 4), name_b)], REF)
+        v = View(svg, 150, y + 156, 12)
+        v.floor(-3.5, -3.5, 13.1, 3.5, 4.8)
+        r = Route(via_trays(a, b, []), cat_a, kind, arrows=None)
+        draw_scene(v, [a, b], [r])
+        v = View(svg, 540, y + 140, 70)
+        bus_slab(v, -0.2, 2.2, 0, cat_a, kind, 0.6)
+        colour = bus_colour(cat_a)
+        callout(svg, v.p(1.6, LIFT + BAND_HEIGHT / 2, -0.05), (800, y + 98),
+                [f"band {colour}: {cat_a}", "drawn 45% toward the floor"])
+        if KIND[kind][0] != "solid":
+            callout(svg, v.p(0.9, LIFT + BAND_HEIGHT / 2, 0.06), (800, y + 152),
+                    [f"{PATTERN_NAMES[KIND[kind][0]]} in {bus_ink(colour)},",
+                     "35% toward white; one repeat", "across the band's width"])
+        callout(svg, v.p(0.2, LIFT, BAND_WIDTH / 2), (560, y + 226), "0.3 wide, 0.1 thick", anchor="start")
+
+    # -- ports and bends
+    y = next(rows)
+    a, b = scene([Tower(0, 0, "network", sample_map(41, 5), "sshd"),
+                  Tower(9.6, 6.5, "network", sample_map(43, 4), "cupsd")], REF)
+    r = Route(via_trays(a, b, [(4.8, 0), (4.8, 6.5)]), "network", "network socket", arrows=None)
+    v = View(svg, 200, y + 140, 9)
+    v.floor(-3.5, -3.5, 13.1, 10.0, 4.8)
+    draw_scene(v, [a, b], [r])
+    svg.clip(420, y + 64, 560, 178)
+    v = View(svg, 560, y + 186, 20)
+    v.floor(-2.0, -3.0, 7.2, 3.6, 1.2)
+    r.draw(v, 2, 4)
+    back, front = outline_edges(a)
+    for p, q in back:
+        v.line(p, q, SELECTION, 1, ' stroke-dasharray="4 3" opacity="0.6"')
+    draw_tower(v, a, label=False)
+    for p, q in front:
+        v.line(p, q, SELECTION, 1, ' stroke-dasharray="4 3" opacity="0.6"')
+    r.draw(v, 0, 2)
+    svg.unclip()
+    callout(svg, v.p(a.half, a.port_y, 0), (760, y + 92), ["port on the selection box", "(dashed), 0.3 clear of the", "widest card, at mid-height"])
+    callout(svg, v.p(a.half + STUB, a.port_y * 0.5, 0), (760, y + 160), ["out 0.4, then a flatwise", "bend down to the floor"])
+    callout(svg, v.p(4.8 - 0.2, LIFT, 0.3), (760, y + 214), ["in-plane bend, radius 0.5"])
+
+    y += 246 + 12
+    end = legend_strip(svg, y, "In the legend: Buses",
+                       [(1, "Buses", [r for r in legend_groups()[3][2] if r[0] == "swatch"])], k=1.6,
+                       note="The legend draws each kind's pattern on a neutral ground. Where a pattern's "
+                            "repeat would be too small to see, a band fades to its plain colour.")
+    svg.h = end + 16
+    return svg
+
+
+# ------------------------------------------------------------ sheet: trunks
+
+def key(p):
+    return tuple(round(c, 4) for c in p)
+
+
+def shared_pieces(paths):
+    """Cuts axis-aligned paths where others join or leave them and counts the buses on each
+    piece, as a trunk's segments learn their counts (routes/trunks.rs)."""
+    def line_of(a, b):
+        axis = next(i for i in range(3) if abs(a[i] - b[i]) > 1e-9)
+        return axis, tuple(round(a[i], 4) for i in range(3) if i != axis)
+
+    stops = {}
+    for path in paths:
+        for a, b in zip(path, path[1:]):
+            axis, fixed = line_of(a, b)
+            stops.setdefault((axis, fixed), set()).update({round(a[axis], 4), round(b[axis], 4)})
+    counts = {}
+    order = []
+    for path in paths:
+        for a, b in zip(path, path[1:]):
+            axis, fixed = line_of(a, b)
+            lo, hi = sorted((a[axis], b[axis]))
+            cuts = sorted(c for c in stops[(axis, fixed)] if lo - 1e-6 <= c <= hi + 1e-6)
+            for c0, c1 in zip(cuts, cuts[1:]):
+                p, q = list(a), list(a)
+                p[axis], q[axis] = c0, c1
+                k = (key(p), key(q))
+                if k not in counts:
+                    order.append(k)
+                counts[k] = counts.get(k, 0) + 1
+    return [(a, b, counts[(a, b)]) for a, b in order]
+
+
+def draw_pieces(v, pieces, category, kind):
+    """Each piece as a band, or a trunk ruled into one lane per bus, overlapping at joints."""
+    colour = bus_colour(category)
+    for a, b, n in sorted(pieces, key=lambda p: (p[2] > 1, -(p[0][1] + p[1][1]))):
+        w = trunk_width(n) if n > 1 else BAND_WIDTH
+        d = unit(sub(b, a))
+        ext = w / 2 if abs(d[1]) < 1e-9 else 0.0
+        band(v, [sub(a, scale(d, ext)), add(b, scale(d, ext))], colour, KIND[kind][0], w,
+             lanes=n, world=n > 1, rounded=False)
+
+
+def trunk_scene():
+    """A hub with eight relations of one kind and category: they share its port as a trunk."""
+    hub = Tower(0, 0, "message bus", sample_map(19, 6), "dbus-broker")
+    names = ["systemd", "polkitd", "upowerd", "NetworkManager", "bluetoothd", "udisksd", "kwin", "plasmashell"]
+    spots = [(1, 0), (1, 1), (1, 2), (2, 0), (2, 1), (2, 2), (3, 1), (3, 2)]
+    clients = [Tower(c * CELL_X, r * CELL_Z, "services", sample_map(50 + i, 3 + i % 4), names[i])
+               for i, (c, r) in enumerate(spots)]
+    scene([hub, *clients], REF)
+    paths = []
+    for t in clients:
+        x_in, z = t.x - t.half - STUB, t.z
+        p = [(hub.x + hub.half, hub.port_y, 0), (hub.x + hub.half + STUB, hub.port_y, 0),
+             (hub.x + hub.half + STUB, LIFT, 0), (4.8, LIFT, 0)]
+        if t.x < 10:
+            p += [(4.8, LIFT, z), (x_in, LIFT, z)]
+        else:
+            row = z - 6.5 if z > 0 else 6.5
+            col = t.x - CELL_X / 2
+            p += [(4.8, LIFT, row), (col, LIFT, row), (col, LIFT, z), (x_in, LIFT, z)]
+        paths.append([q for i, q in enumerate(p) if i == 0 or key(q) != key(p[i - 1])])
+    return hub, clients, paths
+
+
+def sheet_trunks():
+    svg = Svg(1000, 2000)
+    header(svg, "Trunks", [
+        "Buses of one kind and category that share a port or a stretch of tray run together. "
+        f"Below the trunk threshold ({TRUNK_AT} by default, --trunk-at N) they lie side by side; at "
+        "or above it they collapse into a trunk: one band, twice as thick, ruled into one lane per bus."])
+    frame(svg, 16, 102, 968, 470, "A hub and its trunk",
+          "dbus-broker holds a unix socket with each of eight services; all eight leave its +x face together.")
+    hub, clients, paths = trunk_scene()
+    pieces = shared_pieces(paths)
+    v = View(svg, 400, 250, 10)
+    v.floor(-4.8, -6.5, 33.6, 32.5)
+    floor_pieces = [p for p in pieces if p[0][1] <= LIFT + 1e-6 and p[1][1] <= LIFT + 1e-6]
+    port_pieces = [p for p in pieces if p not in floor_pieces]
+    draw_pieces(v, floor_pieces, "message bus", "unix socket")
+    for t in sorted([hub, *clients], key=lambda t: (t.x + t.z, t.x)):
+        draw_tower(v, t, label_size=11)
+        if t is hub:
+            draw_pieces(v, port_pieces, "message bus", "unix socket")
+    callout(svg, v.p(hub.x + hub.half + STUB, hub.port_y * 0.6, 0), (40, 200),
+            ["eight buses share one port", "as a trunk"])
+    callout(svg, v.p(4.8, LIFT, 3.2), (40, 330), ["the trunk narrows behind", "each bus that leaves it"])
+    callout(svg, v.p(7.0, LIFT, 0), (720, 160), ["a bus leaves where its", "way parts, as a single band"])
+    callout(svg, v.p(10.0, LIFT, 6.5), (760, 300), ["buses still sharing a row", "tray run on as a trunk"])
+
+    rows = rows_layout(svg, 584, [
+        ("Below the threshold: side by side",
+         "Fewer buses than the threshold lie side by side, 0.34 apart, each its own band with its "
+         "own pattern and direction marks."),
+        ("At the threshold: one trunk",
+         "One centreline, 0.2 thick, 0.3 × (1 + ½·log₂ n) wide and at most 1.2, ruled by lines like "
+         "its edges into one lane per bus at any distance. A trunk carries no direction marks."),
+        ("Where buses part",
+         "A bus leaves the trunk where its way parts; the trunk narrows over 0.3 behind it. The bus "
+         "continues as a single band, its pattern changing phase where it leaves."),
+    ])
+    # -- side by side
+    y = next(rows)
+    v = View(svg, 330, y + 120, 60)
+    colour = bus_colour("shell & dev")
+    for i in range(5):
+        z = (i - 2) * PITCH
+        band(v, [(-0.6, LIFT, z), (3.4, LIFT, z)], colour, "diagonal", arrows="one", along0=0.0)
+    callout(svg, v.p(3.4, LIFT, 2 * PITCH + BAND_WIDTH / 2), (700, y + 150), ["five pipes of one category:", "five bands, 0.34 apart"])
+    callout(svg, v.p(0.6, LIFT, -2 * PITCH), (700, y + 96), ["each band shows its own", "direction marks"])
+
+    # -- one trunk
+    y = next(rows)
+    v = View(svg, 290, y + 140, 50)
+    colour = bus_colour("network")
+    n = 8
+    w = trunk_width(n)
+    v.box((1.6, LIFT, 0), (4.4, TRUNK_HEIGHT, w), colour)
+    band(v, [(-0.6, LIFT + TRUNK_HEIGHT / 2, 0), (3.8, LIFT + TRUNK_HEIGHT / 2, 0)], colour, "dots", w,
+         lanes=n, world=True, edges=False)
+    callout(svg, v.p(3.8, LIFT, w / 2), (640, y + 214), [f"eight network sockets: {w:.2f} wide, 0.2 thick"])
+    callout(svg, v.p(2.2, LIFT + TRUNK_HEIGHT, -w / 2 + w / n * 1.0), (640, y + 98), ["lane lines: one lane per bus"])
+    callout(svg, v.p(1.0, LIFT + TRUNK_HEIGHT, 0.12), (640, y + 140),
+            ["pattern laid in world units on the", "trunk's faces (0.4 repeat), shared", "by every bus in it"])
+    svg.lines(40, y + 100, ["width by count:"] + [f"{k} buses: {trunk_width(k):.2f}" for k in (8, 16, 32)]
+              + [f"64 or more: {trunk_width(64):.2f}"], 11.5, DIM, lead=16)
+
+    # -- where buses part
+    y = next(rows)
+    v = View(svg, 300, y + 120, 46)
+    colour = bus_colour("network")
+    w8, w7 = trunk_width(8), trunk_width(7)
+    leave = 1.6
+    band(v, [(-0.8, LIFT, 0), (leave - TAPER / 2, LIFT, 0)], colour, "dots", w8, lanes=8, world=True, rounded=False)
+    taper = [(leave - TAPER / 2, w8), (leave + TAPER / 2, w7)]
+    (x0, a0), (x1, a1) = taper
+    v.poly([(x0, LIFT, -a0 / 2), (x1, LIFT, -a1 / 2), (x1, LIFT, a1 / 2), (x0, LIFT, a0 / 2)], colour)
+    band(v, [(leave + TAPER / 2, LIFT, 0), (4.4, LIFT, 0)], colour, "dots", w7, lanes=7, world=True, rounded=False)
+    off = w8 / 2 - BAND_WIDTH / 2
+    band(v, [(leave, LIFT, off), (leave, LIFT, 2.6)], colour, "dots", along0=0.0, arrows="two")
+    callout(svg, v.p(leave, LIFT, 2.6), (640, y + 214), ["the leaving bus: a single band,", "with its own marks"])
+    callout(svg, v.p(x1, LIFT, -a1 / 2), (640, y + 104), ["the trunk narrows from 8 lanes", "to 7 over 0.3"])
+
+    y += 246 + 12
+    frame(svg, 16, y, 968, 76, "In the legend",
+          "The legend has no row for trunks: a trunk carries the pattern of its kind, as listed "
+          "under Buses, and its lane lines count the buses in it.")
+    svg.h = y + 76 + 16
+    return svg
+
+
+# ------------------------------------------------------------ sheet: direction
+
+def direction_scene():
+    ts = scene([
+        Tower(*at(0, 0), "graphics", sample_map(13, 8), "Xwayland"),
+        Tower(*at(1, 0), "apps", sample_map(7, 10), "firefox"),
+        Tower(*at(2, 0), "network", sample_map(43, 4), "cupsd"),
+        Tower(*at(0, 1), "shell & dev", sample_map(37, 4), "make"),
+        Tower(*at(1, 1), "shell & dev", sample_map(11, 3), "tee"),
+        Tower(*at(2, 1), "media", sample_map(19, 4), "pipewire"),
+    ], REF)
+    xw, ff, cups, mk, tee, pw = ts
+    lane = BAND_WIDTH + LANE_GAP
+    routes = [
+        Route(via_trays(xw, ff, []), "graphics", "shared resource"),
+        Route(via_trays(ff, cups, [], -PITCH / 2, 0), "apps", "network socket"),
+        Route(via_trays(mk, tee, []), "shell & dev", "pipe"),
+        Route(via_trays(ff, pw, [(14.4 - lane / 2, PITCH / 2), (14.4 - lane / 2, 13)], PITCH / 2, 0),
+              "apps", "unix socket"),
+    ]
+    return ts, routes
+
+
+def sheet_direction():
+    svg = Svg(1000, 2000)
+    header(svg, "Direction marks", [
+        "A single band shows which way its data runs with ArchiMate's arrowheads (ADR-302): filled, "
+        "in a pale tone of the band's colour, on ground cleared of its pattern. A pipe points from "
+        "writer to reader; a socket carries pairs pointing apart; a shared resource and a trunk carry none."])
+    frame(svg, 16, 120, 968, 470, "Marks along the buses",
+          "Four relations; marks sit along each band from its origin and never past an end.")
+    ts, routes = direction_scene()
+    v = View(svg, 420, 300, 16)
+    v.floor(-4.8, -6.5, 24.0, 17.0)
+    draw_scene(v, ts, routes)
+    callout(svg, v.p(4.8, LIFT, 13), (40, 520), ["pipe: make writes, tee reads;", "heads point from writer", "to reader"])
+    callout(svg, v.p(15.2, LIFT, -PITCH / 2), (760, 200), ["network socket: pairs", "pointing apart"])
+    callout(svg, v.p(4.0, LIFT, 0), (40, 200), ["shared resource: no marks"])
+    callout(svg, v.p(14.4 - 0.2, LIFT, 8.0), (760, 470), ["unix socket: pairs every", "8 band widths along its route"])
+
+    rows = rows_layout(svg, 602, [
+        ("Pipe: one way",
+         "ArchiMate's flow: filled arrowheads pointing from the writer to the reader, whichever end "
+         "the route leaves from."),
+        ("Unix and network sockets: both ways",
+         "ArchiMate's two-way access: pairs of filled arrowheads pointing apart, on both socket kinds."),
+        ("Shared resource: none",
+         "Shared memory or a shared file has no direction, and its band carries no marks."),
+        ("Where marks sit",
+         "Each band has an origin: a pipe's writer end, otherwise the end its route starts from. "
+         "The first mark sits 2 band widths from it and the rest every 8. A mark that would cross "
+         "past an end or into a trunk is left out, never cut."),
+    ])
+    for kind, cat, a_name, b_name, note in (
+            ("pipe", "shell & dev", "make", "tee", ["filled head, 0.8 band widths long,", "pointing toward the reader"]),
+            ("network socket", "apps", "firefox", "cupsd", ["a pair: two heads 1.1 band", "widths apart, pointing apart"]),
+            ("shared resource", "media", "pipewire", "firefox", ["crosshatch only; no marks"])):
+        y = next(rows)
+        a, b = scene([Tower(0, 0, cat, sample_map(41, 5), a_name),
+                      Tower(9.6, 0, "network" if b_name == "cupsd" else cat, sample_map(43, 4), b_name)], REF)
+        v = View(svg, 150, y + 156, 12)
+        v.floor(-3.5, -3.5, 13.1, 3.5, 4.8)
+        r = Route(via_trays(a, b, []), cat, kind)
+        draw_scene(v, [a, b], [r])
+        v = View(svg, 540, y + 150, 92)
+        colour = bus_colour(cat)
+        v.box((0.9, LIFT, 0), (2.2, BAND_HEIGHT, BAND_WIDTH), colour)
+        band(v, [(-0.2, LIFT + BAND_HEIGHT / 2, 0), (2.0, LIFT + BAND_HEIGHT / 2, 0)], colour, KIND[kind][0],
+             arrows=KIND[kind][1], along0=1.9, stretch=(0, 99), edges=False)
+        callout(svg, v.p(0.9 + (0.12 if kind == "pipe" else 0.2), LIFT + BAND_HEIGHT / 2, 0), (800, y + 110), note)
+        if kind != "shared resource":
+            callout(svg, v.p(0.9, LIFT + BAND_HEIGHT / 2, -0.1), (800, y + 176),
+                    ["in " + mix_linear(colour, "#ffffff", ARROW_TINT) + ", on ground", "cleared of the pattern"])
+
+    # -- placement
+    y = next(rows)
+    a, b = scene([Tower(0, 0, "shell & dev", sample_map(37, 4), "make"),
+                  Tower(9.6, 0, "shell & dev", sample_map(11, 3), "tee")], REF)
+    v = View(svg, 150, y + 156, 12)
+    v.floor(-3.5, -3.5, 13.1, 3.5, 4.8)
+    pipe = Route(via_trays(a, b, []), "shell & dev", "pipe")
+    draw_scene(v, [a, b], [pipe])
+    w = BAND_WIDTH
+    end = 17.6 * w
+    v = View(svg, 430, y + 150, 44)
+    colour = bus_colour("shell & dev")
+    r2 = math.sqrt(0.5)
+
+    def along(t, side=0.0, h=LIFT):
+        return (t * r2 + side * r2, h, -t * r2 + side * r2)
+
+    v.line(along(0, 0, 0), along(0, 0, 0.9), "#5b7383", 4)
+    band(v, [along(0), along(end)], colour, "diagonal", arrows="one", rounded=False)
+    ticks = [0.0, ARROW_OFFSET * w, (ARROW_OFFSET + ARROW_PERIOD) * w, (ARROW_OFFSET + 2 * ARROW_PERIOD) * w]
+    p0, p1 = v.p(*along(0, 0.7, 0)), v.p(*along(ticks[-1], 0.7, 0))
+    svg.add(f'<line x1="{num(p0[0], 1)}" y1="{num(p0[1], 1)}" x2="{num(p1[0], 1)}" y2="{num(p1[1], 1)}" '
+            f'stroke="{DIM}" stroke-width="1"/>')
+    for t, label in zip(ticks, ("0", "2", "10", "18")):
+        p0, p1 = v.p(*along(t, 0.55, 0)), v.p(*along(t, 0.85, 0))
+        svg.add(f'<line x1="{num(p0[0], 1)}" y1="{num(p0[1], 1)}" x2="{num(p1[0], 1)}" y2="{num(p1[1], 1)}" '
+                f'stroke="{DIM}" stroke-width="1"/>')
+        svg.text(p1[0], p1[1] + 15, label, 11.5, DIM, anchor="middle")
+    q = v.p(*along(0, 0.85, 0))
+    svg.text(q[0], q[1] + 32, "distance from the origin, in band widths", 11, DIM)
+    callout(svg, v.p(*along(0, 0, 0.7)), (740, y + 96), ["origin: the writer's port, on", "its tower's face"])
+    callout(svg, v.p(*along(ticks[-1], -0.05)), (740, y + 150),
+            ["the mark at 18 would cross the", "band's end at 17.6: left out"])
+    callout(svg, v.p(*along(end)), (740, y + 204), ["the reader's end"])
+
+    y += 246 + 12
+    end = legend_strip(svg, y, "In the legend: under Buses",
+                       [(1, "Buses", [r for r in legend_groups()[3][2] if r[0] == "arrow"])], k=1.6, cols=2,
+                       note="Two rows show the marks as they appear from the default view: one head for a pipe, "
+                            "a pair for a socket.")
+    svg.h = end + 16
+    return svg
+
+
+# ------------------------------------------------------------ sheet: legend
+
+def legend_grid(svg, x, y, rows, k, cols, colw):
+    per = math.ceil(len(rows) / cols)
+    for i, row in enumerate(rows):
+        c, r = divmod(i, per)
+        legend_row(svg, x + c * colw, y + r * ROW_PT * k, k, row)
+
+
+def sheet_legend():
+    svg = Svg(1000, 2000)
+    header(svg, "The legend", [
+        "A small translucent panel at the bottom left of the window names the categories, memory roles, "
+        "marks, bus kinds and direction marks, in two columns: processes on the left, the rest on the right."])
+    frame(svg, 16, 102, 968, 600, "The panel",
+          "Drawn here at 1.6 times its size; in the window its swatches are 10 px and its text 11 pt.")
+    k = 1.6
+    w, h, places = legend_panel(svg, 250, 160, k)
+    notes = {
+        "Processes": (["Processes: the 13 categories,", "colouring towers, lids, labels,", "hulls and buses"], 175),
+        "Memory": (["Memory: the 8 region roles", "that colour card stripes"], 300),
+        "Marked": (["Marked: the 4 patterns that", "single out memory, on a", "neutral ground"], 430),
+        "Buses": (["Buses: the 4 relation kinds", "by pattern, then the two", "direction marks"], 560),
+    }
+    for title, (rows, ty) in notes.items():
+        cx, top, bottom = places[title]
+        if title == "Processes":
+            callout(svg, (cx - 4, (top + bottom) / 2), (226, 330), rows, anchor="end")
+        else:
+            callout(svg, (cx + 136 * k, (top + bottom) / 2), (700, ty), rows)
+
+    groups = {g[1]: g[2] for g in legend_groups()}
+    rows = rows_layout(svg, 714, [
+        ("Processes",
+         "A process's category colours its tower's lid and label in full, and tints its cards."),
+        ("Memory",
+         "Each role's own colour. A card blends it halfway toward its process's category colour, so a "
+         "stripe in the scene is a tinted version of its swatch."),
+        ("Marked",
+         "Each mark's pattern and ink, shown on a neutral ground since a mark can fall on any role."),
+        ("Buses",
+         "The four kinds by their pattern, inked on a neutral ground; then the direction marks a single "
+         "band carries."),
+    ])
+    y = next(rows)
+    legend_grid(svg, 40, y + 76, groups["Processes"], 1.5, 3, 150)
+    ts = scene([Tower(0, 0, "graphics", sample_map(23, 8), "kwin_wayland"),
+                Tower(7.0, 0, "storage", sample_map(17, 6), "postgres"),
+                Tower(14.0, 0, "security", sample_map(3, 5), "gpg-agent")], REF)
+    v = View(svg, 600, y + 176, 9)
+    v.floor(-4, -4, 18, 4, 4)
+    for t in ts:
+        draw_tower(v, t)
+
+    y = next(rows)
+    legend_grid(svg, 40, y + 76, groups["Memory"], 1.5, 2, 150)
+    libc = file_card(160 * KIB, 1600 * KIB, 400 * KIB, 52 * KIB)
+    one = Tower(0, 0, "network", [sized(libc, 1.0, 1.6)])
+    v = View(svg, 640, y + 200, 46)
+    draw_card(v, 0, 0, 0, libc, "network", 0)
+    callout(svg, card_point(v, one, libc, "x", up=0.4, along=0.3), (800, y + 120),
+            ["code, blended with", f"network: {card_colour('code', 'network')}"])
+    callout(svg, card_point(v, one, libc, "z", up=0.04, along=0.5), (800, y + 200),
+            ["read-only, blended:", card_colour("read-only", "network")])
+
+    y = next(rows)
+    legend_grid(svg, 40, y + 76, groups["Marked"], 1.5, 2, 180)
+    for i, (mark, (pattern, ink)) in enumerate(MARK.items()):
+        c = Card([("writable", mark, 1)])
+        t = Tower(0, 0, "apps", [sized(c, 0.55, 0.9)])
+        v = View(svg, 540 + i * 110, y + 196, 34)
+        draw_card(v, 0, 0, 0, c, "apps", 0)
+        svg.text(540 + i * 110, y + 236, mark, 11, DIM, anchor="middle")
+
+    y = next(rows)
+    legend_grid(svg, 40, y + 76, groups["Buses"], 1.5, 2, 200)
+    v = View(svg, 520, y + 96, 56)
+    r2 = math.sqrt(0.5)
+    for i, (kind, (pattern, arrows)) in enumerate(KIND.items()):
+        off = i * 0.95
+        colour = bus_colour("apps")
+        a = (off * r2, LIFT, off * r2)
+        b = ((off + 3.6) * r2, LIFT, (off - 3.6) * r2)
+        band(v, [a, b], colour, pattern, arrows=arrows, along0=1.2, stretch=(0, 99))
+        p = v.p(*b)
+        svg.text(p[0] + 12, p[1] + 4, kind, 11.5, TEXT)
+
+    y += 246 + 12
+    frame(svg, 16, y, 968, 250, "Where it sits",
+          "Anchored 12 px from the window's bottom-left corner, over the scene. A click on the panel "
+          "never selects anything behind it.")
+    wx, wy, ww, wh = 300, y + 70, 400, 170
+    svg.add(f'<rect x="{wx}" y="{wy}" width="{ww}" height="{wh}" rx="4" fill="{PAGE}" stroke="{PANEL_EDGE}"/>')
+    sv = View(svg, wx + 230, wy + 70, 3.2)
+    sv.floor(-4.8, -6.5, 24, 19.5)
+    for t in landscape():
+        draw_tower(sv, t, label=False)
+    lk = 0.42
+    legend_panel(svg, wx + 12 * lk * 1.4, wy + wh - 12 * lk * 1.4 - 337 * lk, lk)
+    svg.h = y + 250 + 16
+    return svg
+
+
+# ------------------------------------------------------------ sheet: terminals (ADR-303)
+
+UNPLACED_STUB = "#5d6873"
+STEEL = "#9aa6b2"
+CLOUD = "#8a95a0"
+
+
+def term_ink():
+    return bus_ink(bus_colour("network"))
+
+
+def ball(v, x, z, r):
+    """A faceted ball resting on the floor: a listening port."""
+    cx, cy = v.p(x, r, z)
+    big = r * v.s * 1.05
+    base = bus_colour("network")
+    v.svg.add(f'<circle cx="{num(cx, 1)}" cy="{num(cy, 1)}" r="{num(big, 1)}" fill="{lit(base, Z_LIGHT)}" '
+              f'stroke="{lit(base, EDGE_SHADE)}" stroke-width="1"/>')
+    v.svg.add(f'<circle cx="{num(cx - big * 0.25, 1)}" cy="{num(cy - big * 0.25, 1)}" r="{num(big * 0.62, 1)}" '
+              f'fill="{lit(base, TOP_LIGHT)}"/>')
+    pts = [(cx + big * 0.55 * math.cos(math.radians(30 + 60 * k)),
+            cy + big * 0.55 * math.sin(math.radians(30 + 60 * k))) for k in range(6)]
+    edge = lit(base, EDGE_SHADE)
+    v.svg.add(f'<polygon points="{" ".join(f"{num(a, 1)},{num(b, 1)}" for a, b in pts)}" fill="none" '
+              f'stroke="{edge}" stroke-width="0.8" opacity="0.7"/>')
+    d = " ".join(f"M{num(a, 1)},{num(b, 1)}L{num(cx + big * (a - cx) / (big * 0.55), 1)},"
+                 f"{num(cy + big * (b - cy) / (big * 0.55), 1)}" for a, b in pts)
+    v.svg.add(f'<path d="{d}" stroke="{edge}" stroke-width="0.8" opacity="0.7"/>')
+
+
+def dashed_box(v, x, z, w=0.8, h=1.2, d=0.8):
+    """A box drawn only in dashed edges: a peer that exists out of sight."""
+    x0, x1, z0, z1 = x - w / 2, x + w / 2, z, z + d
+    c = [(a, b, e) for a in (x0, x1) for b in (0, h) for e in (z0, z1)]
+    segs = [(c[i], c[j]) for i in range(8) for j in range(i + 1, 8)
+            if sum(1 for k in range(3) if c[i][k] != c[j][k]) == 1]
+    v.segments(segs, term_ink(), 1.6)
+    v.svg.items[-1] = v.svg.items[-1].replace("/>", ' stroke-dasharray="6 4"/>')
+
+
+def cloud(v, x, z, k=1.0):
+    """A low translucent grey cloud: sockets in a network the viewer cannot see into."""
+    for dx, dy, dz, r in ((-0.35, 0.3, 0.1, 0.38), (0.3, 0.32, -0.05, 0.4), (0.0, 0.5, 0.15, 0.42), (0.05, 0.25, 0.4, 0.32)):
+        cx, cy = v.p(x + dx * k, dy * k, z + dz * k)
+        big = r * k * v.s
+        v.svg.add(f'<ellipse cx="{num(cx, 1)}" cy="{num(cy, 1)}" rx="{num(big * 1.15, 1)}" ry="{num(big, 1)}" '
+                  f'fill="{CLOUD}" fill-opacity="0.45" stroke="#c7d0d8" stroke-opacity="0.6" stroke-width="0.8"/>')
+
+
+def cup(v, x, z):
+    """An open cup, mouth up: the listening alternative."""
+    b, t, h = 0.25, 0.55, 0.8
+    base = bus_colour("network")
+    edge = lit(base, EDGE_SHADE)
+    v.poly([(x + b, 0, z - b), (x + t, h, z - t), (x + t, h, z + t), (x + b, 0, z + b)], lit(base, X_LIGHT), edge, 0.9)
+    v.poly([(x - b, 0, z + b), (x + b, 0, z + b), (x + t, h, z + t), (x - t, h, z + t)], lit(base, Z_LIGHT), edge, 0.9)
+    v.poly([(x - t, h, z - t), (x + t, h, z - t), (x + t, h, z + t), (x - t, h, z + t)], lit(base, TOP_LIGHT * 1.6), edge, 0.9)
+    i = t - 0.12
+    v.poly([(x - i, h, z - i), (x + i, h, z - i), (x + i, h, z + i), (x - i, h, z + i)], "#05121c", edge, 0.6)
+
+
+def screen(v, x, z):
+    """A frosted screen across the stub's end: the unpaired alternative."""
+    v.poly([(x - 0.7, 0, z), (x + 0.7, 0, z), (x + 0.7, 1.4, z), (x - 0.7, 1.4, z)], "#cfe3f0", "#cfe3f0", 1.4,
+           ' fill-opacity="0.18"')
+
+
+def frosted(v, x, z, w=0.9):
+    """A frosted cube: the unplaced alternative."""
+    v.box((x, w / 2, z + w / 2), (w, w, w), CLOUD, alpha=0.3)
+
+
+def grommet(v, x, z):
+    """A framed cutout in the floor: the off-host alternative."""
+    v.poly([(x - 0.6, 0.01, z - 0.2), (x + 0.6, 0.01, z - 0.2), (x + 0.6, 0.01, z + 1.0), (x - 0.6, 0.01, z + 1.0)],
+           STEEL, lit(STEEL, EDGE_SHADE), 0.8)
+    v.poly([(x - 0.42, 0.02, z - 0.02), (x + 0.42, 0.02, z - 0.02), (x + 0.42, 0.02, z + 0.82), (x - 0.42, 0.02, z + 0.82)],
+           "#000000", lit(STEEL, EDGE_SHADE), 0.6)
+
+
+def portal(v, x, zc, wide=6.0, tall=8.0, post=0.6):
+    """The gateway: two square posts and a lintel at the landscape's +x edge."""
+    z0, z1 = zc - wide / 2, zc + wide / 2
+    v.box((x + post / 2, tall / 2, z0 + post / 2), (post, tall, post), STEEL)
+    v.box((x + post / 2, tall - post / 2, zc), (post, post, wide), STEEL)
+    v.box((x + post / 2, tall / 2, z1 - post / 2), (post, tall, post), STEEL)
+
+
+def term_tower(x=0.0, z=0.0):
+    return scene([Tower(x, z, "network", sample_map(5, 4))], REF)[0]
+
+
+def stub(v, t, dx, end, pattern="solid", colour=None):
+    """A terminal's stub out of the +z face at mid-height, down to the floor and out to `end`."""
+    face, h = t.z + t.half, t.port_y
+    x = t.x + dx
+    pts = [(x, h, face), (x, h, face + STUB), (x, LIFT, face + STUB), (x, LIFT, end)]
+    band(v, pts, colour or bus_colour("network"), pattern, rounded=False)
+
+
+def bus_out(v, t, length):
+    pts = port_out(t) + [(t.x + t.half + length, LIFT, t.z)]
+    band(v, pts, bus_colour("network"), "dots", arrows="two", rounded=False)
+
+
+def stub_offsets(n):
+    return [(i - (n - 1) / 2) * PITCH for i in range(n)]
+
+
+def context(svg, ox, oy, s, end_piece, stubs, label=None):
+    """A tower with its bus and one terminal, the terminal in front of its +z face."""
+    v = View(svg, ox, oy, s)
+    v.floor(-3.5, -2.5, 6.5, 6.0, 1.0)
+    t = term_tower()
+    end = t.half + 1.6
+    bus_out(v, t, 4.6)
+    draw_tower(v, t, label=False)
+    for off, (pattern, colour) in zip(stub_offsets(len(stubs)), stubs):
+        stub(v, t, off, end, pattern, colour)
+    end_piece(v, 0.0, end)
+    if label:
+        x, y = v.p(0.0, 0.0, end + 0.6)
+        svg.text(x, y + 30, label, 11, CAT["network"], anchor="middle")
+
+
+def closeup(svg, ox, oy, s, end_piece, stubs, z_end=1.4):
+    v = View(svg, ox, oy, s)
+    v.floor(-1.6, -0.6, 1.6, 3.4, 0.5)
+    for off, (pattern, colour) in zip(stub_offsets(len(stubs)), stubs):
+        band(v, [(off, LIFT, -0.6), (off, LIFT, z_end)], colour or bus_colour("network"), pattern, rounded=False)
+    end_piece(v, 0.0, z_end)
+
+
+def terminal_frame(svg, x, y, w, h, title, sub):
+    svg.add(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" fill="{PANEL}" stroke="{PANEL_EDGE}"/>')
+    svg.text(x + 12, y + 20, title, 13, weight="bold")
+    if sub:
+        svg.text(x + 12, y + 37, sub, 11, DIM)
+
+
+def sheet_terminals():
+    svg = Svg(1440, 1830)
+    svg.text(24, 34, "ADR-303 concept sheet: terminals for sockets without a peer", 20, weight="bold")
+    svg.text(24, 56, "Isometric, schematic. A tower of memory cards, its bus leaving the +x face (lower right), its "
+             "terminals leaving the +z face (lower left, toward the default view).", 12, DIM)
+    svg.text(24, 73, "Each row: proposed shape on the left, main alternative on the right; each panel shows the shape "
+             "in place and a close-up of the end-piece.", 12, DIM)
+
+    # -- overview: placement and the gateway
+    terminal_frame(svg, 16, 88, 1408, 412, "Overview: where terminals stand, and the gateway at the landscape's +x edge",
+                   "Local terminals stand in front of each tower's +z face. Off-host connections are ordinary network "
+                   "buses (dots, two-way marks) routed to one portal and through it.")
+    v = View(svg, 430, 240, 9.5)
+    v.floor(-6, -6, 30, 22, step=2)
+    spots = [(0, 0), (9.6, 0), (0, 13), (9.6, 13)]
+    gate_x, gate_z = 24.0, 7.0
+    towers = [term_tower(x, z) for x, z in spots]
+    colour = bus_colour("network")
+    for i, t in enumerate(towers):
+        col = t.x + 4.8
+        row = t.z + 6.5 - 0.4 * i
+        lane = gate_x - 1.2 - 0.36 * i
+        gz = gate_z - 0.6 + 0.36 * i
+        pts = [(t.x + t.half + STUB, LIFT, t.z), (col, LIFT, t.z), (col, LIFT, row), (lane, LIFT, row),
+               (lane, LIFT, gz), (gate_x + 0.6, LIFT, gz)]
+        band(v, pts, colour, "dots")
+    for t in towers:
+        bus_out(v, t, 0.0)
+        draw_tower(v, t, label=False)
+        end = t.z + t.half + 1.6
+        stub(v, t, -0.7, end, "dots")
+        ball(v, t.x - 0.7, end + 0.4, 0.4)
+        stub(v, t, 0.2, end)
+        dashed_box(v, t.x + 0.2, end)
+        stub(v, t, 1.0, end, "solid", UNPLACED_STUB)
+        cloud(v, t.x + 1.0, end + 0.4, 0.8)
+    portal(v, gate_x, gate_z)
+    gx, gy = v.p(gate_x + 0.3, 9.6, gate_z)
+    svg.text(gx, gy - 4, "off host ×37", 13, TEXT, anchor="middle")
+    gx, gy = v.p(gate_x + 0.3, 0, gate_z + 3.4)
+    svg.text(gx + 8, gy + 18, "gateway: portal 6 wide, 8 tall, one cell beyond the floor's +x edge", 11, DIM)
+    lx, ly = v.p(0, 0, 13 + 4.2)
+    svg.text(lx - 150, ly + 24, "per tower, left to right: listening, unpaired, unplaced", 11, DIM)
+
+    svg.text(1080, 150, "Count: the end-piece steps per doubling", 12, weight="bold")
+    svg.text(1080, 166, "scale 1 + 0.25 x floor(log2 n), at most 2;", 11, DIM)
+    svg.text(1080, 182, "exact count on the label, tooltip and panel", 11, DIM)
+    for sx, n, k in ((1110, "n = 1", 1.0), (1185, "n = 4", 1.5), (1280, "n = 16+", 2.0)):
+        ball(View(svg, sx, 250, 34), 0, 0, 0.4 * k)
+        svg.text(sx, 272, n, 11, DIM, anchor="middle")
+    svg.text(1080, 320, "Churn: a terminal whose class empties holds 5 s;", 11, DIM)
+    svg.text(1080, 335, "ephemeral UDP ports (32768-60999) only move \"+N\".", 11, DIM)
+    svg.text(1080, 362, "Label within 45 units, or always for the selected", 11, DIM)
+    svg.text(1080, 377, "process; via #40 callouts once they land.", 11, DIM)
+
+    net = bus_colour("network")
+    rows = [
+        ("LISTENING", "a faceted ball (UML provided interface: offers a connection)",
+         "an open cup, mouth up (a jack waiting for a plug; UML reads it as required)",
+         lambda v, x, z: ball(v, x, z + 0.4, 0.4), lambda v, x, z: cup(v, x, z + 0.55),
+         [("dots", net), ("solid", net)], "tcp/22 tcp6/22 tcp/631 local +3 · unix ×2"),
+        ("UNPAIRED", "a box in dashed edges only (drafting's hidden line: the peer exists, out of sight)",
+         "a frosted screen across the stub's end (peer behind a screen)",
+         lambda v, x, z: dashed_box(v, x, z), lambda v, x, z: screen(v, x, z),
+         [("solid", net), ("diagonal", net), ("dots", net)], "unseen ×4"),
+        ("UNPLACED", "a low grey translucent cloud (a network we cannot see into); grey plain stub, kind unknown",
+         "a frosted cube",
+         lambda v, x, z: cloud(v, x, z + 0.5), lambda v, x, z: frosted(v, x, z),
+         [("solid", UNPLACED_STUB)], "unplaced ×2"),
+    ]
+    y0 = 512
+    for name, prop, alt, p_shape, a_shape, stubs, label in rows:
+        for col, (desc, shape) in enumerate(((prop, p_shape), (alt, a_shape))):
+            x0 = 16 + col * 712
+            terminal_frame(svg, x0, y0, 696, 295, f"{name} — {'proposed' if col == 0 else 'alternative'}", desc)
+            context(svg, x0 + 270, y0 + 190, 15, shape, stubs, label if col == 0 else None)
+            closeup(svg, x0 + 545, y0 + 170, 48, shape, stubs)
+            svg.text(x0 + 545, y0 + 285, "close-up of the end-piece", 10, DIM, anchor="middle")
+        y0 += 307
+
+    terminal_frame(svg, 16, y0, 696, 295, "OFF HOST — proposed",
+                   "every off-host bus runs to the gateway and through it (see overview); close-up of the portal")
+    v = View(svg, 16 + 400, y0 + 200, 13)
+    v.floor(-10, -4, 2, 6, step=1)
+    for i in range(3):
+        band(v, [(-10, LIFT, 0.2 + i * PITCH - PITCH), (1.2, LIFT, 0.2 + i * PITCH - PITCH)], net, "dots", rounded=False)
+    portal(v, 0, 0.0)
+    x, y = v.p(0.3, 9.4, 0)
+    svg.text(x, y - 4, "off host ×37", 12, anchor="middle")
+    svg.text(16 + 470, y0 + 285, "buses enter at floor height, end flush with the portal's far side", 10, DIM, anchor="middle")
+    terminal_frame(svg, 728, y0, 696, 295, "OFF HOST — alternative",
+                   "a floor grommet beside each tower: the stub dives through a framed cutout (local, no routing)")
+    context(svg, 728 + 270, y0 + 190, 15, lambda v, x, z: grommet(v, x, z), [("dots", net)])
+    closeup(svg, 728 + 545, y0 + 170, 48, lambda v, x, z: grommet(v, x, z), [("dots", net)])
+
+    y0 += 307
+    terminal_frame(svg, 16, y0, 1408, 64, "Legend rows (legend.rs, under Buses), 10 px icons as seen from the default view", "")
+    ink = term_ink()
+    for i, name in enumerate(("listening port", "peer unseen", "unplaced socket", "off host")):
+        x, y = 60 + i * 300, y0 + 44
+        if i == 0:
+            svg.add(f'<line x1="{x - 8}" y1="{y}" x2="{x}" y2="{y}" stroke="{net}" stroke-width="3"/>'
+                    f'<circle cx="{x + 4}" cy="{y}" r="5" fill="{lit(net, TOP_LIGHT)}"/>')
+        elif i == 1:
+            svg.add(f'<rect x="{x - 4}" y="{y - 5}" width="10" height="10" fill="none" stroke="{ink}" '
+                    f'stroke-width="1.4" stroke-dasharray="3 2"/>')
+        elif i == 2:
+            svg.add(f'<ellipse cx="{x - 2}" cy="{y + 1}" rx="4" ry="3" fill="{CLOUD}" fill-opacity="0.6"/>'
+                    f'<ellipse cx="{x + 3}" cy="{y - 1}" rx="4.5" ry="3.5" fill="{CLOUD}" fill-opacity="0.6"/>')
+        else:
+            svg.add(f'<path d="M{x - 5},{y + 5} V{y - 5} H{x + 5} V{y + 5}" fill="none" stroke="{STEEL}" stroke-width="2"/>')
+        svg.text(x + 16, y + 4, name, 12)
+    return svg
+
+
+# ------------------------------------------------------------ command line
+
+GUIDE_SHEETS = {
+    "towers": sheet_towers,
+    "marks": sheet_marks,
+    "buses": sheet_buses,
+    "trunks": sheet_trunks,
+    "direction": sheet_direction,
+    "legend": sheet_legend,
+}
+OTHER_SHEETS = {"terminals": sheet_terminals}
+
+
+def destination(name):
+    if name == "terminals":
+        return ADR_DIR / "ADR-303-terminals.svg"
+    return GUIDE_DIR / f"{name}.svg"
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Draw the visual guide's sheets as SVG.",
+        epilog="With no SHEET, every guide sheet; terminals (ADR-303's concept sheet) only when named.")
+    every = {**GUIDE_SHEETS, **OTHER_SHEETS}
+    parser.add_argument("sheets", nargs="*", metavar="SHEET", help=", ".join(every))
+    parser.add_argument("--check", action="store_true",
+                        help="draw in memory and exit 1 if a file on disk is missing or differs")
+    args = parser.parse_args()
+    unknown = [n for n in args.sheets if n not in every]
+    if unknown:
+        parser.error(f"no such sheet: {', '.join(unknown)} (choose from {', '.join(every)})")
+    names = args.sheets or list(GUIDE_SHEETS)
+    stale = []
+    for name in names:
+        path = destination(name)
+        text = every[name]().render()
+        if args.check:
+            if not path.exists() or path.read_text() != text:
+                stale.append(path.relative_to(ROOT))
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        print(path.relative_to(ROOT))
+    for path in stale:
+        print(f"stale: {path} (run docs/scripts/visual-guide)", file=sys.stderr)
+    return 1 if stale else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
