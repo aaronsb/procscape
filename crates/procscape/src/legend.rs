@@ -120,6 +120,34 @@ fn inked_row(
     });
 }
 
+/// One row showing a bus's direction marks: a chevron pointing right, or two pointing apart.
+fn arrow_row(ui: &mut egui::Ui, two_way: bool, name: &str) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        let painter = ui.painter();
+        painter.rect_filled(rect, 0.0, MARK_GROUND);
+        let stroke = egui::Stroke::new(1.4, egui::Color32::from_gray(0xe8));
+        let (c, h) = (rect.center(), rect.height() * 0.3);
+        let chevron = |tip: f32, back: f32| {
+            painter.line_segment(
+                [egui::pos2(c.x + back, c.y - h), egui::pos2(c.x + tip, c.y)],
+                stroke,
+            );
+            painter.line_segment(
+                [egui::pos2(c.x + back, c.y + h), egui::pos2(c.x + tip, c.y)],
+                stroke,
+            );
+        };
+        if two_way {
+            chevron(4.0, 1.5);
+            chevron(-4.0, -1.5);
+        } else {
+            chevron(2.0, -1.5);
+        }
+        ui.label(egui::RichText::new(name).size(11.0));
+    });
+}
+
 fn show(mut contexts: EguiContexts) -> Result {
     legend(contexts.ctx_mut()?);
     Ok(())
@@ -168,6 +196,8 @@ fn legend(ctx: &egui::Context) {
                             for kind in Kind::ALL {
                                 inked_row(ui, MARK_GROUND, buses::pattern(kind), ink, kind.label());
                             }
+                            arrow_row(ui, false, "one way");
+                            arrow_row(ui, true, "both ways");
                         });
                     });
                 });

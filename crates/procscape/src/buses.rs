@@ -11,9 +11,9 @@ use bevy::{
 };
 
 use crate::{
-    faceted::{self, Faceted, Pattern},
+    faceted::{self, Arrows, Faceted, Pattern},
     palette,
-    routes::{self, Endpoint, Group, Kind, Relation, TRUNK_AT},
+    routes::{self, Endpoint, Group, Kind, Relation, Strand, TRUNK_AT},
     sweep::MeshData,
     towers::{FeedApplied, Tower},
 };
@@ -78,6 +78,17 @@ pub fn ink([r, g, b]: [u8; 3]) -> [u8; 3] {
     [r, g, b]
 }
 
+/// The direction marks a single bus of `kind` carries: a pipe's run from writer to reader,
+/// a socket's both ways, and a shared resource has none.
+#[must_use]
+pub fn arrows(kind: Kind) -> Arrows {
+    match kind {
+        Kind::Pipe => Arrows::OneWay,
+        Kind::Unix | Kind::Inet => Arrows::TwoWay,
+        Kind::Shared => Arrows::None,
+    }
+}
+
 /// The pattern a bus of `kind` is drawn with, along the band in a lighter tone of its color
 /// (see [`ink`]).
 #[must_use]
@@ -88,6 +99,23 @@ pub fn pattern(kind: Kind) -> Pattern {
         Kind::Inet => Pattern::Dots,
         Kind::Shared => Pattern::Crosshatch,
     }
+}
+
+/// Appends `strand`'s band to `data`, swept from the relation's `a` end, so its distance
+/// along rises the way a pipe's data runs.
+fn sweep(data: &mut MeshData, strand: &Strand) {
+    if !strand.reversed {
+        data.sweep(&strand.points, &strand.counts, &strand.radii);
+        return;
+    }
+    let mut points = strand.points.clone();
+    let mut counts = strand.counts.clone();
+    let mut radii = strand.radii.clone();
+    radii.resize(points.len(), 0.0);
+    points.reverse();
+    counts.reverse();
+    radii.reverse();
+    data.sweep(&points, &counts, &radii);
 }
 
 fn mesh(data: MeshData) -> Mesh {
@@ -139,18 +167,17 @@ fn follow(
     let routing = routes::route(&ends, &relations.0, style.trunk_at);
     let mut groups: HashMap<Group, MeshData> = HashMap::new();
     for strand in &routing.strands {
-        groups.entry(strand.group).or_default().sweep(
-            &strand.points,
-            &strand.counts,
-            &strand.radii,
-        );
+        sweep(groups.entry(strand.group).or_default(), strand);
     }
     for (group, data) in groups {
         commands.spawn((
             Bus,
             Mesh3d(meshes.add(mesh(data))),
             MeshMaterial3d(faceted.solid.clone()),
-            MeshTag::new(faceted::tag_value(color(group.1), pattern(group.0).bits())),
+            MeshTag::new(faceted::tag_value(
+                color(group.1),
+                pattern(group.0).bits() | arrows(group.0).bits(),
+            )),
             Transform::IDENTITY,
         ));
     }
@@ -177,6 +204,53 @@ mod tests {
     use crate::{demo, sweep};
 
     use procscape_layout::Placement;
+
+    #[test]
+    fn should_run_a_pipes_distance_along_from_writer_to_reader() {
+        let id = |pid| procscape_protocol::ProcessId {
+            pid,
+            start_ticks: u64::from(pid),
+        };
+        let end = |x: f32| Endpoint {
+            at: Vec3::new(x, 0.0, 0.0),
+            floor: 0,
+            half: 1.4,
+            top: 8.3,
+            category: 0,
+        };
+        let towers = HashMap::from([(id(1), end(0.0)), (id(2), end(14.4))]);
+        // The far end of the band, where its distance along is greatest.
+        let far_end = |a, b| {
+            let pipe = Relation {
+                a: id(a),
+                b: id(b),
+                kind: Kind::Pipe,
+            };
+            let routing = routes::route(&towers, &[pipe], TRUNK_AT);
+            let mut data = MeshData::default();
+            sweep(&mut data, &routing.strands[0]);
+            let (i, _) = data
+                .lanes
+                .iter()
+                .enumerate()
+                .max_by(|x, y| x.1[1].total_cmp(&y.1[1]))
+                .unwrap();
+            Vec3::from_array(data.positions[i]).x
+        };
+        assert!(
+            far_end(1, 2) > 7.2,
+            "1 writes, so the distance rises toward 2"
+        );
+        assert!(far_end(2, 1) < 7.2, "2 writes, so it rises toward 1");
+    }
+
+    #[test]
+    fn should_mark_direction_only_where_a_kind_has_one() {
+        assert_eq!(arrows(Kind::Pipe), Arrows::OneWay);
+        assert_eq!(arrows(Kind::Unix), Arrows::TwoWay);
+        assert_eq!(arrows(Kind::Inet), Arrows::TwoWay);
+        assert_eq!(arrows(Kind::Shared), Arrows::None);
+    }
 
     #[test]
     fn should_tint_pattern_ink_as_the_shader_does() {

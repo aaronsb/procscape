@@ -24,6 +24,10 @@
 // pattern also changes phase where a band leaves its trunk. Either way it is inked in a
 // lighter tone of the bus's own color. Narrow faces and caps carry zero lanes and no
 // pattern.
+//
+// Bits 29-30 of a bus's tag pick its direction marks (faceted.rs `Arrows`): chevrons along a
+// single band, pointing the way its distance along rises, in a pale tone of the bus's
+// color on ground cleared of its pattern; a trunk carries none.
 
 import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
@@ -48,6 +52,16 @@ var<uniform> facets: Facets;
 const HIDE_BOTTOM: u32 = 1u << 24u;
 const HIDE_TOP: u32 = 1u << 25u;
 const PATTERN_SHIFT: u32 = 26u;
+const ARROWS_SHIFT: u32 = 29u;
+// One direction mark per this many band widths along a band.
+const ARROW_PERIOD: f32 = 4.0;
+// How far a chevron's arms sweep back per band width across, their half thickness, the
+// half width of the clear ground around them, and how far each head of a two-way mark sits
+// from its centre, all in band widths.
+const ARROW_SWEEP: f32 = 0.7;
+const ARROW_HALF: f32 = 0.11;
+const ARROW_CLEAR: f32 = 0.26;
+const ARROW_GAP: f32 = 0.6;
 // One repeat of a pattern, in world units.
 const PERIOD: f32 = 0.4;
 // Half the width of a stripe, and the radius of a dot, as fractions of a repeat.
@@ -59,8 +73,10 @@ const PATTERN_PX: f32 = 6.0;
 // Each pattern's ink as sRGB bytes, indexed by pattern, as in faceted.rs `Pattern::ink`.
 const INKS: array<vec3<f32>, 5> = array<vec3<f32>, 5>(vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(255.0, 176.0, 32.0), vec3<f32>(242.0, 242.0, 242.0), vec3<f32>(255.0, 64.0, 96.0), vec3<f32>(159.0, 232.0, 255.0));
 const FAR: f32 = 1e6;
-// How far a bus's pattern ink is drawn from its color toward white, as buses.rs `TINT`.
+// How far a bus's pattern ink is drawn from its color toward white, as buses.rs `TINT`,
+// and how far its direction marks are.
 const BUS_TINT: f32 = 0.35;
+const ARROW_TINT: f32 = 0.8;
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     let low = c / 12.92;
@@ -105,6 +121,24 @@ fn pattern_coverage(kind: u32, q: vec2<f32>, fw: vec2<f32>) -> f32 {
         }
         default: {
             return 0.0;
+        }
+    }
+}
+
+// How far this point lies from the nearest direction mark's centre line, at `p` in band
+// widths: across from the band's centre line, and along the band.
+fn arrow_distance(arrows: u32, p: vec2<f32>) -> f32 {
+    let t = (fract(p.y / ARROW_PERIOD + 0.5) - 0.5) * ARROW_PERIOD;
+    let back = ARROW_SWEEP * abs(p.x);
+    switch arrows {
+        case 1u: {
+            return abs(t + back);
+        }
+        case 2u: {
+            return min(abs(t - ARROW_GAP + back), abs(t + ARROW_GAP - back));
+        }
+        default: {
+            return FAR;
         }
     }
 }
@@ -164,6 +198,21 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let lane_half = clamp(0.25 / lane_px, 0.35, facets.edge_px * 0.5);
     let ruled = select(0.0, 1.0, lanes > 1.5)
         * (1.0 - smoothstep(lane_half - 0.5, lane_half + 0.5, lane_d));
+    // Direction marks on a single band, on ground cleared of the pattern, fading out with
+    // distance as a pattern does.
+    var marked = 0.0;
+    var cleared = 0.0;
+    @if(VERTEX_UVS_B) {
+        let p = vec2<f32>(in.uv.x - 0.5, in.uv_b.y);
+        let pw = fwidth(p);
+        let aa = max(0.5 * (pw.x + pw.y), 1e-5);
+        let mark_px = 1.0 / max(max(pw.x, pw.y), 1e-6);
+        let single = select(0.0, 1.0, lanes > 0.5 && lanes < 1.5)
+            * smoothstep(PATTERN_PX * 0.5, PATTERN_PX, mark_px);
+        let d = arrow_distance((tag >> ARROWS_SHIFT) & 3u, p);
+        marked = (1.0 - smoothstep(ARROW_HALF - aa, ARROW_HALF + aa, d)) * single;
+        cleared = (1.0 - smoothstep(ARROW_CLEAR - aa, ARROW_CLEAR + aa, d)) * single;
+    }
     let edge = max(max(edge_across, edge_up), ruled);
 
     // The pattern stops short of the darkened edges, so they stay one clean line.
@@ -179,12 +228,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let repeat_px = 1.0 / max(max(fw.x, fw.y), 1e-6);
     let shown = smoothstep(PATTERN_PX * 0.5, PATTERN_PX, repeat_px) * patterned;
     let kind = (tag >> PATTERN_SHIFT) & 7u;
-    let coverage = pattern_coverage(kind, q, fw) * shown * (1.0 - edge);
+    let coverage = pattern_coverage(kind, q, fw) * shown * (1.0 - max(edge, cleared));
     var pattern_ink = ink(kind);
     @if(VERTEX_UVS_B) {
         pattern_ink = mix(base, vec3<f32>(1.0), BUS_TINT);
     }
-    let face = mix(base, pattern_ink, coverage);
+    let marks = marked * (1.0 - edge);
+    let face = mix(mix(base, pattern_ink, coverage), mix(base, vec3<f32>(1.0), ARROW_TINT), marks);
     pbr_input.material.base_color = vec4<f32>(face, pbr_input.material.base_color.a);
 
     var out: FragmentOutput;

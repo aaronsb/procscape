@@ -62,9 +62,9 @@ impl Kind {
 /// A connection between two processes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Relation {
-    /// One end.
+    /// One end; for a pipe, the writer.
     pub a: ProcessId,
-    /// The other end.
+    /// The other end; for a pipe, the reader.
     pub b: ProcessId,
     /// What connects them.
     pub kind: Kind,
@@ -99,6 +99,9 @@ pub struct Strand {
     /// The radius to round each point's corner with, or zero for the default: buses
     /// turning together get nested radii so their bends never cut into one another.
     pub radii: Vec<f32>,
+    /// Whether the relation's `a` is the other end, so a pipe's data runs against the
+    /// points' order.
+    pub reversed: bool,
     /// Its kind and category.
     pub group: Group,
 }
@@ -172,12 +175,13 @@ struct End {
     side: f32,
 }
 
-/// One route: its two ends and its group.
+/// One route: its two ends, its group, and whether the relation runs from `b` to `a`.
 #[derive(Clone, Copy, Debug)]
 struct Route {
     a: End,
     b: End,
     group: Group,
+    reversed: bool,
 }
 
 /// One routing pass: the oriented routes, their ports, and every tray's lanes.
@@ -216,6 +220,7 @@ impl<'a> Plan<'a> {
                         side: -1.0,
                     },
                     group: (r.kind, towers[&a].category),
+                    reversed: a != r.a,
                 }
             })
             .collect();
@@ -399,6 +404,7 @@ impl<'a> Plan<'a> {
             radii: Vec::new(),
             points,
             group: r.group,
+            reversed: r.reversed,
         }
     }
 
@@ -568,7 +574,12 @@ mod tests {
         let towers = HashMap::from([(id(1), tower(0.0, 0.0)), (id(2), tower(28.8, 39.0))]);
         let there = route(&towers, &[unix(1, 2)], TRUNK_AT);
         let back = route(&towers, &[unix(2, 1)], TRUNK_AT);
-        assert_eq!(there.strands, back.strands);
+        assert_eq!(there.strands[0].points, back.strands[0].points);
+        assert_eq!(
+            (there.strands[0].reversed, back.strands[0].reversed),
+            (false, true),
+            "only the way the relation runs differs"
+        );
         sound(&there);
     }
 

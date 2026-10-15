@@ -93,6 +93,36 @@ impl Pattern {
     }
 }
 
+/// Where a bus's [`Arrows`] sit in its tag.
+const ARROWS_SHIFT: u32 = 29;
+
+/// Marks along a single band showing which way its data runs: toward the end its distance
+/// along rises to (SPEC §9). They are drawn in a pale tone of the bus's color, one every
+/// few band widths, and not on trunks, whose buses may run either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Arrows {
+    /// No marks: the relation has no direction.
+    #[default]
+    None,
+    /// Chevrons pointing the way the data runs.
+    OneWay,
+    /// Pairs of chevrons pointing apart: data runs both ways.
+    TwoWay,
+}
+
+impl Arrows {
+    /// The marks' bits in a tag; `faceted.wesl` reads them with the same numbering.
+    #[must_use]
+    pub fn bits(self) -> u32 {
+        let index = match self {
+            Self::None => 0,
+            Self::OneWay => 1,
+            Self::TwoWay => 2,
+        };
+        index << ARROWS_SHIFT
+    }
+}
+
 /// The tag value for a box of sRGB color `rgb` with edge `flags`.
 #[must_use]
 pub fn tag_value([r, g, b]: [u8; 3], flags: u32) -> u32 {
@@ -251,6 +281,19 @@ mod tests {
     }
 
     #[test]
+    fn should_keep_arrow_bits_apart_from_everything_else_in_the_tag() {
+        let taken = 0xff_ffff | HIDE_BOTTOM | HIDE_TOP | Pattern::Vertical.bits() | 7 << 26;
+        for (i, a) in [Arrows::None, Arrows::OneWay, Arrows::TwoWay]
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(a.bits() & taken, 0, "{a:?}");
+            assert_eq!(a.bits() >> ARROWS_SHIFT, u32::try_from(i).unwrap(), "{a:?}");
+            assert!(a.bits() >> ARROWS_SHIFT < 4, "fits the shader's two bits");
+        }
+    }
+
+    #[test]
     fn should_match_the_shader_on_the_pattern_bits_and_inks() {
         let shader = include_str!("faceted.wesl");
         let inks = [
@@ -276,6 +319,11 @@ mod tests {
             "return vec2<f32>(-sign(normal.x) * offset.z, offset.y);".to_owned(),
             "return vec2<f32>(sign(normal.z) * offset.x, offset.y);".to_owned(),
             "face_plane(in.world_position.xyz - centre, in.world_normal)".to_owned(),
+            format!("const ARROWS_SHIFT: u32 = {ARROWS_SHIFT}u;"),
+            "case 1u: {\n            return abs(t + back);".to_owned(),
+            "case 2u: {\n            return min(abs(t - ARROW_GAP + back), abs(t + ARROW_GAP - back));"
+                .to_owned(),
+            "arrow_distance((tag >> ARROWS_SHIFT) & 3u, p)".to_owned(),
             // A single band's pattern centres on its centre line.
             "q = select(q, vec2<f32>(in.uv.x - 0.5, in.uv_b.y), lanes < 1.5);".to_owned(),
         ] {
