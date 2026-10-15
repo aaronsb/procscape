@@ -198,16 +198,18 @@ The look is an old mainframe's racks of memory cards, stacked and stylized, neve
 - One label per hull: `family ×N`. Members show their own labels only when the camera is close (< 45) or they are selected.
 - Members are ordered by PID and step through a narrow brightness ramp so identical towers read as a sequence: from colors scaled a sixth toward black to colors mixed a sixth toward white, evenly. Mixing toward white never clips a bright channel, so every member keeps its category's hue.
 
-## 9. Connections: buses beneath the floor
+## 9. Connections: buses in floor trays
 
-- Each peer connection leaves its tower face sideways into the nearest gap corner (offset half a pitch in x and y), drops to a bus band beneath the lower endpoint's floor (6 to ~9.3 below it, above any roofs on the floor below), runs along x then y through the gaps, and rises into the far corner.
-- **Lanes:** each category gets its own height in the band (step 0.3) and a sideways shift (0.3) so adjacent bundles sit side by side.
-- **Bundling:** runs sharing a lane merge into one bus section whose thickness grows with traffic (≈ 0.06 + 0.025·√n, capped at 0.3); color is the dominant category.
-- **Rounded corners:** every bend is a short arc (radius ≤ 1.5, three segments) so a line leaving a bus visibly peels off; coincident corner pieces of bundled lines merge.
-- **Orientation:** a route is computed from the endpoint on the +x face so a reversed relation follows the same path backwards.
-- Routes are cached per relation and recomputed only when an endpoint moves.
-- Connections without a peer get a short stub; shared and candidate relations draw thin and muted.
-- **New:** the bus band sits on visible floor surfaces; bundles tint the floor beneath them in their category color.
+Every relation is drawn at all times, quiet enough to read as infrastructure under the towers (ADR-301).
+
+- **A bus is one swept band:** a cross-section 0.1 high and 0.3 wide, wide side horizontal, swept along one centreline from port to port, so it has no joints and never twists. Its color is its category's, drawn toward the floor; kinds differ by shade until their patterns are drawn.
+- **Ports:** a bus plugs into its tower perpendicular to the face of the tower's selection box, at mid-height, and bends flatwise down to the floor. A face's ports start at its middle and spread out as needed, one bundle per kind and category, ordered by the direction their routes head.
+- **Paths:** a route leaves the +x face of its lower-identity endpoint and enters the −x face of the other, so a reversed relation follows the same path. It runs in the column tray beside the first tower, along a row tray, and in the column tray beside the second: at most four turns on the floor. A route to another floor climbs a riser beside the upper endpoint.
+- **Trays:** each floor's trays run along the gaps between columns and rows of cells, their edges drawn as faint rails. Within a tray, bands lie in lanes ordered by kind (unix socket, pipe, network, shared) and then category; buses of one kind and category on overlapping stretches share a lane, side by side. Parallel trays that would run into each other are laid out as one.
+- **Trunks:** a group sharing a port or a lane collapses into a trunk once it reaches the trunk threshold (8 by default, `--trunk-at N`): one centreline, twice a band's thickness, ruled by the shader into one lane per bus at any distance. A bus leaves a trunk where its way parts, and the trunk narrows behind it.
+- **Bends:** turns on the floor are in-plane bends (centreline radius 0.5), climbs are flatwise bends (radius 0.2); buses turning together nest about one centre, or share one radius where the legs are too short.
+- **Crossings:** where two bands cross on one plane, the one running in depth hops over the other with 0.15 clear.
+- Routes are recomputed as a global pass when a tower or a relation changes. The demo supplies synthetic relations until the collector reports them.
 
 ## 10. Light pipes
 
