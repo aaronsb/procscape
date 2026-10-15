@@ -4888,6 +4888,7 @@ dependencies = [
  "clap",
  "procscape-layout",
  "procscape-protocol",
+ "rustix 1.1.5",
 ]
 
 [[package]]
@@ -4895,6 +4896,7 @@ name = "procscape-collector"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "libc",
  "procscape-protocol",
  "rustix 1.1.5",
 ]

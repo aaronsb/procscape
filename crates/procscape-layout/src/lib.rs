@@ -9,6 +9,7 @@
 //! Coordinates follow the spec: `x` across, `y` in depth (children toward `+y`), and a
 //! floor index; the viewer maps them into its own axes. Positions are tower centres.
 
+#![forbid(unsafe_code)]
 // Geometry turns counts and indices into f32 positions throughout.
 #![allow(clippy::cast_precision_loss)]
 

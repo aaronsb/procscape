@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Fails unless unsafe code appears at exactly the two sites ADR-402's restricted peer needs,
+# which the operator allowed (PR for #81):
+#   - close_range in the collector's launch child (fn close_from_4);
+#   - adopting the inherited socket pair in the viewer (fn take).
+# The workspace denies unsafe_code, so any other site needs an `allow(unsafe_code)`; this
+# check refuses one anywhere else, any `unsafe` block, fn, impl or extern outside those two
+# functions, and a weakened lint. Usage: scripts/check-unsafe (run by `make lint`).
+set -euo pipefail
+cd "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+expected=$'crates/procscape-collector/src/launch/child.rs close_from_4\ncrates/procscape/src/peer.rs take'
+fail=0
+complain() { echo "check-unsafe: $*" >&2; fail=1; }
+
+mapfile -t sources < <(find crates -name '*.rs' -not -path '*/target/*' | sort)
+(( ${#sources[@]} > 0 )) || { echo "check-unsafe: no Rust sources found" >&2; exit 1; }
+
+# Each allow of unsafe_code and the function it governs: the next `fn` after it.
+allowed=$(awk '
+    FNR == 1 { pending = 0 }
+    /^[[:space:]]*\/\// { next }
+    /allow\([^)]*unsafe_code/ { pending = 1; at = FNR; next }
+    pending && match($0, /fn [A-Za-z0-9_]+/) {
+        print FILENAME " " substr($0, RSTART + 3, RLENGTH - 3); pending = 0; next
+    }
+    pending && /^[[:space:]]*(pub|mod|impl|struct|enum|use|static|const)/ {
+        print FILENAME " <not a fn, line " at ">"; pending = 0
+    }
+' "${sources[@]}" | sort)
+if [[ "$allowed" != "$expected" ]]; then
+    complain "allow(unsafe_code) must govern exactly these functions:"
+    echo "$expected" | sed 's/^/    /' >&2
+    echo "  found:" >&2
+    echo "${allowed:-    (none)}" | sed 's/^/    /' >&2
+fi
+
+# Every unsafe block, fn, impl or extern, by the function it sits in.
+uses=$(awk '
+    FNR == 1 { current = "" }
+    /^[[:space:]]*\/\// { next }
+    match($0, /fn [A-Za-z0-9_]+/) { current = substr($0, RSTART + 3, RLENGTH - 3) }
+    /(^|[^A-Za-z0-9_])unsafe[[:space:]]*(\{|fn[[:space:]]|impl[[:space:]<]|extern[[:space:]])/ {
+        print FILENAME " " current
+    }
+' "${sources[@]}" | sort)
+if [[ "$uses" != "$expected" ]]; then
+    complain "unsafe code must appear once in each allowed function:"
+    echo "  found:" >&2
+    echo "${uses:-    (none)}" | sed 's/^/    /' >&2
+fi
+
+# The lint stays denied for the workspace and forbidden where nothing needs it.
+grep -qE '^unsafe_code = "deny"$' Cargo.toml \
+    || complain 'Cargo.toml must set unsafe_code = "deny" under [workspace.lints.rust]'
+for root in crates/procscape-protocol/src/lib.rs crates/procscape-layout/src/lib.rs; do
+    grep -q '^#!\[forbid(unsafe_code)\]' "$root" || complain "$root must forbid unsafe_code"
+done
+for manifest in crates/*/Cargo.toml; do
+    grep -qE '^\[lints\]' "$manifest" && grep -A1 -E '^\[lints\]' "$manifest" | grep -q '^workspace = true$' \
+        || complain "$manifest must take the workspace's lints"
+done
+
+if (( fail )); then
+    exit 1
+fi
+echo "check-unsafe: ${#sources[@]} sources; unsafe only in close_from_4 and take"

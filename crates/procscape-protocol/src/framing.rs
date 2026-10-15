@@ -76,7 +76,7 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ClientFrame, PROTOCOL_VERSION, ProcessId, ServerFrame};
+    use crate::{ClientFrame, PROTOCOL_VERSION, PeerRule, ProcessId, ServerFrame};
 
     #[test]
     fn should_round_trip_frames_in_sequence() {
@@ -86,6 +86,8 @@ mod tests {
             version: PROTOCOL_VERSION,
             collector_pid: 42,
             raw_addresses: false,
+            peer: PeerRule::CodeRequired,
+            privileged: true,
         };
         let focus = ClientFrame::Focus(Some(ProcessId {
             pid: 7,
@@ -124,12 +126,15 @@ mod tests {
     fn should_keep_hello_as_the_first_variant() {
         let mut wire = Vec::new();
         let hello = ServerFrame::Hello {
-            version: 3,
+            version: 4,
             collector_pid: 1,
             raw_addresses: true,
+            peer: PeerRule::Launched,
+            privileged: false,
         };
         write_frame(&mut wire, &hello, &mut Vec::new()).unwrap();
-        // Discriminant 0, then version and pid as one-byte varints, then the flag.
-        assert_eq!(&wire[4..], &[0, 3, 1, 1]);
+        // Discriminant 0, then version and pid as one-byte varints, the flag, the rule, and
+        // whether the run is privileged.
+        assert_eq!(&wire[4..], &[0, 4, 1, 1, 1, 0]);
     }
 }

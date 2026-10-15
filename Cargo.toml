@@ -19,13 +19,19 @@ procscape-protocol = { path = "crates/procscape-protocol" }
 procscape-layout = { path = "crates/procscape-layout" }
 serde = { version = "1.0.229", features = ["derive"] }
 postcard = { version = "1.1.3", features = ["use-std"] }
-rustix = { version = "1.1.5", features = ["net", "fs", "process", "param"] }
+rustix = { version = "1.1.5", features = ["net", "fs", "process", "param", "thread", "rand", "termios", "stdio"] }
+# Only for close_range(2), which rustix does not offer (ADR-402; see scripts/check-unsafe).
+libc = "0.2.190"
 bevy = "0.20.0"
 bevy_egui = "0.43.1"
 clap = { version = "4.6.7", features = ["derive"] }
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# Denied, not forbidden, for exactly two audited sites that ADR-402's restricted peer
+# needs: close_range in the collector's launch child and adopting the inherited
+# descriptor in the viewer. scripts/check-unsafe (make lint) refuses any other site; the
+# protocol and layout crates forbid unsafe code outright.
+unsafe_code = "deny"
 missing_docs = "warn"
 
 [workspace.lints.clippy]
