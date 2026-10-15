@@ -128,6 +128,64 @@ fn should_show_a_terminal_only_what_the_last_scan_read_of_its_class() {
 }
 
 #[test]
+fn should_say_none_were_in_the_last_scan_only_where_it_read_the_descriptors() {
+    let held = |s: Sockets| terminal_text(&s, Class::Unpaired, 3).1;
+    let ends = |fds: FdState| Ends {
+        fds,
+        ..Ends::default()
+    };
+    assert_eq!(
+        held(Sockets::new(ends(FdState::Read), [])),
+        [
+            "Descriptors read in the last scan.",
+            "None in the last scan: its end-piece holds its last count, 3, for up to 5 s."
+        ]
+    );
+    assert_eq!(
+        held(Sockets::new(ends(FdState::Cut), [])),
+        [
+            "Descriptors cut at the collector's limit: counts may be short.",
+            "None in the last scan: its end-piece holds its last count, 3, for up to 5 s."
+        ]
+    );
+    assert_eq!(
+        held(Sockets::new(ends(FdState::NotYetRead), [])),
+        [
+            "Descriptors not yet read: the collector has not scanned it since it started or changed.",
+            "Its end-piece holds its last count, 3, for up to 5 s."
+        ]
+    );
+    assert_eq!(
+        held(Sockets::new(ends(FdState::Unreadable), [])),
+        [
+            "Descriptors unreadable: none of its sockets are known.",
+            "Its end-piece holds its last count, 3, for up to 5 s."
+        ]
+    );
+    // Under --conceal the collector sends no ends, so their state reads as the default.
+    assert_eq!(
+        held(Sockets {
+            concealed: true,
+            ..Sockets::new(ends(FdState::Read), [])
+        }),
+        [
+            "Another user's process: its sockets are not read under --conceal.",
+            "Its end-piece holds its last count, 3, for up to 5 s."
+        ]
+    );
+    assert_eq!(
+        held(Sockets {
+            unreported: true,
+            ..Sockets::new(ends(FdState::Read), [])
+        }),
+        [
+            "No sockets reported. Under --conceal that means either nothing to report, or a process that isn't wholly yours (another user, a sandbox, setgid or capabilities) whose sockets were not read.",
+            "Its end-piece holds its last count, 3, for up to 5 s."
+        ]
+    );
+}
+
+#[test]
 fn should_say_another_users_process_is_not_read_under_conceal() {
     let concealed = Sockets {
         concealed: true,

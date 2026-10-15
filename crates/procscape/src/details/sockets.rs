@@ -149,6 +149,12 @@ const UNPLACED: &str =
 const TABLES_CUT: &str =
     "Its namespace's TCP and UDP tables were cut: network counts may be short.";
 
+/// Whether the collector read the process's descriptors in its last scan, in full or up to
+/// its limit, so that a class it found none of is known to have been empty.
+fn descriptors_read(s: &Sockets) -> bool {
+    !s.concealed && !s.unreported && matches!(s.ends.fds, FdState::Read | FdState::Cut)
+}
+
 /// Whether, and how far, the collector read a process's sockets.
 fn read(s: &Sockets) -> &'static str {
     if s.concealed {
@@ -189,7 +195,8 @@ fn notes(s: &Sockets) -> Vec<String> {
 /// A terminal's section: its count in the last scan and by kind, and what the section's notes
 /// say about its class, in order. `drawn` is the count its end-piece stands for: a class that
 /// empties holds its last count a while (ADR-303 decision 6), and the section says so rather
-/// than show a count the collector no longer reports.
+/// than show a count the collector no longer reports. It says the last scan found none only
+/// where that scan read the descriptors; otherwise it says only that the count is held.
 fn terminal_text(
     s: &Sockets,
     class: Class,
@@ -205,9 +212,13 @@ fn terminal_text(
                 rows.push(("By kind", kinds));
             }
         }
-        None => out.push(format!(
-            "None in the last scan: its end-piece holds its last count, {drawn}, for up to {LINGER_SECONDS} s."
-        )),
+        None => out.push(if descriptors_read(s) {
+            format!(
+                "None in the last scan: its end-piece holds its last count, {drawn}, for up to {LINGER_SECONDS} s."
+            )
+        } else {
+            format!("Its end-piece holds its last count, {drawn}, for up to {LINGER_SECONDS} s.")
+        }),
     }
     let present = !rows.is_empty();
     match class {
