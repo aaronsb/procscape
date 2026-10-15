@@ -39,7 +39,10 @@ considered:
     said: "Provisionally float by default. 'Consistently when inspecting objects' reads as one kind of panel for every object, so the process's details should float beside their tower as the terminal's panel does; nothing quoted says where a docked panel belongs or which default the operator prefers, so keeping docking one key away leaves that choice open to the operator."
     via: implementing agent (claude) as advisor during the operator's overnight /goal run, 2026-10-15, judging the operator's quoted intent
     covers: [dock]
-status: proposed
+  - operator: aaronsb
+    said: "lets accept adr-311. I like the visual layout proposed in the image. adr-402 captures what we discussed and my intentions. adr-309 is also accepted"
+    via: session message after reading ADR-311, ADR-402 and the concept sheet
+status: accepted
 date: 2026-10-15
 deciders:
   - aaronsb

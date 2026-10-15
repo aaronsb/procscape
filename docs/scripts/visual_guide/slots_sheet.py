@@ -1,7 +1,7 @@
 """ADR-311's concept sheet: the inspector's three panel slots open at once. The process's
 panel; the memory panel, a part's panel, stacked under it and tied to it, with its own hairline
 to one stripe; and the bus panel, an independent object's panel standing alone beside the bus,
-which turns the selection colour along its whole route. Proposed, not built: the values not
+which turns the selection colour along its whole route. Accepted, not built: the values not
 mirrored from the viewer are the record's."""
 
 from .values import (
@@ -16,7 +16,7 @@ from .draw import Route, draw_scene, draw_tower
 from .kit import REF, rows_layout
 from .inspector_sheet import INK, K, PROCESS_ROWS, WINDOW, hairline, landing, outline_of, panel
 
-# The record's proposed values (ADR-311), not yet in the viewer.
+# The record's values (ADR-311), not yet in the viewer.
 PICK_PX = 6.0      # the least height a stripe or band picks across on screen, in logical pixels
 STACK_GAP = INSPECT_CLEAR  # between stacked panels: the inspector's clear space, 8 px
 WINDOW_BYTES = 128  # the contents window (ADR-402)
@@ -267,10 +267,10 @@ def dock_row(svg, y):
 
 def sheet_slots():
     svg = Svg(1000, 2000)
-    header(svg, "ADR-311: the inspector's panel slots (proposed)", [
+    header(svg, "ADR-311: the inspector's panel slots (accepted)", [
         "The inspector holds one panel per slot: the process; a memory slice, a part of the process, whose "
         "panel ties to the process's; and a bus, independent of the process, whose panel stands alone.",
-        "Proposed, not built. Hairline, panel and placement measures are ADR-309's as the viewer draws them; "
+        "Accepted, not built yet. Hairline, panel and placement measures are ADR-309's as the viewer draws them; "
         f"the {g(PICK_PX)} px pick band, the stacking, the slots and the contents window are ADR-311's and "
         "ADR-402's."])
     all_frame(svg, 134)

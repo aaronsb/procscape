@@ -63,7 +63,13 @@ considered:
     said: "The user's launched viewer only (Recommended)"
     via: "session question 'When the collector runs as root, the peer is restricted to \"the user\". Which do you mean?'; chosen option's description: 'Only the viewer started alongside the root collector can connect (socket pair or per-launch secret). Other processes running as you — a browser, an extension — cannot reach root's view.'; rejected: 'Any process running as the user' ('Any process with your uid may connect (today's socket check). Simpler, but anything in your session can then read what root sees, memory included.'); option labels were agent-written"
     covers: [peer]
-status: proposed
+  - operator: aaronsb
+    said: "adr-402 captures what we discussed and my intentions"
+    via: session message after reading the record
+  - operator: aaronsb
+    said: "Accept it now"
+    via: "session question 'should I accept it now along with ADR-311, or keep it proposed until its implementation and security review?'; rejected: 'Approve content, keep proposed'; option labels were agent-written"
+status: accepted
 date: 2026-10-15
 deciders:
   - aaronsb
