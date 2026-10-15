@@ -33,7 +33,7 @@ _Layout, rendering, interaction_
 | [ADR-308](./viewer/ADR-308-the-strata-frame-marks-each-stratum-s-level-empty-until-its-objects-are-drawn.md) | The strata frame marks each stratum's level, empty until its objects are drawn | proposed |
 | [ADR-309](./viewer/ADR-309-a-selected-object-s-panel-follows-it-tied-to-its-geometry-by-a-hairline.md) | A selected object's panel follows it, tied to its geometry by a hairline | accepted |
 | [ADR-311](./viewer/ADR-311-inspector-panels-hold-a-slot-per-kind-a-part-s-panel-ties-to-its-parent-s-an-independent-object-s-stands-alone.md) | Inspector panels hold a slot per kind: a part's panel ties to its parent's, an independent object's stands alone | accepted |
-| [ADR-312](./viewer/ADR-312-camera-moves-name-a-desired-pose-and-one-pursuer-eases-the-camera-toward-it.md) | Camera moves name a desired pose and one pursuer eases the camera toward it | proposed |
+| [ADR-312](./viewer/ADR-312-camera-moves-name-a-desired-pose-for-one-pursuer-and-an-inspection-walk-moves-the-selection-along-relations.md) | Camera moves name a desired pose for one pursuer, and an inspection walk moves the selection along relations | proposed |
 
 ## Security
 _Privilege, exposure of other users' data, the local socket_

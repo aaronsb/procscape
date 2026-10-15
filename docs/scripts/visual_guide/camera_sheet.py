@@ -8,15 +8,17 @@ import math
 from .values import CAT, DIM, FLOOR_HEIGHT, GRID, LEADER, LIFT, PANEL_EDGE, SELECTION, STUB, TEXT, TOP_LIGHT
 from .colour import bus_colour, bus_ink, lit
 from .svg import Svg, View, frame, header, num
-from .model import Tower, at, port_in, round_corners, sample_map, scene, via_trays
+from .model import Tower, at, hump, port_in, round_corners, sample_map, scene, via_trays
 from .draw import band, draw_tower
 from .kit import REF
 from . import camera_follow as cf
+from .walk_sheet import walk_panel
 
 EYE = "#f0f0f0"
 AHEAD_RAY = "#8be9fd"
 GOAL_RAY = "#ffb020"
 PAD = "#ff7a7a"
+RAIL = "#c792ea"
 
 
 def towers():
@@ -25,7 +27,10 @@ def towers():
 
 
 def route(a, b):
-    return round_corners(via_trays(a, b, [(a.x + 4.8, 0), (a.x + 4.8, 6.5), (b.x - 4.8, 6.5), (b.x - 4.8, b.z)]))
+    """The drawn centreline: the routed corners with a hop over a crossing on the first run along
+    z, each level turn rounded as the sweep rounds it."""
+    legs = [(a.x + 4.8, 0), (a.x + 4.8, 6.5), (b.x - 4.8, 6.5), (b.x - 4.8, b.z)]
+    return round_corners(hump(via_trays(a, b, legs), 3.25, 0.3))
 
 
 def centre(t, ground=0.0):
@@ -137,13 +142,15 @@ def plan_panel(svg, y0):
           f"(amber). Simulated under a fixed 1/60 s step at {cf.FOLLOW_SPEED:g} units/s.", sub_width=1380)
     a, b = towers()
     pts = route(a, b)
-    path = cf.Path(pts)
+    rail = cf.rail(pts)
+    path = cf.Path(rail)
     goal = centre(b)
     frames = cf.simulate(path, goal, s0=4.0)
     pl = Plan(svg, 480, y0 + 192, 22)
     pl.floor(-8.5, -4.0, 17.5, 17.5)
     pl.polyline([(q[0], q[2]) for q in pts], bus_colour("network"), 0.3 * pl.s)
     pl.polyline([(q[0], q[2]) for q in pts], bus_ink(bus_colour("network")), 1, ' stroke-dasharray="2 6"')
+    pl.polyline([(q[0], q[2]) for q in rail], RAIL, 1.6)
     for t in (a, b):
         pl.tower(t)
     pl.polyline([(f[2][0], f[2][2]) for f in frames], EYE, 1.4, ' stroke-opacity="0.7"')
@@ -162,13 +169,20 @@ def plan_panel(svg, y0):
         ("look toward a point 6 ahead", AHEAD_RAY),
         ("look toward the destination's centre", GOAL_RAY),
         ("the blend the camera looks along", SELECTION),
+        ("the camera rail beside the strand", RAIL),
     ]
     for i, (s_, c) in enumerate(lines):
-        yy = y0 + 470 + i * 20
+        yy = y0 + 420 + i * 20
         svg.add(f'<line x1="40" y1="{yy - 4}" x2="70" y2="{yy - 4}" stroke="{c}" stroke-width="2"/>')
         svg.text(78, yy, s_, 11, DIM)
-    svg.para(40, y0 + 565, f"At this speed the corners need no padding: the look turns before them, and the yaw "
-             f"error never passes {round(worst)}° (padding starts at 45°).", 330, 11, DIM)
+    dev = max(cf.to_polyline(q, pts) for q in rail)
+    eye_drawn = cf.turning([f[2] for f in cf.simulate(cf.Path(pts), goal, s0=4.0)], 0.25)
+    eye_rail = cf.turning([f[2] for f in frames], 0.25)
+    svg.para(40, y0 + 530, f"Rail: the drawn centreline's points thinned to {cf.RAIL_SPACING:g} apart, a "
+             f"centripetal Catmull-Rom through them, at most {dev:.2f} off the centreline (bound {cf.RAIL_SLACK:g}). "
+             f"The eye's path turns at most {eye_rail:.2f} rad per unit, against {eye_drawn:.2f} riding the drawn "
+             f"line. Corners need no padding at this speed: the yaw error stays under {round(worst)}°.",
+             400, 11, DIM)
     plot(svg, 1020, y0 + 120, 360, 150, "Look weight toward the destination",
          (40.0, 0.0), cf.look_weight, "path left to run (units)", "weight: 0 = along the bus, 1 = at the destination",
          marks=((cf.NEAR_RUN, "two cells"),), xticks=((40, "40"), (24, "24"), (12, "12"), (0, "0")),
@@ -190,7 +204,8 @@ def side_panel(svg, y0):
     pts = [(2.1, port, 0), (2.1 + STUB, port, 0), (2.5, LIFT, 0), (8.0, LIFT, 0), (8.3, 0.55, 0), (9.0, 0.55, 0),
            (9.3, LIFT, 0), (14.0, LIFT, 0), (14.0 + 4 / math.tan(math.radians(30)), 4 + LIFT, 0), (27.0, 4 + LIFT, 0),
            (27.0, up + LIFT, 0), (32.6, up + LIFT, 0), (32.6, up + port, 0), (33.0, up + port, 0)]
-    path = cf.Path(pts)
+    rail = cf.rail(pts)
+    path = cf.Path(rail)
     goal = (35.1, up + 2.3, 0)
     frames = cf.simulate(path, goal, s0=2.0)
     s = 17
@@ -211,6 +226,7 @@ def side_panel(svg, y0):
         svg.add(f'<rect x="{num(x0, 1)}" y="{num(y2, 1)}" width="{num(x1 - x0, 1)}" height="{num(y1 - y2, 1)}" '
                 f'fill="{lit(CAT[cat], 0.5)}" stroke="{lit(CAT[cat], 0.3)}"/>')
     pl([(q[0], q[1]) for q in pts], bus_colour("network"), 4)
+    pl([(q[0], q[1]) for q in rail], RAIL, 1.4)
     pl([(f[2][0], f[2][1]) for f in frames], EYE, 1.4, ' stroke-opacity="0.8"')
     for f in frames[::14]:
         _, _, pitch, _ = cf.desired(path, f[1], goal)
@@ -223,9 +239,10 @@ def side_panel(svg, y0):
                         (4, 2.6, "eye")):
         x, y = p(u, h)
         svg.text(x + 6, y - 6, label, 11, DIM)
-    svg.para(820, y0 + 120, "Progress is measured along the path in three dimensions, so a climb takes as long as "
-             "its height at the follow speed. The eye's plan position does not move on a riser, so it stays "
-             "4 back from the foot while its height follows the mean.", 560, 12, DIM)
+    svg.para(820, y0 + 120, "Progress is measured along the rail (violet) in three dimensions, so a climb takes "
+             "as long as its height at the follow speed. The rail rounds the hump and the riser's corners within "
+             f"{cf.RAIL_SLACK:g} of the band. The eye's plan position barely moves on a riser, so it waits behind "
+             "the foot while its height follows the mean.", 560, 12, DIM)
 
 
 def reverse_panel(svg, y0):
@@ -235,10 +252,11 @@ def reverse_panel(svg, y0):
           sub_width=670)
     a, b = towers()
     pts = route(a, b)
-    fwd = cf.Path(pts)
+    rail = cf.rail(pts)
+    fwd = cf.Path(rail)
     frames = cf.simulate(fwd, centre(b), s0=4.0)
     mid = next(f for f in frames if f[1] >= 20)
-    back = cf.Path(list(reversed(pts)))
+    back = cf.Path(list(reversed(rail)))
     rev = cf.simulate(back, centre(a), s0=back.total - mid[1], start=(mid[2], mid[6][0], mid[3], mid[6][1]),
                       until=1.6)
     pl = Plan(svg, 72, y0 + 160, 18)
@@ -306,7 +324,8 @@ def iso_camera(v, eye, target, colour=EYE):
 def landing_panel(svg, y0):
     frame(svg, 724, y0, 700, 450, "Landing: the follow ends gazing at the destination",
           "At the end the look is wholly on the destination. A FlyTo takes the camera to the framing a double click "
-          "on it gives; a Hold lasts until it settles; then the orbit turns about its centre. The bus stays selected.",
+          "on it gives; a Hold lasts until it settles; then the orbit turns about its centre. By default the selection "
+          "stays; with select on arrival on, the destination is selected.",
           sub_width=670)
     _, b = towers()
     b.x, b.z = 0.0, 0.0
@@ -359,7 +378,7 @@ def flow_panel(svg, y0):
     box(svg, 400, y, 260, 110, "Desired pose", ["eye point", "yaw, look pitch, focus", "up is always +y"])
     box(svg, 740, y, 300, 110, "Pursuer", ["critically damped springs, 0.12 s", "turn capped at 120°/s",
                                            "Cut: set at once, speeds zeroed"])
-    box(svg, 1120, y, 270, 110, "Camera", ["its transform", "key light follows its facing", "orbit rebuilt on hand-off"])
+    box(svg, 1120, y, 270, 110, "Camera", ["its transform", "lights stay fixed in the world", "orbit rebuilt on hand-off"])
     arrow(svg, 320, y + 55, 398, y + 55, "each frame")
     arrow(svg, 660, y + 55, 738, y + 55, "goal")
     arrow(svg, 1040, y + 55, 1118, y + 55, "eases")
@@ -370,7 +389,7 @@ def flow_panel(svg, y0):
     svg.text(40, y2, "A follow is one sequence; each move starts from where the camera is, keeping its speeds:", 12, TEXT)
     steps = [("Approach", "Cut or FlyTo, by", "the double-click setting"), ("Follow", "behind and above,", "toward the end chosen"),
              ("Landing", "FlyTo the", "destination's framing"), ("Hold", "until the camera", "settles"),
-             ("Orbit (the user's)", "about the destination;", "the bus stays selected")]
+             ("Orbit (the user's)", "about the destination; selected", "only with select on arrival")]
     for i, (t, r1, r2) in enumerate(steps):
         x = 40 + i * 275
         box(svg, x, y2 + 14, 225, 80, t, [r1, r2], SELECTION if i < 4 else PANEL_EDGE)
@@ -381,13 +400,14 @@ def flow_panel(svg, y0):
 
 
 def sheet_camera():
-    svg = Svg(1440, 2080)
-    y = header(svg, "ADR-312 concept sheet: camera moves, one pursuer, and following a bus", [
+    svg = Svg(1440, 2652)
+    y = header(svg, "ADR-312 concept sheet: camera moves, one pursuer, following a bus, and the inspection walk", [
         "Plan and side views are simulated with the record's rules under a fixed step; the towers and bus are drawn "
-        "as the visual guide draws them, the camera glyphs schematically."])
+        "as the visual guide draws them, the camera glyphs and panels schematically."])
     plan_panel(svg, y + 8)
     side_panel(svg, y + 640)
     reverse_panel(svg, y + 1122)
     landing_panel(svg, y + 1122)
     flow_panel(svg, y + 1584)
+    walk_panel(svg, y + 1996)
     return svg

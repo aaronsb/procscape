@@ -23,6 +23,11 @@ LOOK_PITCH = (-1.0, 0.6)
 PAD_FROM = math.radians(45)
 PAD_HOLD = math.radians(90)
 RESUME = 0.6
+# The camera rail (decision 5): kept points at least this far apart, a centripetal Catmull-Rom
+# through them sampled this finely, and the farthest it may stray from the drawn centreline.
+RAIL_SPACING = 2.0
+RAIL_STEP = 0.1
+RAIL_SLACK = 1.0
 # Framing (decision 4).
 FILL = 0.6
 FOV = math.pi / 4
@@ -92,6 +97,80 @@ def slerp(a, b, t):
 
 def framing_distance(radius, fov=FOV):
     return radius / (FILL * math.tan(fov / 2))
+
+
+def thin(points, spacing=RAIL_SPACING):
+    """The indices of `points` kept for the rail: the first, each next one at least `spacing`
+    from the last kept, and the last."""
+    kept = [0]
+    for i in range(1, len(points) - 1):
+        if length(sub(points[i], points[kept[-1]])) >= spacing:
+            kept.append(i)
+    if len(points) > 1:
+        if len(kept) > 1 and length(sub(points[-1], points[kept[-1]])) < spacing / 2:
+            kept.pop()
+        kept.append(len(points) - 1)
+    return kept
+
+
+def catmull_rom(ctrl, step=RAIL_STEP):
+    """A centripetal Catmull-Rom curve through `ctrl` (alpha 0.5), sampled about every `step`;
+    each end is extended by mirroring its neighbour."""
+    if len(ctrl) < 2:
+        return list(ctrl)
+    pts = [sub(scale(ctrl[0], 2), ctrl[1]), *ctrl, sub(scale(ctrl[-1], 2), ctrl[-2])]
+    out = [ctrl[0]]
+    for i in range(1, len(pts) - 2):
+        p0, p1, p2, p3 = pts[i - 1], pts[i], pts[i + 1], pts[i + 2]
+        t0 = 0.0
+        t1 = t0 + max(length(sub(p1, p0)), 1e-6) ** 0.5
+        t2 = t1 + max(length(sub(p2, p1)), 1e-6) ** 0.5
+        t3 = t2 + max(length(sub(p3, p2)), 1e-6) ** 0.5
+        n = max(1, math.ceil(length(sub(p2, p1)) / step))
+        for k in range(1, n + 1):
+            t = t1 + (t2 - t1) * k / n
+
+            def lerp(a, b, ta, tb):
+                return add(scale(a, (tb - t) / (tb - ta)), scale(b, (t - ta) / (tb - ta)))
+            a1, a2, a3 = lerp(p0, p1, t0, t1), lerp(p1, p2, t1, t2), lerp(p2, p3, t2, t3)
+            b1, b2 = lerp(a1, a2, t0, t2), lerp(a2, a3, t1, t3)
+            out.append(lerp(b1, b2, t1, t2))
+    return out
+
+
+def to_polyline(p, points):
+    """How far `p` lies from the polyline `points`."""
+    best = math.inf
+    for a, b in zip(points, points[1:]):
+        ab = sub(b, a)
+        n = sum(x * x for x in ab)
+        t = 0.0 if n < 1e-12 else max(0.0, min(1.0, sum(x * y for x, y in zip(sub(p, a), ab)) / n))
+        best = min(best, length(sub(p, add(a, scale(ab, t)))))
+    return best
+
+
+def rail(drawn, spacing=RAIL_SPACING, slack=RAIL_SLACK):
+    """The camera's rail along a drawn centreline: its points thinned to `spacing` and a
+    centripetal Catmull-Rom through them. Where that strays past `slack` from the centreline, the
+    whole line is thinned again at three quarters of the spacing, so no cluster comes back."""
+    while True:
+        curve = catmull_rom([drawn[i] for i in thin(drawn, spacing)])
+        if spacing <= RAIL_STEP * 4 or max(to_polyline(q, drawn) for q in curve) <= slack:
+            return curve
+        spacing *= 0.75
+
+
+def turning(points, window=1.0):
+    """The sharpest turn along `points`, in radians per unit of length, measured over `window`."""
+    path = Path(points)
+    worst, s = 0.0, window
+    while s + window <= path.total:
+        a, b, c = path.at(s - window), path.at(s), path.at(s + window)
+        u, v = unit(sub(b, a)), unit(sub(c, b))
+        cos = max(-1.0, min(1.0, sum(x * y for x, y in zip(u, v))))
+        worst = max(worst, math.acos(cos) / window)
+        s += window / 4
+    return worst
 
 
 class Path:
