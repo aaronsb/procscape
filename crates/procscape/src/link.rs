@@ -154,8 +154,11 @@ impl Mirror {
             .is_some_and(|own| record.info.uid != own || record.info.euid != own);
         // Under --conceal the collector sends no ends for a process that isn't wholly the
         // user's, which the uid rule alone misses (sandbox, setgid, capabilities; GH #66).
-        details.sockets.unreported =
-            self.conceal.is_some() && ends.is_none() && !details.sockets.concealed;
+        // A bus shows its descriptors were read, though they left no ends.
+        details.sockets.unreported = self.conceal.is_some()
+            && ends.is_none()
+            && !details.sockets.concealed
+            && details.sockets.buses.is_empty();
         Some(details)
     }
 

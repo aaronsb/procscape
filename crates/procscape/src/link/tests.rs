@@ -625,10 +625,15 @@ fn should_say_another_users_process_is_not_read_under_conceal() {
 #[test]
 fn should_not_say_descriptors_were_read_for_a_concealed_scan_with_no_ends() {
     let mut mirror = Mirror {
-        processes: [record(2, None, "zsh"), record(4, None, "chrome")]
-            .into_iter()
-            .map(|r| (r.info.id, r))
-            .collect(),
+        processes: [
+            record(2, None, "zsh"),
+            record(4, None, "chrome"),
+            record(5, None, "dbus"),
+            record(6, None, "app"),
+        ]
+        .into_iter()
+        .map(|r| (r.info.id, r))
+        .collect(),
         conceal: Some(1000),
         ..Mirror::default()
     };
@@ -639,6 +644,8 @@ fn should_not_say_descriptors_were_read_for_a_concealed_scan_with_no_ends() {
             ..Ends::default()
         },
     );
+    let bus = relation(5, 6, RelationKind::Unix, 1, false);
+    mirror.relations.insert(bus.key(), bus);
     let users = HashMap::new();
     let unreported = |mirror: &Mirror, n| {
         mirror
@@ -649,6 +656,10 @@ fn should_not_say_descriptors_were_read_for_a_concealed_scan_with_no_ends() {
     };
     assert!(unreported(&mirror, 4), "no ends under --conceal");
     assert!(!unreported(&mirror, 2), "ends arrived");
+    assert!(
+        !unreported(&mirror, 5),
+        "a bus shows its descriptors were read"
+    );
     mirror.conceal = None;
     assert!(
         !unreported(&mirror, 4),
