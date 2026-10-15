@@ -507,3 +507,39 @@ fn should_end_the_hairline_in_an_arrowhead_at_the_edge_toward_an_anchor_out_of_v
         "an anchor out of view is never dashed"
     );
 }
+
+#[test]
+fn should_keep_a_tall_panel_inside_the_window_by_its_measured_chrome() {
+    // A 1600 × 900 window and a panel at its top left, 12 in, with far more rows than fit.
+    let ctx = egui::Context::default();
+    let input = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        )),
+        ..default()
+    };
+    let mut bottom = None;
+    for _ in 0..3 {
+        ctx.begin_pass(input());
+        let frame = Frame {
+            id: egui::Id::new("tall"),
+            title: "tall".into(),
+            at: egui::pos2(12.0, 12.0),
+            tallest: 900.0 - 2.0 * EDGE_PX,
+            docked: false,
+        };
+        let (response, ..) = window(&ctx, frame, |ui| {
+            for row in 0..200 {
+                ui.label(format!("row {row}"));
+            }
+        });
+        bottom = response.map(|r| r.rect.bottom());
+        ctx.end_pass().textures_delta.clear();
+    }
+    let bottom = bottom.expect("drawn");
+    assert!(
+        (887.0..=888.5).contains(&bottom),
+        "its bottom 12 inside the window's, at 888: {bottom}"
+    );
+}

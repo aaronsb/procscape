@@ -36,7 +36,8 @@ use place::{Side, Sight, Spot};
 pub const DOCK_KEY: KeyCode = KeyCode::KeyI;
 /// How far below a panel's top its hairline lands, in points: level with its title.
 const LAND_PT: f32 = 14.0;
-/// The height of a panel's title bar, its dock button and its margins, in points.
+/// The height of a panel's title bar, its dock button and its margins, in points, until egui
+/// has drawn the panel once: an estimate, which the panel's own measure then replaces.
 const CHROME_PT: f32 = 64.0;
 /// A panel's size before egui has measured it, in points.
 const FIRST_SIZE_PT: Vec2 = Vec2::new(316.0, 160.0);
@@ -285,8 +286,7 @@ fn show(
         id,
         title: title(shown.subject, name.as_str(), selection.id.pid),
         at: egui::pos2(rect.min.x / zoom, rect.min.y / zoom),
-        // The contents scroll past what the window holds beside the title and dock button.
-        tallest: (viewport.height() - 2.0 * place::EDGE_PX) / zoom - CHROME_PT,
+        tallest: (viewport.height() - 2.0 * place::EDGE_PX) / zoom,
         docked: docked.0,
     };
     let (response, open, toggle) = window(ctx, frame, |ui| {
@@ -343,7 +343,8 @@ struct Frame {
     title: String,
     /// Its top left corner.
     at: egui::Pos2,
-    /// The most its contents may take before they scroll.
+    /// The most the whole window may take in height; its contents scroll past what that
+    /// leaves beside the title and dock button.
     tallest: f32,
     docked: bool,
 }
@@ -351,12 +352,20 @@ struct Frame {
 /// Draws the panel's window: its title and close button, its dock button, and `body` in a
 /// scroll area. Returns its response, whether it is still open, and whether its dock button
 /// was clicked.
+///
+/// The scroll area takes what `frame.tallest` leaves past the window's chrome, its title bar,
+/// dock button and margins, as measured when the window was last drawn, or [`CHROME_PT`]
+/// before then.
 fn window(
     ctx: &egui::Context,
     frame: Frame,
     body: impl FnOnce(&mut egui::Ui),
 ) -> (Option<egui::Response>, bool, bool) {
-    let (mut open, mut toggle) = (true, false);
+    let chrome_id = frame.id.with("chrome");
+    let chrome = ctx
+        .data(|d| d.get_temp::<f32>(chrome_id))
+        .unwrap_or(CHROME_PT);
+    let (mut open, mut toggle, mut contents) = (true, false, None);
     let shown = egui::Window::new(frame.title)
         .id(frame.id)
         .fixed_pos(frame.at)
@@ -374,10 +383,15 @@ fn window(
                         .clicked();
                 });
             });
-            egui::ScrollArea::vertical()
-                .max_height(frame.tallest)
+            let scrolled = egui::ScrollArea::vertical()
+                .max_height((frame.tallest - chrome).max(0.0))
                 .show(ui, body);
+            contents = Some(scrolled.inner_rect.height());
         });
+    if let (Some(shown), Some(contents)) = (&shown, contents) {
+        let measured = shown.response.rect.height() - contents;
+        ctx.data_mut(|d| d.insert_temp(chrome_id, measured));
+    }
     (shown.map(|r| r.response), open, toggle)
 }
 
