@@ -156,7 +156,9 @@ impl Plugin for SelectPlugin {
             .add_systems(
                 Update,
                 (
-                    bus::follow_bus.run_if(resource_changed::<BusLines>),
+                    bus::follow_bus.run_if(
+                        resource_changed::<SelectedBus>.or_else(resource_changed::<BusLines>),
+                    ),
                     // In the update that changes them, before bounds and visibility are
                     // computed, so the highlight never misses a frame.
                     highlight::highlight.run_if(

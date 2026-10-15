@@ -73,15 +73,52 @@ pub(crate) fn bus_between(
     })
 }
 
-/// Keeps the selected bus on its route as the buses are routed again: its tie moves to the
-/// nearest point of its new centreline, and the selection clears once it is no longer routed.
-pub(super) fn follow_bus(mut selected: ResMut<SelectedBus>, buses: Res<BusLines>) {
+/// Keeps the selection on what was selected as the buses are routed again, remembering
+/// between passes which buses it holds.
+pub(super) fn follow_bus(
+    mut selected: ResMut<SelectedBus>,
+    buses: Res<BusLines>,
+    mut held: Local<Vec<BusKey>>,
+) {
     let Some(current) = selected.0 else {
+        held.clear();
         return;
     };
-    let next = buses.find(current.key).map(|i| BusSelection {
-        at: lines::nearest(&buses.0[i], current.at),
-        ..current
+    if buses.is_changed() {
+        selected.set_if_neq(SelectedBus(rerouted(current, &buses, &held)));
+    }
+    *held = selected.0.map_or_else(Vec::new, |s| {
+        s.held(&buses).iter().map(|&i| buses.0[i].key).collect()
     });
-    selected.set_if_neq(SelectedBus(next));
+}
+
+/// How far a bus may have moved from the point a click tied it at and still be taken for the
+/// same stretch: further than a lane's shift, nearer than the next tray.
+const STAYED: f32 = 1.0;
+
+/// Where `current` stands once the buses are routed again as `buses`, `held` being the buses
+/// it held before. A chosen bus is followed wherever it now runs, its tie moved to the
+/// nearest point of its centreline, until it is no longer routed. A clicked stretch stays
+/// where it was clicked: while its bus still runs there it keeps it, and when that bus has
+/// gone or moved away, it passes to the nearest bus it held that still runs there. It clears
+/// only when none does.
+fn rerouted(current: BusSelection, buses: &BusLines, held: &[BusKey]) -> Option<BusSelection> {
+    let tie = |i: usize| lines::nearest(&buses.0[i], current.at);
+    if let Some(i) = buses.find(current.key) {
+        let at = tie(i);
+        if current.chosen || at.distance(current.at) < STAYED {
+            return Some(BusSelection { at, ..current });
+        }
+    } else if current.chosen {
+        return None;
+    }
+    held.iter()
+        .filter(|&&key| key != current.key)
+        .filter_map(|&key| buses.find(key).map(|i| (key, tie(i))))
+        .filter(|(_, at)| at.distance(current.at) < STAYED)
+        .min_by(|a, b| {
+            a.1.distance(current.at)
+                .total_cmp(&b.1.distance(current.at))
+        })
+        .map(|(key, at)| BusSelection { key, at, ..current })
 }

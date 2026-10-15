@@ -732,3 +732,58 @@ fn should_follow_the_selected_bus_when_rerouted_and_clear_it_once_unrouted() {
     assert_eq!(selected_bus(&app), None);
     assert_eq!(highlighted(&mut app), None);
 }
+
+/// A click on the middle of the shared stretch of [`shared`], 7 to 8 and 7 to 10.
+fn click_shared(app: &mut App) -> BusSelection {
+    app.world_mut()
+        .write_message(SelectRequest::At(Vec2::new(800.0, 450.0)));
+    app.update();
+    let clicked = selected_bus(app).expect("the shared stretch");
+    assert!(!clicked.chosen);
+    clicked
+}
+
+/// The keys of the buses the selection holds.
+fn held_keys(app: &App) -> Vec<BusKey> {
+    let buses = app.world().resource::<BusLines>();
+    selected_bus(app).map_or_else(Vec::new, |s| {
+        s.held(buses).iter().map(|&i| buses.0[i].key).collect()
+    })
+}
+
+#[test]
+fn should_keep_a_clicked_stretch_selected_when_the_bus_it_was_keyed_to_closes() {
+    let mut app = bus_app();
+    let clicked = click_shared(&mut app);
+    assert_eq!(held_keys(&app), [key(7, 8), key(7, 10)]);
+    // 7 to 8 closes; 7 to 10 still runs along the stretch, alone now.
+    route(&mut app, vec![bus(7, 10, 0.0, 0.0), bus(7, 9, -3.0, 0.0)]);
+    app.update();
+    let kept = selected_bus(&app).expect("the stretch still stands");
+    assert_eq!(kept.key, key(7, 10));
+    assert!(kept.at.abs_diff_eq(clicked.at, 1e-4), "{}", kept.at);
+    assert_eq!(held_keys(&app), [key(7, 10)]);
+    // And when every bus that ran there is gone, the selection goes.
+    route(&mut app, vec![bus(7, 9, -3.0, 0.0)]);
+    app.update();
+    assert_eq!(selected_bus(&app), None);
+}
+
+#[test]
+fn should_stay_on_a_clicked_stretch_when_the_bus_it_was_keyed_to_reroutes_away() {
+    let mut app = bus_app();
+    let clicked = click_shared(&mut app);
+    // 7 to 8 now runs 3 deeper; 7 to 10 stays where the click was.
+    route(
+        &mut app,
+        vec![
+            bus(7, 8, 0.0, 3.0),
+            bus(7, 10, 0.0, 0.0),
+            bus(7, 9, -3.0, 0.0),
+        ],
+    );
+    app.update();
+    let kept = selected_bus(&app).expect("the stretch still stands");
+    assert_eq!(kept.key, key(7, 10), "the bus that is still there");
+    assert!(kept.at.abs_diff_eq(clicked.at, 1e-4), "{}", kept.at);
+}
