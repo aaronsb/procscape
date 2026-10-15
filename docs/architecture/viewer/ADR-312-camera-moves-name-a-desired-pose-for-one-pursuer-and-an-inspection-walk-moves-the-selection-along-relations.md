@@ -37,6 +37,7 @@ basis:
   - precedent: ADR-311
 amends:
   - ADR-311#decision
+  - ADR-310#decision
 observable:
   - "see: in procscape --demo, a double click on sshd's tower selects it as a single click does, and the camera flies to frame it, centred, from the side it was already looking from, in about a second; with the View shade's Camera › Double-click set to Snap, the same double click frames it in one frame"
   - "see: a drag or a scroll during a flight stops it where it is and the orbit carries on from there with no jump; Esc stops it and leaves the selection; F during a flight enters fly mode from where the camera is"
@@ -389,5 +390,5 @@ The concept sheet shows:
   - **Counts:** headers count what they list.
   - **Probes:** no new probe; the request is specific enough to act on.
 - 2026-10-15, at acceptance, after ADR-310 was accepted (PR #74):
-  - **Control ids** (decision 8): ADR-310 as accepted names a control `<shade>.<row>` and has no case for a group within a shade. Decision 8's rows therefore take the ids this record named for that case: `view.camera-double-click`, `view.camera-fly-speed`, `view.camera-follow-speed`, `view.camera-follow-toward`, `view.navigation-select-on-arrival` and `view.navigation-open-related-buses`. In the settings file they are keys of the `[view]` table under the same names. The `camera.*` and `navigation.*` ids in decision 8's table do not apply.
-  - **The other two dependencies:** ADR-310 as accepted names neither toggles inside other panels as a route to a control nor these rows among what it saves. They stand as decision 8 states them.
+  - **Control ids** (decision 8): ADR-310 as accepted names a control `<shade>.<row>` and has no case for a group within a shade. Decision 8's rows therefore take the ids this record named for that case, the group's name prefixed to the row's: `view.camera-double-click`, `view.camera-fly-speed`, `view.camera-follow-speed`, `view.camera-follow-toward`, `view.navigation-select-on-arrival` and `view.navigation-open-related-buses`. In the settings file they are keys of the `[view]` table under the same names. The `camera.*` and `navigation.*` ids in decision 8's table do not apply.
+  - **The other two dependencies:** ADR-310 as accepted names neither toggles inside other panels as a route to a control nor these rows among what it saves. This record adds both, and so amends ADR-310's decisions 4 and 6: the inline toggles are a fourth route to a control beside ADR-310's three, and the six rows join what the settings file saves. A toggle writes the file as the control's row in the panel does.
