@@ -3,15 +3,18 @@
 //! Each `/proc/PID/fd/N` link is read with `readlink`, which makes no call into the file's
 //! filesystem. The kernel names a socket `socket:[N]` and an anonymous pipe `pipe:[N]`,
 //! and it gives every file with a path an absolute one, starting with `/`; a file named
-//! `socket:[1]` therefore reads as `/its/dir/socket:[1]` and cannot pass for a socket. Only
-//! a link with a path can be a named FIFO, and only it is followed, by `statx` for type and
-//! inode with `AT_STATX_DONT_SYNC` so a network or FUSE filesystem answers from the inode
-//! the kernel holds. A path is never kept. A FIFO's `fdinfo` gives its access mode, which
-//! says whether the end reads or writes.
+//! `socket:[1]` therefore reads as `/its/dir/socket:[1]` and cannot pass for a socket. A
+//! named FIFO is a link with a path, and only the text cannot tell it from a file, so every
+//! link with an absolute path is followed by `statx` for type and inode, with
+//! `AT_STATX_DONT_SYNC` so a network or FUSE filesystem answers from the inode the kernel
+//! holds; those that are not FIFOs are then passed over. A path is never kept. A FIFO's
+//! `fdinfo` gives its access mode, which says whether the end reads or writes.
 //!
 //! Following every link by `stat` waited on the filesystem: on this host one process's
-//! descriptors on an sftp FUSE mount took up to 5 s each, and a hung or hostile mount, or
-//! an NFS, CIFS or 9p one that revalidates anyway, could stall the scan for good.
+//! descriptors on an sftp FUSE mount took up to 4.9 s each. `AT_STATX_DONT_SYNC` avoids that
+//! for FUSE, but an NFS, CIFS or 9p mount that revalidates anyway can still block the
+//! `statx` of one of its paths; narrowing which paths are followed, with a watchdog, is
+//! GH #60.
 
 use std::{
     ffi::{CStr, CString},
@@ -79,6 +82,9 @@ pub enum FdRead {
     Unreadable,
     /// Past the scan's budget; the last scan's descriptors stand.
     Skipped,
+    /// Not read: under `--conceal`, another user's process, whose descriptors pairing
+    /// would not see.
+    Withheld,
 }
 
 /// Figures from one read, for `--dump` and `-v`.

@@ -21,6 +21,7 @@ fn id(n: u32) -> ProcessId {
 struct Proc {
     descriptors: Descriptors,
     shared: Vec<SharedMap>,
+    own: bool,
 }
 
 impl Proc {
@@ -31,7 +32,13 @@ impl Proc {
                 ..Descriptors::default()
             },
             shared: Vec::new(),
+            own: true,
         }
+    }
+    /// Another user's process.
+    fn other(mut self) -> Self {
+        self.own = false;
+        self
     }
     fn sockets(mut self, inodes: &[u64]) -> Self {
         self.descriptors.sockets.extend(inodes);
@@ -77,6 +84,7 @@ fn holdings(procs: &[(ProcessId, Proc)]) -> Vec<Holdings<'_>> {
             id: *id,
             descriptors: Some(&p.descriptors),
             shared: &p.shared,
+            own: p.own,
         })
         .collect()
 }
@@ -1026,4 +1034,158 @@ fn should_cap_the_ports_a_scan_sends() {
     let sent: usize = paired.ends.values().map(|e| e.ports.len()).sum();
     let left: u32 = paired.ends.values().map(|e| e.ports_left).sum();
     assert_eq!((sent, left), (50, 150));
+}
+
+/// The user's own process `n`, numbered apart from every attacker.
+fn victim(n: u32) -> ProcessId {
+    ProcessId {
+        pid: 900_000 + n,
+        start_ticks: 900_000 + u64::from(n),
+    }
+}
+
+/// Whether every one of `pairs` is kept as a relation of `kind`.
+fn kept(paired: &Paired, pairs: &[(ProcessId, ProcessId)], kind: RelationKind) -> usize {
+    pairs
+        .iter()
+        .filter(|&&(a, b)| rel(paired, a, b, kind).is_some())
+        .count()
+}
+
+/// 100 pairs of the user's own processes, each sharing one writable object.
+fn victim_pairs(procs: &mut Vec<(ProcessId, Proc)>) -> Vec<(ProcessId, ProcessId)> {
+    (0..100)
+        .map(|i| {
+            let (a, b) = (victim(2 * i), victim(2 * i + 1));
+            let object = 5_000_000 + u64::from(i);
+            procs.push((a, Proc::new().shared(object, true)));
+            procs.push((b, Proc::new().shared(object, true)));
+            (a, b)
+        })
+        .collect()
+}
+
+#[test]
+fn should_keep_the_users_relations_under_the_total_cap_against_a_fork_chain() {
+    // The reviewer's shape at the default caps: a fork chain of 257 of another user's
+    // processes, each adding two shared memfds and inheriting all earlier ones, makes
+    // 257 * 256 / 2 = 32,896 relations of count 2, past the 32,768 cap; the user's 100
+    // pairs stand for one object each.
+    let mut procs: Vec<(ProcessId, Proc)> = (0..257u32)
+        .map(|i| {
+            let mut p = Proc::new().other();
+            for j in 0..=i {
+                p = p
+                    .shared(u64::from(2 * j), true)
+                    .shared(u64::from(2 * j + 1), true);
+            }
+            (id(i + 1), p)
+        })
+        .collect();
+    let victims = victim_pairs(&mut procs);
+    let paired = run_with(&procs, &[], &[], Caps::default());
+    eprintln!(
+        "fork chain: {} ops, {} relations",
+        paired.ops,
+        paired.relations.len()
+    );
+    assert!(paired.relations_cut);
+    assert_eq!(paired.relations.len(), MAX_RELATIONS);
+    assert_eq!(
+        kept(&paired, &victims, RelationKind::Shared),
+        100,
+        "every victim pair"
+    );
+}
+
+#[test]
+fn should_make_the_users_relations_past_the_in_flight_ceiling() {
+    // Another user's socket pairs come first in the dump and fill the ceiling (4 x the
+    // total cap, scaled here to 4 x 1,000) before any of the user's; the ceiling does
+    // not apply to a relation with an own end.
+    let caps = Caps {
+        relations: 1000,
+        ..Caps::default()
+    };
+    let mut procs = Vec::new();
+    let mut unix = Vec::new();
+    for i in 0..4100u64 {
+        let (a, b) = (10 + 2 * i, 11 + 2 * i);
+        let pid = u32::try_from(1 + 2 * i).unwrap();
+        procs.push((id(pid), Proc::new().other().sockets(&[a])));
+        procs.push((id(pid + 1), Proc::new().other().sockets(&[b])));
+        unix.extend([connected(a, b), connected(b, a)]);
+    }
+    let mut victims = Vec::new();
+    for i in 0..100u32 {
+        let (a, b) = (1_000_000 + 2 * u64::from(i), 1_000_001 + 2 * u64::from(i));
+        let (pa, pb) = (victim(2 * i), victim(2 * i + 1));
+        procs.push((pa, Proc::new().sockets(&[a])));
+        procs.push((pb, Proc::new().sockets(&[b])));
+        unix.extend([connected(a, b), connected(b, a)]);
+        victims.push((pa, pb));
+    }
+    let paired = run_with(&procs, &unix, &[], caps);
+    eprintln!(
+        "ceiling: {} ops, {} relations",
+        paired.ops,
+        paired.relations.len()
+    );
+    assert!(paired.relations_cut, "the ceiling was reached");
+    assert_eq!(
+        kept(&paired, &victims, RelationKind::Unix),
+        100,
+        "every victim pair"
+    );
+    assert!(paired.relations.len() <= 1000);
+}
+
+#[test]
+fn should_keep_the_users_relations_to_a_shared_daemon_under_its_cap_per_kind() {
+    // 320 of another user's processes with two connections each to a system bus daemon
+    // fill its 320 unix relations with count 2; five of the user's processes with one
+    // connection each still keep theirs.
+    let daemon = id(1);
+    let mut daemon_sockets = Vec::new();
+    let mut procs = Vec::new();
+    let mut unix = Vec::new();
+    let mut next = 10u64;
+    let mut connect = |procs: &mut Vec<(ProcessId, Proc)>, p: ProcessId, own: bool, n: u64| {
+        let mut sockets = Vec::new();
+        for _ in 0..n {
+            let (mine, theirs) = (next, next + 1);
+            next += 2;
+            sockets.push(mine);
+            daemon_sockets.push(theirs);
+            unix.extend([connected(mine, theirs), connected(theirs, mine)]);
+        }
+        let proc = Proc::new().sockets(&sockets);
+        procs.push((p, if own { proc } else { proc.other() }));
+    };
+    for i in 0..320 {
+        connect(&mut procs, id(100 + i), false, 2);
+    }
+    let users: Vec<ProcessId> = (0..5).map(victim).collect();
+    for &u in &users {
+        connect(&mut procs, u, true, 1);
+    }
+    procs.push((daemon, Proc::new().other().sockets(&daemon_sockets)));
+    let paired = run_with(&procs, &unix, &[], Caps::default());
+    eprintln!(
+        "daemon: {} ops, {} relations",
+        paired.ops,
+        paired.relations.len()
+    );
+    let theirs: Vec<(ProcessId, ProcessId)> = users.iter().map(|&u| (daemon, u)).collect();
+    assert_eq!(
+        kept(&paired, &theirs, RelationKind::Unix),
+        5,
+        "every user's relation"
+    );
+    assert_eq!(
+        paired.relations.len(),
+        MAX_RELATIONS_PER_KIND,
+        "the daemon's cap"
+    );
+    assert_eq!(ends(&paired, daemon).relations_left, 5);
 }

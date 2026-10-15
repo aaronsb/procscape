@@ -201,12 +201,22 @@ impl State {
         self.paths.get(id)
     }
 
+    /// The pids of the processes that were wholly the user's own on the last tick.
+    fn own_pids(&self) -> HashSet<u32> {
+        self.entries
+            .iter()
+            .filter(|(_, e)| e.own)
+            .map(|(id, _)| id.pid)
+            .collect()
+    }
+
     /// Reads every process in parallel; maps whose raw bytes are unchanged are not copied.
     /// During a relations `scan`, descriptors are read too, starting where the last scan
     /// stopped.
     fn read_all(&self, scan: Option<&Scan<'_>>) -> Vec<Observed> {
         let mut pids = list_pids();
-        scan::scan_order(&mut pids, self.resume);
+        let own = self.own_pids();
+        scan::scan_order(&mut pids, self.resume, |p| own.contains(&p));
         let next = AtomicUsize::new(0);
         let previous = |id: ProcessId| self.entries.get(&id).and_then(|e| e.maps_hash);
         thread::scope(|scope| {
@@ -249,6 +259,7 @@ impl State {
         let scan = Scan {
             budget: &budget,
             per_process: self.limits.fds_per_process,
+            only_own: self.conceal.then_some(self.reader),
         };
         let observed = self.read_all(scanning.then_some(&scan));
         self.advance(observed, scanning, scan::ms(started), Sources::live)
@@ -261,7 +272,7 @@ impl State {
         observed: Vec<Observed>,
         scanning: bool,
         read_ms: f64,
-        sources: impl FnOnce(&std::collections::BTreeMap<u64, Vec<u32>>, &mut ScanReport) -> Sources,
+        sources: impl FnOnce(&scan::Namespaces, &mut ScanReport) -> Sources,
     ) -> Delta {
         let started = Instant::now();
         self.ticks += 1;
@@ -296,7 +307,8 @@ impl State {
         });
         self.end_relations(&mut delta);
         if let Some(report) = report.as_mut() {
-            self.resume = scan::resume_from(skipped, self.resume);
+            let own = self.own_pids();
+            self.resume = scan::resume_from(skipped, self.resume, |p| own.contains(&p));
             self.scan_relations(report, &mut delta, sources);
         }
         delta.new_paths = self.paths.take_new();

@@ -220,6 +220,9 @@ pub struct Scan<'a> {
     pub budget: &'a Budget,
     /// Most descriptors read per process.
     pub per_process: usize,
+    /// Under `--conceal`, the user: a process not wholly theirs by its identity read
+    /// before the descriptors is not read, so it spends none of the budget.
+    pub only_own: Option<Reader>,
 }
 
 /// Largest `stat`, `status` or `cmdline` read; another user's process controls their size.
@@ -332,8 +335,16 @@ pub fn read_process(
         Err(e) => MapsRead::Unreadable(e.to_string()),
     };
 
-    let fds = scan
-        .map(|scan| fds::read_descriptors(pid, stat.kernel_thread, scan.per_process, scan.budget));
+    let fds = scan.map(|scan| {
+        let hidden = scan
+            .only_own
+            .is_some_and(|reader| !identity.is_some_and(|i| i.is_wholly(reader)));
+        if hidden {
+            (FdRead::Withheld, FdCounts::default())
+        } else {
+            fds::read_descriptors(pid, stat.kernel_thread, scan.per_process, scan.budget)
+        }
+    });
 
     // Same identity after the map read, or the map read between may belong to another user.
     let identity_after = read_identity(pid, &mut buf.status);
@@ -551,6 +562,44 @@ mod tests {
         assert!(!read_into(path, &mut buf, 100).unwrap());
         assert_eq!(buf.len(), 100);
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// Under `--conceal`, a process not wholly the user's is not read and spends none of
+    /// the budget; the user's own is read.
+    #[test]
+    fn should_not_read_another_users_descriptors_under_conceal() {
+        let pid = std::process::id();
+        let hasher = RandomState::new();
+        let mut buf = Buffers::default();
+        let me = Reader::current();
+        if me.uid == 0 {
+            eprintln!("skipped: as root, this process holds capabilities and is never ours");
+            return;
+        }
+        let someone_else = Reader {
+            uid: me.uid.wrapping_add(1),
+            ..me
+        };
+        let budget = Budget::new(1_000_000);
+        let scan = |reader| Scan {
+            budget: &budget,
+            per_process: 16_384,
+            only_own: Some(reader),
+        };
+        let other = read_process(
+            pid,
+            4096,
+            &hasher,
+            |_| None,
+            Some(&scan(someone_else)),
+            &mut buf,
+        )
+        .unwrap();
+        assert!(matches!(other.fds, Some((FdRead::Withheld, _))));
+        assert_eq!(budget.left(), 1_000_000, "nothing spent");
+        let own = read_process(pid, 4096, &hasher, |_| None, Some(&scan(me)), &mut buf).unwrap();
+        assert!(matches!(own.fds, Some((FdRead::Read(_), _))));
+        assert!(budget.left() < 1_000_000);
     }
 
     #[test]

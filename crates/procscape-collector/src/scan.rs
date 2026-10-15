@@ -2,7 +2,12 @@
 //! scan, where a scan cut short resumes, each network namespace's tables, and the figures
 //! `--dump` and `-v` report.
 
-use std::{collections::BTreeMap, fmt, fs::File, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    fs::File,
+    time::Instant,
+};
 
 use procscape_protocol::{Ends, Relation, RelationKind};
 use rustix::fs::{AtFlags, Mode, OFlags, StatxFlags};
@@ -42,18 +47,29 @@ pub fn scan_every(relations_interval: f64, interval: f64) -> u32 {
     k.max(1)
 }
 
-/// Sorts `pids` into the order a scan reads them: from `resume` up, then the rest, so a
-/// scan cut short by its budget starts the next one where it stopped.
-pub fn scan_order(pids: &mut [u32], resume: u32) {
-    pids.sort_unstable_by_key(|&p| (p < resume, p));
+/// A process's place in a scan's order: the user's own processes first, so another
+/// user's descriptors never spend the budget before the user's own are read; within each
+/// group, from `resume` up, then the rest, so a scan cut short by its budget starts the
+/// next one where it stopped.
+fn place(pid: u32, resume: u32, own: &impl Fn(u32) -> bool) -> (bool, bool, u32) {
+    (!own(pid), pid < resume, pid)
+}
+
+/// Sorts `pids` into the order a scan reads them.
+pub fn scan_order(pids: &mut [u32], resume: u32, own: impl Fn(u32) -> bool) {
+    pids.sort_unstable_by_key(|&p| place(p, resume, &own));
 }
 
 /// Where the next scan starts: the first process in this scan's order that its budget
 /// skipped, or the start when none was.
-pub fn resume_from(skipped: impl IntoIterator<Item = u32>, resume: u32) -> u32 {
+pub fn resume_from(
+    skipped: impl IntoIterator<Item = u32>,
+    resume: u32,
+    own: impl Fn(u32) -> bool,
+) -> u32 {
     skipped
         .into_iter()
-        .min_by_key(|&p| (p < resume, p))
+        .min_by_key(|&p| place(p, resume, &own))
         .unwrap_or(0)
 }
 
@@ -106,14 +122,15 @@ fn read_table(
 
 /// Reads the four tables of namespace `netns` from `pid`, through its `/proc` directory,
 /// checking before and after that the directory still belongs to a process of that
-/// namespace: an exited pid fails to open, a reused pid is a new directory.
+/// namespace: an exited pid fails to open, a reused pid is a new directory. Reads at most
+/// `allowance` bytes; returns the tables and the bytes read.
 fn read_namespace(
     netns: u64,
     pid: u32,
     buf: &mut Vec<u8>,
-    budget: &mut usize,
+    allowance: usize,
     stats: &mut TableStats,
-) -> Option<NsTables> {
+) -> Option<(NsTables, usize)> {
     let dir = rustix::fs::open(
         format!("/proc/{pid}"),
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -129,7 +146,7 @@ fn read_namespace(
     };
     let (mut files, mut bytes, mut any) = (0, 0, false);
     for (proto, name) in nettables::TABLES {
-        let limit = MAX_TABLE_BYTES.min(*budget);
+        let limit = MAX_TABLE_BYTES.min(allowance - bytes);
         if limit == 0 {
             tables.cut = true;
             break;
@@ -141,7 +158,6 @@ fn read_namespace(
         tables.cut |= cut;
         files += 1;
         bytes += buf.len();
-        *budget -= buf.len();
         tables.rows.extend(nettables::parse_table(proto, buf));
     }
     if !any || netns_of(&dir) != Some(netns) {
@@ -149,30 +165,80 @@ fn read_namespace(
     }
     stats.files += files;
     stats.bytes += bytes;
-    Some(tables)
+    Some((tables, bytes))
+}
+
+/// The namespaces a scan reads tables for, and which of them hold the user's own
+/// processes.
+#[derive(Debug, Default)]
+pub struct Namespaces {
+    /// Each namespace's processes.
+    pub pids: BTreeMap<u64, Vec<u32>>,
+    /// The namespaces of the user's own processes.
+    pub own: BTreeSet<u64>,
+}
+
+/// The order namespaces are read in: the collector's own first, then those of the user's
+/// own processes, then the rest; each group by the most processes first. With whether
+/// each is the user's.
+fn namespace_order(namespaces: &Namespaces, collector: Option<u64>) -> Vec<(u64, &Vec<u32>, bool)> {
+    let mut order: Vec<(u64, &Vec<u32>, bool)> = namespaces
+        .pids
+        .iter()
+        .map(|(&ns, pids)| {
+            (
+                ns,
+                pids,
+                namespaces.own.contains(&ns) || Some(ns) == collector,
+            )
+        })
+        .collect();
+    order.sort_by_key(|&(ns, pids, own)| {
+        (
+            Some(ns) != collector,
+            !own,
+            std::cmp::Reverse(pids.len()),
+            ns,
+        )
+    });
+    order
+}
+
+/// The bytes a namespace may read: the user's own take what is left, so another user's
+/// tables cannot cut theirs first; every other namespace takes an equal share of what is
+/// left among the others still to read.
+fn allowance(budget: usize, own: bool, others_left: usize) -> usize {
+    if own {
+        budget
+    } else {
+        budget / others_left.max(1)
+    }
 }
 
 /// Reads each network namespace's four tables once, from the first of its processes
-/// whose tables can be read: the namespaces with the most processes first, at most
-/// [`MAX_NAMESPACES`] of them and [`MAX_TABLE_BYTES_PER_SCAN`] bytes in all.
-pub fn read_tables(namespaces: &BTreeMap<u64, Vec<u32>>) -> (Vec<NsTables>, TableStats) {
-    let mut order: Vec<(&u64, &Vec<u32>)> = namespaces.iter().collect();
-    order.sort_by_key(|(ns, pids)| (std::cmp::Reverse(pids.len()), **ns));
+/// whose tables can be read, in [`namespace_order`]: at most [`MAX_NAMESPACES`] of them
+/// and [`MAX_TABLE_BYTES_PER_SCAN`] bytes in all, shared as [`allowance`] says.
+pub fn read_tables(namespaces: &Namespaces) -> (Vec<NsTables>, TableStats) {
+    let order = namespace_order(namespaces, crate::fds::read_netns(std::process::id()));
+    let mut others_left = order.iter().filter(|o| !o.2).count();
     let mut stats = TableStats::default();
     let mut budget = MAX_TABLE_BYTES_PER_SCAN;
     let mut buf = Vec::new();
     let mut out = Vec::new();
-    for (&netns, pids) in order {
+    for (netns, pids, own) in order {
+        let allowed = allowance(budget, own, others_left);
+        others_left -= usize::from(!own);
         let read = (out.len() < MAX_NAMESPACES)
             .then(|| {
                 pids.iter()
-                    .find_map(|&pid| read_namespace(netns, pid, &mut buf, &mut budget, &mut stats))
+                    .find_map(|&pid| read_namespace(netns, pid, &mut buf, allowed, &mut stats))
             })
             .flatten();
-        let Some(tables) = read else {
+        let Some((tables, used)) = read else {
             stats.unread += 1;
             continue;
         };
+        budget -= used;
         stats.namespaces += 1;
         stats.cut += usize::from(tables.cut);
         stats.rows += tables.rows.len();
@@ -188,6 +254,7 @@ pub fn ms(since: Instant) -> f64 {
 
 /// What a relations scan read and found, for `--dump` and `-v`.
 #[derive(Clone, Debug, Default)]
+#[allow(clippy::struct_excessive_bools)] // independent figures, each reported on its own
 pub struct ScanReport {
     /// Reader time spent listing and following descriptors, summed over threads, ms.
     pub fd_ms: f64,
@@ -207,6 +274,8 @@ pub struct ScanReport {
     pub unreadable: usize,
     /// Processes left for the next scan by the per-scan budget.
     pub skipped: usize,
+    /// Other users' processes whose descriptors were not read under `--conceal`.
+    pub withheld: usize,
     /// Kernel threads, which hold none.
     pub kernel_threads: usize,
     /// Processes read whose network namespace could not be.
@@ -230,8 +299,15 @@ pub struct ScanReport {
     pub pair_ms: f64,
     /// Operations pairing spent.
     pub pair_ops: u64,
-    /// Pairing ran out of operations; the last scan's relations and ends stand.
+    /// Pairing ran out of operations.
     pub pair_cut: bool,
+    /// After a cut pass, pairing ran again over the user's own processes alone and sent
+    /// their relations fresh; other users' stood from the last good scan.
+    pub own_fallback: bool,
+    /// Operations the own-only pass spent.
+    pub fallback_ops: u64,
+    /// The own-only pass ran out of operations too; everything stood.
+    pub fallback_cut: bool,
     /// The most relations one process had of each kind, before the caps.
     pub busiest: [usize; 4],
     /// Relations the caps left out.
@@ -267,6 +343,7 @@ impl ScanReport {
             FdRead::KernelThread => self.kernel_threads += 1,
             FdRead::Unreadable => self.unreadable += 1,
             FdRead::Skipped => self.skipped += 1,
+            FdRead::Withheld => self.withheld += 1,
         }
     }
 
@@ -280,9 +357,21 @@ impl ScanReport {
             self.unreadable,
             self.skipped,
             self.pair_ops,
-            if self.pair_cut { " (cut)" } else { "" },
+            self.cut_note(),
             self.total_ms()
         )
+    }
+
+    /// What a cut pass did, for logs.
+    fn cut_note(&self) -> String {
+        match (self.pair_cut, self.own_fallback, self.fallback_cut) {
+            (false, ..) => String::new(),
+            (true, true, false) => format!(
+                " (cut: own relations sent fresh after {} more ops, others' kept)",
+                self.fallback_ops
+            ),
+            (true, _, _) => " (cut: last relations kept)".to_owned(),
+        }
     }
 
     /// Counts the relations and sums the ends that went out.
@@ -361,11 +450,12 @@ impl fmt::Display for ScanReport {
         )?;
         writeln!(
             f,
-            "  descriptors: {} processes read, {} cut, {} unreadable, {} skipped, {} kernel threads, {} dropped · {} links, {} followed, {} fdinfo, {} refused · netns unreadable {}",
+            "  descriptors: {} processes read, {} cut, {} unreadable, {} skipped, {} withheld, {} kernel threads, {} dropped · {} links, {} followed, {} fdinfo, {} refused · netns unreadable {}",
             self.read,
             self.cut,
             self.unreadable,
             self.skipped,
+            self.withheld,
             self.kernel_threads,
             self.dropped,
             self.descriptors,
@@ -397,11 +487,7 @@ impl fmt::Display for ScanReport {
             self.tables_ms,
             self.pair_ms,
             self.pair_ops,
-            if self.pair_cut {
-                " (cut: last relations kept)"
-            } else {
-                ""
-            },
+            self.cut_note(),
             self.total_ms()
         )
     }
@@ -426,12 +512,61 @@ mod tests {
 
     #[test]
     fn should_resume_a_cut_scan_where_it_stopped() {
+        let none = |_| false;
         let mut pids = vec![9, 1, 30, 4, 12];
-        scan_order(&mut pids, 10);
+        scan_order(&mut pids, 10, none);
         assert_eq!(pids, [12, 30, 1, 4, 9]);
-        assert_eq!(resume_from([30, 1, 4], 10), 30);
-        assert_eq!(resume_from([4, 9], 10), 4, "wrapped round");
-        assert_eq!(resume_from([], 10), 0, "nothing skipped: start over");
+        assert_eq!(resume_from([30, 1, 4], 10, none), 30);
+        assert_eq!(resume_from([4, 9], 10, none), 4, "wrapped round");
+        assert_eq!(resume_from([], 10, none), 0, "nothing skipped: start over");
+    }
+
+    #[test]
+    fn should_read_the_users_own_processes_first_whatever_the_resume_point() {
+        let own = |p| p == 4 || p == 30;
+        let mut pids = vec![9, 1, 30, 4, 12];
+        scan_order(&mut pids, 10, own);
+        assert_eq!(pids, [30, 4, 12, 1, 9]);
+        assert_eq!(resume_from([12, 1, 9], 10, own), 12);
+
+        // Twenty processes of another user holding 16,384 descriptors each would spend the
+        // whole 262,144 budget; read in this order, the user's own are read before any.
+        let budget = crate::fds::Budget::new(262_144);
+        let mut pids: Vec<u32> = (1..=24).collect();
+        let own = |p| p > 20;
+        scan_order(&mut pids, 0, own);
+        let read: Vec<u32> = pids
+            .iter()
+            .copied()
+            .filter(|&p| budget.take(if own(p) { 100 } else { 16_384 }))
+            .collect();
+        assert!((21..=24).all(|p| read.contains(&p)), "{read:?}");
+    }
+
+    #[test]
+    fn should_read_the_collectors_and_the_users_namespaces_before_anothers() {
+        let namespaces = Namespaces {
+            pids: BTreeMap::from([
+                (1, vec![1, 2]),
+                (2, (100..200).collect()),
+                (3, vec![5]),
+                (4, (300..350).collect()),
+            ]),
+            own: BTreeSet::from([1]),
+        };
+        let order: Vec<(u64, bool)> = namespace_order(&namespaces, Some(3))
+            .into_iter()
+            .map(|(ns, _, own)| (ns, own))
+            .collect();
+        assert_eq!(order, [(3, true), (1, true), (2, false), (4, false)]);
+
+        // The user's own take what is left; the others share the rest equally.
+        assert_eq!(
+            allowance(MAX_TABLE_BYTES_PER_SCAN, true, 2),
+            MAX_TABLE_BYTES_PER_SCAN
+        );
+        assert_eq!(allowance(1000, false, 2), 500);
+        assert_eq!(allowance(1000, false, 0), 1000);
     }
 
     fn my_netns() -> u64 {
@@ -441,7 +576,10 @@ mod tests {
     #[test]
     fn should_read_this_namespaces_tables_once() {
         let me = std::process::id();
-        let namespaces = BTreeMap::from([(my_netns(), vec![u32::MAX, me])]);
+        let namespaces = Namespaces {
+            pids: BTreeMap::from([(my_netns(), vec![u32::MAX, me])]),
+            own: BTreeSet::new(),
+        };
         let (tables, stats) = read_tables(&namespaces);
         assert_eq!(tables.len(), 1);
         assert_eq!(stats.namespaces, 1);
@@ -451,7 +589,10 @@ mod tests {
 
     #[test]
     fn should_not_read_a_namespace_through_a_process_of_another() {
-        let namespaces = BTreeMap::from([(my_netns() ^ 1, vec![std::process::id()])]);
+        let namespaces = Namespaces {
+            pids: BTreeMap::from([(my_netns() ^ 1, vec![std::process::id()])]),
+            own: BTreeSet::new(),
+        };
         let (tables, stats) = read_tables(&namespaces);
         assert!(tables.is_empty(), "this process is in another namespace");
         assert_eq!(stats.unread, 1);

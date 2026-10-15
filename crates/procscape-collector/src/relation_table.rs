@@ -85,6 +85,37 @@ impl Table {
         delta.ends.sort_unstable_by_key(|(id, _)| *id);
     }
 
+    /// Replaces the user's own part of the table with a pass over own processes alone,
+    /// after a full pass ran out of operations. Relations between two own processes are
+    /// replaced by `fresh`, which holds only such relations; every other relation, those
+    /// with another user's end included, stays as the last complete scan left it, so the
+    /// two sets share no key. Own processes' ends (`own_ends`) are sent fresh except their
+    /// unpaired counts: those depend on other users' holdings, which the own-only pass
+    /// cannot see, and stay as the last complete scan counted them. Other users' ends
+    /// stay as they were.
+    pub fn replace_own(
+        &mut self,
+        fresh: HashMap<RelationKey, Relation>,
+        own_ends: impl IntoIterator<Item = (ProcessId, Ends)>,
+        own: impl Fn(ProcessId) -> bool,
+        delta: &mut Delta,
+    ) {
+        let mut relations = fresh;
+        for (key, r) in &self.relations {
+            if !(own(key.a) && own(key.b)) {
+                relations.insert(*key, *r);
+            }
+        }
+        let ends: Vec<(ProcessId, Ends)> = own_ends
+            .into_iter()
+            .map(|(id, mut ends)| {
+                ends.unpaired = self.ends_of(id).unpaired;
+                (id, ends)
+            })
+            .collect();
+        self.replace(relations, ends, delta);
+    }
+
     /// Every relation, sorted by key.
     pub fn relations(&self) -> Vec<Relation> {
         let mut out: Vec<Relation> = self.relations.values().copied().collect();

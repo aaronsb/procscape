@@ -483,7 +483,7 @@ fn id(pid: u32) -> ProcessId {
 }
 
 /// A unix dump: 10 and 11 connected, 12 and 13 listening.
-fn dump(_: &std::collections::BTreeMap<u64, Vec<u32>>, _: &mut ScanReport) -> Sources {
+fn dump(_: &crate::scan::Namespaces, _: &mut ScanReport) -> Sources {
     let socket = |inode, peer, listening| crate::sockdiag::UnixSocket {
         inode,
         peer,
@@ -729,4 +729,126 @@ fn should_send_no_inode_of_a_real_scans_objects() {
         }
     }
     drop((reader, writer, a, b));
+}
+
+#[test]
+fn should_drop_another_users_stored_descriptors_before_the_users_own() {
+    let mut state = State::new(1, false);
+    state.limits.stored = 3;
+    // The user's set is read first, so it is the older one.
+    state.advance(
+        vec![holder(&state, 1, true, &[20, 21], true)],
+        true,
+        0.0,
+        dump,
+    );
+    let mut skipped = holder(&state, 1, true, &[20, 21], true);
+    skipped.fds = Some((FdRead::Skipped, crate::fds::FdCounts::default()));
+    state.advance(
+        vec![skipped, holder(&state, 2, false, &[22, 23], true)],
+        true,
+        0.0,
+        dump,
+    );
+    assert_eq!(state.report.scan.as_ref().unwrap().dropped, 1);
+    assert!(
+        state.entries[&id(1)].descriptors.is_some(),
+        "the user's older set stays"
+    );
+    assert_eq!(
+        state.entries[&id(2)].fds,
+        FdState::NotYetRead,
+        "the other's went"
+    );
+}
+
+/// `maps` text with `n` writable shared memfd mappings, inodes from `first`.
+fn shared_maps_text(first: u64, n: u64) -> Vec<u8> {
+    use std::fmt::Write;
+    let mut text = String::new();
+    for i in 0..n {
+        let start = 0x1000_0000 + i * 0x2000;
+        writeln!(
+            text,
+            "{start:x}-{:x} rw-s 00000000 00:01 {} /memfd:x (deleted)",
+            start + 0x1000,
+            first + i
+        )
+        .unwrap();
+    }
+    text.into_bytes()
+}
+
+/// Two unix connections between 1 and 2, and one between 1 and 3.
+fn two_connections(_: &crate::scan::Namespaces, _: &mut ScanReport) -> Sources {
+    let socket = |inode, peer| crate::sockdiag::UnixSocket {
+        inode,
+        peer: Some(peer),
+        listening: false,
+    };
+    Sources {
+        unix: [(10, 11), (14, 15), (20, 21)]
+            .into_iter()
+            .flat_map(|(a, b)| [socket(a, b), socket(b, a)])
+            .collect(),
+        tables: Vec::new(),
+    }
+}
+
+#[test]
+fn should_send_the_users_relations_fresh_when_another_user_cuts_the_pass() {
+    let mut state = State::new(1, false);
+    state.caps.ops = 2000;
+    // A good scan: the user's 1 and 2 share one connection, 1 and another user's 3 one.
+    let first = vec![
+        holder(&state, 1, true, &[10, 20], true),
+        holder(&state, 2, true, &[11], true),
+        holder(&state, 3, false, &[21], true),
+    ];
+    state.advance(first, true, 0.0, two_connections);
+    let unix = |state: &State, a, b| {
+        state
+            .relations()
+            .into_iter()
+            .find(|r| r.key() == unix_key(a, b))
+    };
+    assert_eq!(unix(&state, 1, 2).map(|r| r.count), Some(1));
+    assert!(unix(&state, 1, 3).is_some());
+
+    // The user's processes now share a second connection, while another user's four
+    // processes map enough shared memory to spend the whole operation budget.
+    let mut second = vec![
+        holder(&state, 1, true, &[10, 14, 20], true),
+        holder(&state, 2, true, &[11, 15], true),
+        holder(&state, 3, false, &[], true),
+    ];
+    for (n, pid) in (40..44).enumerate() {
+        let mut o = holder(&state, pid, false, &[], true);
+        o.maps = MapsRead::Changed {
+            hash: 1,
+            raw: shared_maps_text(1_000_000 * (n as u64 + 1), 1000),
+        };
+        second.push(o);
+    }
+    state.advance(second, true, 0.0, two_connections);
+    let scan = state.report.scan.clone().unwrap();
+    eprintln!(
+        "cut pass: {} ops, own-only pass {} ops",
+        scan.pair_ops, scan.fallback_ops
+    );
+    assert!(scan.pair_cut && scan.own_fallback && !scan.fallback_cut);
+    assert_eq!(
+        unix(&state, 1, 2).map(|r| r.count),
+        Some(2),
+        "the user's relation is sent fresh"
+    );
+    assert!(
+        unix(&state, 1, 3).is_some(),
+        "a relation with another user's end stays as the last complete scan left it"
+    );
+    assert_eq!(
+        state.ends_of(id(1)).unpaired.unix,
+        0,
+        "unpaired counts stay from the last complete scan"
+    );
 }

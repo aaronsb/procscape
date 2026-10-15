@@ -122,6 +122,9 @@ pub struct Holdings<'a> {
     pub descriptors: Option<&'a Descriptors>,
     /// Its shared mappings.
     pub shared: &'a [SharedMap],
+    /// Wholly the user's own by ADR-401's test. Another user's input never displaces a
+    /// relation with an own end: such relations rank first under every cap.
+    pub own: bool,
 }
 
 impl Holdings<'_> {
@@ -275,8 +278,11 @@ struct Builder {
     paired: Paired,
     ports: HashMap<ProcessId, Vec<Port>>,
     ops: Ops,
-    /// Most relations made before the caps trim them: four times what may travel.
+    /// Most relations made before the caps trim them: four times what may travel. A
+    /// relation with an own end is exempt.
     ceiling: usize,
+    /// The user's own processes.
+    own: HashSet<ProcessId>,
 }
 
 impl Builder {
@@ -292,7 +298,10 @@ impl Builder {
             if let Some(r) = self.paired.relations.get_mut(&key) {
                 r.count = r.count.saturating_add(1);
                 r.candidate &= candidate;
-            } else if self.paired.relations.len() < self.ceiling {
+            } else if self.paired.relations.len() < self.ceiling
+                || self.own.contains(&key.a)
+                || self.own.contains(&key.b)
+            {
                 self.paired.relations.insert(
                     key,
                     Relation {
@@ -417,6 +426,7 @@ pub fn pair(
             limit: caps.ops,
         },
         ceiling: caps.relations.saturating_mul(4),
+        own: processes.iter().filter(|h| h.own).map(|h| h.id).collect(),
     };
     let read: HashMap<u64, bool> = tables.iter().map(|t| (t.netns, t.cut)).collect();
     let dumped: HashSet<u64> = unix.iter().map(|s| s.inode).collect();
@@ -479,22 +489,27 @@ pub fn pair(
         mut paired,
         ports,
         ops,
+        own,
         ..
     } = builder;
     paired.ops = ops.spent;
     paired.cut = ops.exhausted();
+    // Listening ports go to the user's own processes first.
     let mut room = caps.ports;
-    for (id, ports) in sorted(ports) {
+    let mut ports = sorted(ports);
+    ports.sort_by_key(|(id, _)| !own.contains(id));
+    for (id, ports) in ports {
         room -= paired.ends.entry(id).or_default().set_ports(ports, room);
     }
-    limit(&mut paired, caps);
+    limit(&mut paired, caps, &own);
     paired
 }
 
 /// Keeps at most `caps.per_kind` relations per process and kind and `caps.relations` in
-/// all, the ones standing for the most objects first, and counts each one left out at
-/// both its ends.
-fn limit(paired: &mut Paired, caps: Caps) {
+/// all, and counts each one left out at both its ends. Relations with an end in `own`
+/// rank ahead of every other, so another user's crowd of processes cannot evict the
+/// user's own; within each group, the ones standing for the most objects come first.
+fn limit(paired: &mut Paired, caps: Caps, own: &HashSet<ProcessId>) {
     let kind = |k: RelationKind| RelationKind::ALL.iter().position(|x| *x == k).unwrap_or(0);
     let mut per: HashMap<(ProcessId, usize), usize> = HashMap::new();
     for r in paired.relations.values() {
@@ -508,7 +523,8 @@ fn limit(paired: &mut Paired, caps: Caps) {
         return;
     }
     let mut order: Vec<Relation> = paired.relations.values().copied().collect();
-    order.sort_unstable_by_key(|r| (std::cmp::Reverse(r.count), r.key()));
+    let own_end = |r: &Relation| own.contains(&r.a) || own.contains(&r.b);
+    order.sort_unstable_by_key(|r| (!own_end(r), std::cmp::Reverse(r.count), r.key()));
     let mut kept: HashMap<(ProcessId, usize), usize> = HashMap::new();
     let mut total = 0;
     for r in order {
