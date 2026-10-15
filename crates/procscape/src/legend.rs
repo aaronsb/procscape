@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use procscape_protocol::classify::Role;
 
-use crate::{cards::Mark, category, faceted::Pattern, palette};
+use crate::{buses, cards::Mark, category, faceted::Pattern, palette, routes::Kind};
 
 /// Draws the legend every frame.
 pub struct LegendPlugin;
@@ -47,16 +47,16 @@ fn diagonals(painter: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke, ri
     }
 }
 
-/// Fills `rect` with `color` and draws `pattern` over it, as the towers draw it.
-pub(crate) fn fill(
+/// Fills `rect` with `color` and draws `pattern` over it in `ink`, as the scene draws it.
+fn fill(
     painter: &egui::Painter,
     rect: egui::Rect,
     color: egui::Color32,
     pattern: Pattern,
+    ink: egui::Color32,
 ) {
     painter.rect_filled(rect, 0.0, color);
     let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-    let ink = color32(pattern.ink());
     let line = egui::Stroke::new(1.2, ink);
     match pattern {
         Pattern::Solid => {}
@@ -89,6 +89,17 @@ pub(crate) fn fill(
 
 /// One row: a swatch in its color and pattern, and its name.
 pub(crate) fn row(ui: &mut egui::Ui, color: egui::Color32, pattern: Pattern, name: &str) {
+    inked_row(ui, color, pattern, color32(pattern.ink()), name);
+}
+
+/// One row whose pattern is drawn in `ink` rather than the pattern's own.
+fn inked_row(
+    ui: &mut egui::Ui,
+    color: egui::Color32,
+    pattern: Pattern,
+    ink: egui::Color32,
+    name: &str,
+) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
         // Plain swatches keep rounded corners; a pattern needs the square edge it is clipped to.
@@ -96,7 +107,7 @@ pub(crate) fn row(ui: &mut egui::Ui, color: egui::Color32, pattern: Pattern, nam
         if pattern == Pattern::Solid {
             ui.painter().rect_filled(rect, corner, color);
         } else {
-            fill(ui.painter(), rect, color, pattern);
+            fill(ui.painter(), rect, color, pattern, ink);
         }
         // An outline keeps dark swatches, such as guard, visible on the dark panel.
         ui.painter().rect_stroke(
@@ -149,6 +160,13 @@ fn legend(ctx: &egui::Context) {
                             for mark in Mark::ALL {
                                 let pattern = palette::mark_pattern(mark);
                                 row(ui, MARK_GROUND, pattern, mark.label());
+                            }
+                            ui.add_space(4.0);
+                            ui.label(egui::RichText::new("Buses").strong().size(11.0));
+                            let ground = MARK_GROUND.to_array();
+                            let ink = color32(buses::ink([ground[0], ground[1], ground[2]]));
+                            for kind in Kind::ALL {
+                                inked_row(ui, MARK_GROUND, buses::pattern(kind), ink, kind.label());
                             }
                         });
                     });

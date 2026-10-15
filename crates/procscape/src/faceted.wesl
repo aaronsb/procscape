@@ -14,7 +14,10 @@
 // The mesh's UVs run 0..1 across every face, with v rising upward on side faces.
 //
 // A mesh with a second UV channel (a bus) carries in its x how many buses the face holds;
-// a trunk's wide faces are ruled into that many lanes with lines like its edges.
+// a trunk's wide faces are ruled into that many lanes with lines like its edges. Its y is
+// the distance along the band in band widths: a bus's pattern runs along the band, one
+// repeat across its width, in a lighter tone of the bus's own color. Narrow faces and caps
+// carry zero lanes and no pattern.
 
 import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
@@ -50,6 +53,8 @@ const PATTERN_PX: f32 = 6.0;
 // Each pattern's ink as sRGB bytes, indexed by pattern, as in faceted.rs `Pattern::ink`.
 const INKS: array<vec3<f32>, 5> = array<vec3<f32>, 5>(vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(255.0, 176.0, 32.0), vec3<f32>(242.0, 242.0, 242.0), vec3<f32>(255.0, 64.0, 96.0), vec3<f32>(159.0, 232.0, 255.0));
 const FAR: f32 = 1e6;
+// How far a bus's pattern ink is drawn from its color toward white, as buses.rs `TINT`.
+const BUS_TINT: f32 = 0.35;
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     let low = c / 12.92;
@@ -156,14 +161,24 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let edge = max(max(edge_across, edge_up), ruled);
 
     // The pattern stops short of the darkened edges, so they stay one clean line.
+    let base = srgb_to_linear(srgb);
     let centre = get_world_from_local(in.instance_index)[3].xyz;
-    let q = face_plane(in.world_position.xyz - centre, in.world_normal) / PERIOD;
+    var q = face_plane(in.world_position.xyz - centre, in.world_normal) / PERIOD;
+    var patterned = 1.0;
+    @if(VERTEX_UVS_B) {
+        q = vec2<f32>(in.uv.x, in.uv_b.y);
+        patterned = select(0.0, 1.0, lanes > 0.5);
+    }
     let fw = fwidth(q);
     let repeat_px = 1.0 / max(max(fw.x, fw.y), 1e-6);
-    let shown = smoothstep(PATTERN_PX * 0.5, PATTERN_PX, repeat_px);
+    let shown = smoothstep(PATTERN_PX * 0.5, PATTERN_PX, repeat_px) * patterned;
     let kind = (tag >> PATTERN_SHIFT) & 7u;
     let coverage = pattern_coverage(kind, q, fw) * shown * (1.0 - edge);
-    let face = mix(srgb_to_linear(srgb), ink(kind), coverage);
+    var pattern_ink = ink(kind);
+    @if(VERTEX_UVS_B) {
+        pattern_ink = mix(base, vec3<f32>(1.0), BUS_TINT);
+    }
+    let face = mix(base, pattern_ink, coverage);
     pbr_input.material.base_color = vec4<f32>(face, pbr_input.material.base_color.a);
 
     var out: FragmentOutput;
