@@ -191,16 +191,24 @@ pub(crate) fn samples(points: &[Vec3], counts: &[u32], radii: &[f32]) -> Vec<Sam
 
 /// The band's frame at each sample: across its width (always horizontal) and up through its
 /// thickness. A vertical tangent keeps the previous width axis, which is what makes a bend
-/// that climbs flatwise.
+/// that climbs flatwise. The width axis also keeps its side from one sample to the next: a
+/// band that doubles back over a climb, as where a port's tray lies between its drop and
+/// its face, heads one way before the climb and the other way after it, and taking its side
+/// afresh from the heading there would turn the band over between two samples.
 pub(crate) fn frames(samples: &[Sample]) -> Vec<(Vec3, Vec3)> {
-    let mut width = Vec3::Z;
+    let mut width: Option<Vec3> = None;
     samples
         .iter()
         .map(|s| {
             let w = Vec3::Y.cross(s.tangent);
             if w.length_squared() > 1e-8 {
-                width = w.normalize();
+                let w = w.normalize();
+                width = Some(match width {
+                    Some(last) if w.dot(last) < 0.0 => -w,
+                    _ => w,
+                });
             }
+            let width = *width.get_or_insert(Vec3::Z);
             (width, s.tangent.cross(width).normalize())
         })
         .collect()
@@ -335,7 +343,7 @@ pub(crate) fn fold_steps(points: &[Vec3], counts: &[u32], radii: &[f32]) -> Vec<
 /// Every triangle of `mesh` with real area whose winding faces away from its vertices'
 /// normals, so it would be culled.
 #[cfg(test)]
-fn backwards(mesh: &MeshData) -> Vec<[u32; 3]> {
+pub(crate) fn backwards(mesh: &MeshData) -> Vec<[u32; 3]> {
     let at = |i: u32| Vec3::from_array(mesh.positions[i as usize]);
     let normal = |i: u32| Vec3::from_array(mesh.normals[i as usize]);
     mesh.indices
@@ -407,6 +415,51 @@ mod tests {
                 backwards(&mesh)
             );
         }
+    }
+
+    #[test]
+    fn should_keep_a_band_face_up_where_it_doubles_back_over_a_climb() {
+        // A port whose tray lies between its drop and its face: the floor run heads away
+        // from the face, climbs, and the stub heads back into it, both bends flatwise.
+        // Into a port and out of one, facing either way, with a long and a short floor run.
+        let mut cases: Vec<Case> = Vec::new();
+        for face in [1.0, -1.0] {
+            for run in [1.0, 0.1] {
+                let into = vec![
+                    Vec3::new(-face * 3.0, 0.15, 3.0),
+                    Vec3::new(-face * 3.0, 0.15, 0.0),
+                    Vec3::new(-face * 3.0 - face * run, 0.15, 0.0),
+                    Vec3::new(-face * 3.0 - face * run, 5.0, 0.0),
+                    Vec3::new(-face * 3.0 - face * run + face * 0.4, 5.0, 0.0),
+                ];
+                let mut out = into.clone();
+                out.reverse();
+                for (way, points) in [("into", into), ("out of", out)] {
+                    cases.push((
+                        format!("{way} a port facing {face}, run {run}"),
+                        points,
+                        vec![1; 4],
+                        Vec::new(),
+                    ));
+                }
+            }
+        }
+        let mut torn = Vec::new();
+        for (name, points, counts, radii) in cases {
+            let f = frames(&samples(&points, &counts, &radii));
+            let reversed: Vec<usize> = (1..f.len())
+                .filter(|&k| f[k].0.dot(f[k - 1].0) < 0.0)
+                .collect();
+            let mut mesh = MeshData::default();
+            mesh.sweep(&points, &counts, &radii);
+            let culled = backwards(&mesh).len();
+            if !reversed.is_empty() || culled > 0 {
+                torn.push(format!(
+                    "{name}: width axis reverses at samples {reversed:?}, {culled} triangles face inward"
+                ));
+            }
+        }
+        assert!(torn.is_empty(), "{torn:#?}");
     }
 
     #[test]
