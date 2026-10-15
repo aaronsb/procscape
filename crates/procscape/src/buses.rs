@@ -273,7 +273,13 @@ fn follow(
 )]
 mod tests {
     use super::*;
-    use crate::{demo, sweep};
+    use crate::{
+        demo, sweep,
+        towers::{
+            FeedEvent,
+            tests::{Frames, pid, spot, tower_of},
+        },
+    };
 
     use procscape_layout::Placement;
 
@@ -384,6 +390,58 @@ mod tests {
         );
         assert!(!touches(&relations, std::iter::empty()));
         assert!(!touches(&[], [id(1)].into_iter()));
+    }
+
+    /// Three towers in a row, the first two joined by a unix socket, after their first frame;
+    /// and how many routing passes have run.
+    fn joined() -> (Frames, u64) {
+        let mut frames = Frames::scene();
+        frames.run(vec![
+            FeedEvent::Upsert(
+                [0.0, 14.4, 28.8]
+                    .into_iter()
+                    .zip(1..)
+                    .map(|(x, n)| tower_of(pid(n), 2, spot(x)))
+                    .collect(),
+            ),
+            FeedEvent::Relations(vec![Relation {
+                a: pid(1),
+                b: pid(2),
+                kind: Kind::Unix,
+                candidate: false,
+            }]),
+        ]);
+        let passes = passes(&frames);
+        (frames, passes)
+    }
+
+    fn passes(frames: &Frames) -> u64 {
+        frames.app.world().resource::<RouteStats>().passes
+    }
+
+    #[test]
+    fn should_route_once_more_when_a_tower_at_the_end_of_a_bus_moves() {
+        let (mut frames, before) = joined();
+        assert_eq!(before, 1, "the first frame routes the bus");
+        frames.run(vec![FeedEvent::Upsert(vec![tower_of(
+            pid(2),
+            2,
+            spot(20.0),
+        )])]);
+        assert_eq!(passes(&frames), 2);
+        frames.run(Vec::new());
+        assert_eq!(passes(&frames), 2, "and only once");
+    }
+
+    #[test]
+    fn should_not_route_when_a_tower_no_bus_reaches_moves() {
+        let (mut frames, before) = joined();
+        frames.run(vec![FeedEvent::Upsert(vec![tower_of(
+            pid(3),
+            2,
+            spot(40.0),
+        )])]);
+        assert_eq!(passes(&frames), before);
     }
 
     #[test]
