@@ -251,6 +251,12 @@ fn parse_passwd(text: &str) -> HashMap<u32, String> {
     users
 }
 
+/// The viewer's own user id: the owner of its `/proc` entry, which is its effective user.
+pub fn own_uid() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self").ok().map(|m| m.uid())
+}
+
 /// User names by id, read once from `/etc/passwd`; empty when it cannot be read, and ids
 /// then show as numbers.
 pub fn users() -> HashMap<u32, String> {

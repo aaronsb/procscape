@@ -21,6 +21,10 @@ pub struct Sockets {
     pub ends: Ends,
     /// Its buses, one entry per kind present, in tray order.
     pub buses: Vec<BusCount>,
+    /// It is another user's process and the collector runs under `--conceal`, which reads
+    /// only the user's own descriptors: the collector sends it no ends, so its empty ends say
+    /// nothing about whether they were read.
+    pub concealed: bool,
 }
 
 /// A process's buses of one kind.
@@ -61,7 +65,11 @@ impl Sockets {
                 inferred,
             })
             .collect();
-        Self { ends, buses }
+        Self {
+            ends,
+            buses,
+            concealed: false,
+        }
     }
 }
 
@@ -71,7 +79,9 @@ fn descriptors(state: FdState) -> &'static str {
         FdState::Read => "Descriptors read in the last scan.",
         FdState::Cut => "Descriptors cut at the collector's limit: counts may be short.",
         FdState::Unreadable => "Descriptors unreadable: none of its sockets are known.",
-        FdState::NotYetRead => "Descriptors not yet read: it started after the last scan.",
+        FdState::NotYetRead => {
+            "Descriptors not yet read: the collector has not scanned it since it started or changed."
+        }
     }
 }
 
@@ -121,8 +131,14 @@ fn classes(e: &Ends) -> Vec<(Class, u32, String)> {
 }
 
 /// What the section says about a process's sockets beyond its rows, in order.
-fn notes(e: &Ends) -> Vec<String> {
-    let mut out = vec![descriptors(e.fds).to_owned()];
+fn notes(s: &Sockets) -> Vec<String> {
+    let e = &s.ends;
+    let read = if s.concealed {
+        "Another user's process: its sockets are not read under --conceal."
+    } else {
+        descriptors(e.fds)
+    };
+    let mut out = vec![read.to_owned()];
     if e.unpaired
         .unix
         .saturating_add(e.unpaired.pipe)
@@ -130,6 +146,9 @@ fn notes(e: &Ends) -> Vec<String> {
         > 0
     {
         out.push("Peer unseen: unreadable, concealed, or in another namespace.".to_owned());
+    }
+    if e.unpaired_stale {
+        out.push("Unpaired counts are from the last complete scan.".to_owned());
     }
     if e.unplaced > 0 {
         out.push(
@@ -180,7 +199,7 @@ pub(super) fn sockets(ui: &mut egui::Ui, s: &Sockets) {
             ui.end_row();
         }
     });
-    for note in notes(e) {
+    for note in notes(s) {
         ui.weak(note);
     }
     if !e.ports.is_empty() || e.ports_left > 0 {
@@ -209,6 +228,11 @@ pub(super) fn sockets(ui: &mut egui::Ui, s: &Sockets) {
 mod tests {
     use super::*;
 
+    /// The notes for a process of the user's own with these ends.
+    fn notes_of(ends: Ends) -> Vec<String> {
+        notes(&Sockets::new(ends, []))
+    }
+
     #[test]
     fn should_say_how_far_the_collector_read_a_processs_sockets() {
         use procscape_protocol::{Listening, Unpaired};
@@ -222,6 +246,7 @@ mod tests {
             unplaced: 2,
             relations_left: 1,
             tables_cut: true,
+            unpaired_stale: true,
             fds: FdState::Cut,
             ..Ends::default()
         };
@@ -234,28 +259,59 @@ mod tests {
             ]
         );
         assert_eq!(
-            notes(&ends),
+            notes_of(ends),
             [
                 "Descriptors cut at the collector's limit: counts may be short.",
                 "Peer unseen: unreadable, concealed, or in another namespace.",
+                "Unpaired counts are from the last complete scan.",
                 "Unplaced: its network namespace, or that namespace's tables, could not be read.",
                 "Its namespace's TCP and UDP tables were cut: network counts may be short.",
                 "1 relation left out by the collector's caps.",
             ]
         );
         assert_eq!(
-            notes(&Ends::not_yet_read()),
-            ["Descriptors not yet read: it started after the last scan."]
+            notes_of(Ends::not_yet_read()),
+            [
+                "Descriptors not yet read: the collector has not scanned it since it started or changed."
+            ]
+        );
+        // Not yet read keeps what the ends count (ADR-201 decision 5).
+        assert_eq!(
+            notes_of(Ends {
+                relations_left: 2,
+                ..Ends::not_yet_read()
+            }),
+            [
+                "Descriptors not yet read: the collector has not scanned it since it started or changed.",
+                "2 relations left out by the collector's caps.",
+            ]
         );
         assert_eq!(
-            notes(&Ends {
+            notes_of(Ends {
                 fds: FdState::Unreadable,
                 ..Ends::default()
             }),
             ["Descriptors unreadable: none of its sockets are known."]
         );
+        assert_eq!(
+            notes_of(Ends::default()),
+            ["Descriptors read in the last scan."]
+        );
         assert_eq!(scope(PortScope::Loopback), "local");
         assert_eq!(scope(PortScope::Any), "any address");
+    }
+
+    #[test]
+    fn should_say_another_users_process_is_not_read_under_conceal() {
+        let concealed = Sockets {
+            concealed: true,
+            ..Sockets::default()
+        };
+        assert_eq!(
+            notes(&concealed),
+            ["Another user's process: its sockets are not read under --conceal."],
+            "not that its descriptors were read"
+        );
     }
 
     #[test]

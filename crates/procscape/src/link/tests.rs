@@ -571,6 +571,39 @@ fn should_keep_the_last_selection_and_collapse_rearranges() {
 }
 
 #[test]
+fn should_say_another_users_process_is_not_read_under_conceal() {
+    let mut root = record(1, None, "sshd");
+    root.info.uid = 0;
+    root.info.euid = 0;
+    let mut setuid = record(3, Some(2), "su");
+    setuid.info.euid = 0;
+    let mut mirror = Mirror {
+        processes: [root, record(2, None, "zsh"), setuid]
+            .into_iter()
+            .map(|r| (r.info.id, r))
+            .collect(),
+        conceal: Some(1000),
+        ..Mirror::default()
+    };
+    let users = HashMap::new();
+    let concealed = |mirror: &Mirror, n| {
+        mirror
+            .details(Some(pid(n)), &users)
+            .expect("selected")
+            .sockets
+            .concealed
+    };
+    assert!(concealed(&mirror, 1), "root's");
+    assert!(!concealed(&mirror, 2), "the user's own");
+    assert!(concealed(&mirror, 3), "not wholly the user's");
+    mirror.conceal = None;
+    assert!(
+        !concealed(&mirror, 1),
+        "without --conceal every process is read"
+    );
+}
+
+#[test]
 fn should_detail_the_selected_process_until_it_exits() {
     let mut mirror = Mirror {
         processes: [record(1, None, "init"), record(2, Some(1), "shell")]

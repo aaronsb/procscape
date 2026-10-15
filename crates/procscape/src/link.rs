@@ -118,6 +118,9 @@ struct Mirror {
     buses: Vec<routes::Relation>,
     /// The ends changed since they were last sent.
     ends_stale: bool,
+    /// Under `--conceal`, the viewer's own user: the collector reads no other user's
+    /// descriptors then, and sends their processes no ends.
+    conceal: Option<u32>,
 }
 
 impl Mirror {
@@ -143,6 +146,9 @@ impl Mirror {
                 .filter(|r| r.a == id || r.b == id)
                 .map(|r| (kind(r.kind), r.count, r.candidate)),
         );
+        details.sockets.concealed = self
+            .conceal
+            .is_some_and(|own| record.info.uid != own || record.info.euid != own);
         Some(details)
     }
 
@@ -483,11 +489,11 @@ fn stream(
     let mut buf = Vec::new();
     let mut out = Vec::new();
 
-    // Whether other users' addresses are absolute matters once the details panel shows them.
+    // Other users' addresses are concealed exactly when their descriptors go unread.
     let ServerFrame::Hello {
         version,
         collector_pid,
-        raw_addresses: _,
+        raw_addresses,
     } = framing::read_frame(&mut reader, &mut buf, MAX_FRAME)?
     else {
         return Err(invalid("collector did not say hello"));
@@ -495,7 +501,10 @@ fn stream(
     check_version(version)?;
 
     let users = details::users();
-    let mut mirror = Mirror::default();
+    let mut mirror = Mirror {
+        conceal: (!raw_addresses).then(details::own_uid).flatten(),
+        ..Mirror::default()
+    };
     let mut laid_out = false;
     let mut synced = false;
     loop {
