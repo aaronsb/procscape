@@ -59,6 +59,14 @@ considered:
   - operator: aaronsb
     said: "⅓ toward destination, full near the end"
     via: the operator's choice in a session question on the follow's look blend, over 'Even split all the way'; the option labels were written by the agent; relayed by the coordinating session, 2026-10-15
+  - operator: aaronsb
+    said: "Yes, that's the walk"
+    via: the operator's choice in a session question on ADR-312's confident probe (walk), whether double clicking a far end in the pipe panel to fly there, select it on arrival and open its biggest group of pipes is the walk meant, over 'Not quite'; the option labels were written by the agent; relayed by the coordinating session, 2026-10-15
+    covers: [walk]
+  - operator: aaronsb
+    said: "Kind it has most of"
+    via: the operator's choice in a session question on ADR-312's not-confident probe (related), whether the largest set of related pipes is the kind of connection the process has most of or the busiest bundle leaving one side of its tower, over 'Busiest bundle on the tower'; the option labels were written by the agent; relayed by the coordinating session, 2026-10-15
+    covers: [related]
 status: proposed
 date: 2026-10-15
 deciders:
