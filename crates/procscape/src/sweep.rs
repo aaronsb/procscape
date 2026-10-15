@@ -7,7 +7,8 @@
 //! only the band's four long edges and its end caps are drawn, never a seam along it. The
 //! second UV channel carries, on the wide faces, how many buses the band holds, which the
 //! shader rules them into, and the distance along the band in band widths, which the shader
-//! lays the kind's pattern along; the narrow faces and caps carry no lanes and no pattern.
+//! lays a single band's pattern along; the narrow faces and caps carry no lanes and no
+//! pattern.
 
 use bevy::math::Vec3;
 

@@ -15,9 +15,11 @@
 //
 // A mesh with a second UV channel (a bus) carries in its x how many buses the face holds;
 // a trunk's wide faces are ruled into that many lanes with lines like its edges. Its y is
-// the distance along the band in band widths: a bus's pattern runs along the band, one
-// repeat across its width, in a lighter tone of the bus's own color. Narrow faces and caps
-// carry zero lanes and no pattern.
+// the distance along the band in band widths: a single band's pattern runs along it, one
+// repeat across its width. The buses sharing a trunk each sweep its faces, counting their
+// distance from different starts, so a trunk's pattern is anchored to the world instead,
+// as a box's is, and every copy draws it alike. Either way it is inked in a lighter tone of
+// the bus's own color. Narrow faces and caps carry zero lanes and no pattern.
 
 import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
@@ -166,7 +168,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var q = face_plane(in.world_position.xyz - centre, in.world_normal) / PERIOD;
     var patterned = 1.0;
     @if(VERTEX_UVS_B) {
-        q = vec2<f32>(in.uv.x, in.uv_b.y);
+        q = select(q, vec2<f32>(in.uv.x, in.uv_b.y), lanes < 1.5);
         patterned = select(0.0, 1.0, lanes > 0.5);
     }
     let fw = fwidth(q);
