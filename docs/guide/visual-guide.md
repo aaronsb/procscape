@@ -42,4 +42,10 @@ A socket that forms no bus ends in a [terminal](../architecture/viewer/ADR-303-s
 
 ![The legend: the panel enlarged, each group beside what it colours in the scene, and where the panel sits in the window](figures/legend.svg)
 
-The panel at the bottom left lists the process categories in one column, and the memory roles, marks, bus kinds, direction marks and terminals in the other.
+The panel at the bottom left lists the process categories and the strata in one column, and the memory roles, marks, bus kinds, direction marks and terminals in the other.
+
+## Strata
+
+![Strata: the frame around a landscape, the heights in floor pitches, the held horizon, the frame from above and from below, and the legend's Strata rows](figures/strata.svg)
+
+Height orders the landscape from data at rest below to leaving the host above ([ADR-308](../architecture/viewer/ADR-308-the-strata-frame-marks-each-stratum-s-level-empty-until-its-objects-are-collected.md)). The viewer draws the frame of the strata before anything is collected to stand in them: of the six, only the ground holds anything yet, and every other label ends "not yet collected". Below the ground each stratum is a plate, the floor's extent in steel at 4% with an outline in grid colour, the plates 36 apart: the machine's at −36, storage's at −72 and bedrock's at −108. The floor stays opaque, so from above the plates show only past its near edges; fly below the floor (`F`, then `Q`) to see them as sheets. The horizon is the floor's outline 3 floor pitches above the highest floor, at 18·(F+3), and the sky deck, 2 pitches higher at 18·(F+5), has no surface, only its label. Both are set at each full layout and move only when a newcomer's band would come within 2 of the horizon. Each label stands at the floor's rightmost corner in view and reads at any distance.
