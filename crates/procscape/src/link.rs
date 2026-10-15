@@ -12,7 +12,8 @@
 //! changed and ended relations and changed ends. The scene gets every relation as a bus,
 //! through the same [`FeedEvent::Relations`] the demo sends, only when what routing sees
 //! changes: a relation's object count moves the details panel and nothing else, so it never
-//! reroutes the landscape. The ends go to the terminals ([`FeedEvent::Ends`]) when any change.
+//! reroutes the landscape. The ends go to the terminals ([`FeedEvent::Ends`]) when any change
+//! ([`relations`]).
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -29,7 +30,7 @@ use bevy::prelude::*;
 use procscape_layout::{Family, Node, Placement, UpperFloor};
 use procscape_protocol::{
     ClientFrame, Delta, Ends, MapState, PROTOCOL_VERSION, PathId, ProcessId, ProcessRecord,
-    Relation, RelationKey, RelationKind, ServerFrame, Snapshot,
+    Relation, RelationKey, ServerFrame, Snapshot,
     framing::{self, MAX_FRAME},
     local_socket,
 };
@@ -38,8 +39,7 @@ use crate::{
     cards::{self, Card},
     category,
     details::{self, Details, DetailsSlot, Sockets},
-    palette,
-    routes::{self, Kind},
+    palette, routes,
     slots::{Layout, Stacked},
     towers::{FeedEvent, TowerSpec},
 };
@@ -120,27 +120,6 @@ struct Mirror {
     ends_stale: bool,
 }
 
-/// The bus kind a relation's kind is drawn as.
-fn kind(kind: RelationKind) -> Kind {
-    match kind {
-        RelationKind::Unix => Kind::Unix,
-        RelationKind::Pipe => Kind::Pipe,
-        RelationKind::Inet => Kind::Inet,
-        RelationKind::Shared => Kind::Shared,
-    }
-}
-
-/// A relation as routing sees it: its ends in the collector's order, so a pipe's writer is
-/// `a` (ADR-302), its kind, and whether it was inferred.
-fn bus(relation: &Relation) -> routes::Relation {
-    routes::Relation {
-        a: relation.a,
-        b: relation.b,
-        kind: kind(relation.kind),
-        candidate: relation.candidate,
-    }
-}
-
 impl Mirror {
     fn path(&self, id: PathId) -> &str {
         id.0.checked_sub(1)
@@ -165,40 +144,6 @@ impl Mirror {
                 .map(|r| (kind(r.kind), r.count, r.candidate)),
         );
         Some(details)
-    }
-
-    /// Takes a snapshot's relations and ends in place of the mirrored ones.
-    fn take_relations(&mut self, relations: Vec<Relation>, ends: Vec<(ProcessId, Ends)>) {
-        self.relations = relations.into_iter().map(|r| (r.key(), r)).collect();
-        self.ends = ends.into_iter().filter(|(_, e)| !e.is_empty()).collect();
-        self.ends_stale = true;
-    }
-
-    /// The buses and the ends, each when it differs from what was last sent. A relation
-    /// whose end the mirror no longer holds is left out: the collector ends it in the same
-    /// delta, so this only guards a stream that broke that promise.
-    fn relations_changed(&mut self) -> [Option<FeedEvent>; 2] {
-        let buses: Vec<routes::Relation> = self
-            .relations
-            .values()
-            .filter(|r| self.processes.contains_key(&r.a) && self.processes.contains_key(&r.b))
-            .map(bus)
-            .collect();
-        let buses = (buses != self.buses).then(|| {
-            self.buses.clone_from(&buses);
-            FeedEvent::Relations(buses)
-        });
-        let ends = std::mem::take(&mut self.ends_stale).then(|| {
-            let mut ends: Vec<(ProcessId, Ends)> = self
-                .ends
-                .iter()
-                .filter(|(id, _)| self.processes.contains_key(id))
-                .map(|(id, e)| (*id, e.clone()))
-                .collect();
-            ends.sort_unstable_by_key(|(id, _)| *id);
-            FeedEvent::Ends(ends)
-        });
-        [buses, ends]
     }
 
     /// A process's memory cards; none when its map is empty or unreadable.
@@ -680,6 +625,9 @@ pub fn rearrange_on_key(keys: Res<ButtonInput<KeyCode>>, link: Res<Link>) {
         let _ = link.commands.send(LinkCommand::Rearrange);
     }
 }
+
+mod relations;
+use relations::kind;
 
 #[cfg(test)]
 mod tests;

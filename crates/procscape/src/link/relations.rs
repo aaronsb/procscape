@@ -1,0 +1,72 @@
+//! The relations and ends mirrored from the collector (ADR-200), and what of them the scene
+//! is sent: every relation as a bus, only when what routing sees changes, and the ends when
+//! any change.
+
+use procscape_protocol::{Ends, ProcessId, Relation, RelationKind};
+
+use super::Mirror;
+use crate::{
+    routes::{self, Kind},
+    towers::FeedEvent,
+};
+
+/// The bus kind a relation's kind is drawn as.
+pub(super) fn kind(kind: RelationKind) -> Kind {
+    match kind {
+        RelationKind::Unix => Kind::Unix,
+        RelationKind::Pipe => Kind::Pipe,
+        RelationKind::Inet => Kind::Inet,
+        RelationKind::Shared => Kind::Shared,
+    }
+}
+
+/// A relation as routing sees it: its ends in the collector's order, so a pipe's writer is
+/// `a` (ADR-302), its kind, and whether it was inferred.
+fn bus(relation: &Relation) -> routes::Relation {
+    routes::Relation {
+        a: relation.a,
+        b: relation.b,
+        kind: kind(relation.kind),
+        candidate: relation.candidate,
+    }
+}
+
+impl Mirror {
+    /// Takes a snapshot's relations and ends in place of the mirrored ones.
+    pub(super) fn take_relations(
+        &mut self,
+        relations: Vec<Relation>,
+        ends: Vec<(ProcessId, Ends)>,
+    ) {
+        self.relations = relations.into_iter().map(|r| (r.key(), r)).collect();
+        self.ends = ends.into_iter().filter(|(_, e)| !e.is_empty()).collect();
+        self.ends_stale = true;
+    }
+
+    /// The buses and the ends, each when it differs from what was last sent. A relation
+    /// whose end the mirror no longer holds is left out: the collector ends it in the same
+    /// delta, so this only guards a stream that broke that promise.
+    pub(super) fn relations_changed(&mut self) -> [Option<FeedEvent>; 2] {
+        let buses: Vec<routes::Relation> = self
+            .relations
+            .values()
+            .filter(|r| self.processes.contains_key(&r.a) && self.processes.contains_key(&r.b))
+            .map(bus)
+            .collect();
+        let buses = (buses != self.buses).then(|| {
+            self.buses.clone_from(&buses);
+            FeedEvent::Relations(buses)
+        });
+        let ends = std::mem::take(&mut self.ends_stale).then(|| {
+            let mut ends: Vec<(ProcessId, Ends)> = self
+                .ends
+                .iter()
+                .filter(|(id, _)| self.processes.contains_key(id))
+                .map(|(id, e)| (*id, e.clone()))
+                .collect();
+            ends.sort_unstable_by_key(|(id, _)| *id);
+            FeedEvent::Ends(ends)
+        });
+        [buses, ends]
+    }
+}

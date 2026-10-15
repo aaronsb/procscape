@@ -9,11 +9,7 @@
 //! figure is its virtual size; in the bar a guard region counts as one page, as it does in the
 //! tower (SPEC §7), so a multi-gigabyte cage reads as present without hiding the rest.
 //!
-//! The sockets section (ADR-303 decision 9) shows the process's buses by kind, inferred ones
-//! named, its terminals by class with their counts by kind, its off-host connections, its
-//! listening ports with their scope, and how far the collector got: whether its descriptors
-//! were read, cut, unreadable or not yet read, relations the collector's caps left out, and
-//! whether its namespace's tables were cut.
+//! The sockets section is [`sockets`].
 
 use std::{
     collections::HashMap,
@@ -23,7 +19,7 @@ use std::{
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use procscape_protocol::{
-    Ends, FdState, MapState, PathId, PortScope, ProcessId, ProcessRecord,
+    MapState, PathId, ProcessId, ProcessRecord,
     classify::{Role, classify},
 };
 
@@ -33,9 +29,7 @@ use crate::{
     legend,
     link::{Link, LinkCommand, LinkStatus},
     palette,
-    routes::Kind,
     select::{SelectRequest, Selected},
-    terminals::Class,
 };
 
 /// Width of the panel's contents, in points.
@@ -44,8 +38,6 @@ const PANEL_WIDTH: f32 = 300.0;
 const BAR_HEIGHT: f32 = 14.0;
 /// Tallest the command line grows before it scrolls, in points.
 const CMDLINE_HEIGHT: f32 = 72.0;
-/// Tallest the listening ports grow before they scroll, in points.
-const PORTS_HEIGHT: f32 = 96.0;
 
 /// The shared slot holding the selected process's details: written by the link thread (or
 /// the demo's), read by the panel.
@@ -106,57 +98,6 @@ pub struct Details {
     pub memory: Memory,
     /// Its sockets and buses.
     pub sockets: Sockets,
-}
-
-/// A process's sockets as the panel shows them: its ends, and its buses by kind.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Sockets {
-    /// Its sockets that form no bus, and how far the collector read them.
-    pub ends: Ends,
-    /// Its buses, one entry per kind present, in tray order.
-    pub buses: Vec<BusCount>,
-}
-
-/// A process's buses of one kind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BusCount {
-    /// The kind.
-    pub kind: Kind,
-    /// Buses: one per other process.
-    pub count: u32,
-    /// Kernel objects they stand for.
-    pub objects: u64,
-    /// Buses inferred rather than confirmed.
-    pub inferred: u32,
-}
-
-impl Sockets {
-    /// The section for a process with these ends and relations, each relation given by its
-    /// kind, how many objects it stands for, and whether it was inferred.
-    pub fn new(ends: Ends, relations: impl IntoIterator<Item = (Kind, u32, bool)>) -> Self {
-        let mut by_kind = [(0_u32, 0_u64, 0_u32); Kind::ALL.len()];
-        for (kind, objects, inferred) in relations {
-            let Some(i) = Kind::ALL.iter().position(|&k| k == kind) else {
-                continue;
-            };
-            let slot = &mut by_kind[i];
-            slot.0 += 1;
-            slot.1 += u64::from(objects);
-            slot.2 += u32::from(inferred);
-        }
-        let buses = Kind::ALL
-            .iter()
-            .zip(by_kind)
-            .filter(|(_, (n, _, _))| *n > 0)
-            .map(|(&kind, (count, objects, inferred))| BusCount {
-                kind,
-                count,
-                objects,
-                inferred,
-            })
-            .collect();
-        Self { ends, buses }
-    }
 }
 
 /// A process's map as the panel summarizes it.
@@ -471,146 +412,6 @@ fn facts(ui: &mut egui::Ui, d: &Details) {
     sockets(ui, &d.sockets);
 }
 
-/// How far the collector read a process's descriptors, in words.
-fn descriptors(state: FdState) -> &'static str {
-    match state {
-        FdState::Read => "Descriptors read in the last scan.",
-        FdState::Cut => "Descriptors cut at the collector's limit: counts may be short.",
-        FdState::Unreadable => "Descriptors unreadable: none of its sockets are known.",
-        FdState::NotYetRead => "Descriptors not yet read: it started after the last scan.",
-    }
-}
-
-/// Where a listening port listens, in words.
-fn scope(scope: PortScope) -> &'static str {
-    match scope {
-        PortScope::Loopback => "local",
-        PortScope::Any => "any address",
-        PortScope::Specific => "a specific address",
-    }
-}
-
-/// `n` of a noun, in the singular for one.
-fn counted(n: u64, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
-
-/// A class's counts by kind, as `2 unix · 1 inet`.
-fn by_kind(pairs: &[(&str, u32)]) -> String {
-    pairs
-        .iter()
-        .filter(|(_, n)| *n > 0)
-        .map(|(name, n)| format!("{n} {name}"))
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
-
-/// Each terminal class present: its count and its counts by kind.
-fn classes(e: &Ends) -> Vec<(Class, u32, String)> {
-    let u = &e.unpaired;
-    [
-        (
-            Class::Listening,
-            e.listening.unix.saturating_add(e.listening.inet),
-            by_kind(&[("unix", e.listening.unix), ("inet", e.listening.inet)]),
-        ),
-        (
-            Class::Unpaired,
-            u.unix.saturating_add(u.pipe).saturating_add(u.inet),
-            by_kind(&[("unix", u.unix), ("pipe", u.pipe), ("inet", u.inet)]),
-        ),
-        (Class::Unplaced, e.unplaced, String::new()),
-    ]
-    .into_iter()
-    .filter(|(_, n, _)| *n > 0)
-    .collect()
-}
-
-/// What the section says about a process's sockets beyond its rows, in order.
-fn notes(e: &Ends) -> Vec<String> {
-    let mut out = vec![descriptors(e.fds).to_owned()];
-    if e.unpaired
-        .unix
-        .saturating_add(e.unpaired.pipe)
-        .saturating_add(e.unpaired.inet)
-        > 0
-    {
-        out.push("Peer unseen: unreadable, concealed, or in another namespace.".to_owned());
-    }
-    if e.unplaced > 0 {
-        out.push(
-            "Unplaced: its network namespace, or that namespace's tables, could not be read."
-                .to_owned(),
-        );
-    }
-    if e.tables_cut {
-        out.push(
-            "Its namespace's TCP and UDP tables were cut: network counts may be short.".to_owned(),
-        );
-    }
-    if e.relations_left > 0 {
-        out.push(format!(
-            "{} left out by the collector's caps.",
-            counted(u64::from(e.relations_left), "relation", "relations")
-        ));
-    }
-    out
-}
-
-/// Buses by kind, terminals by class, off-host connections, listening ports and how far the
-/// collector got.
-fn sockets(ui: &mut egui::Ui, s: &Sockets) {
-    let e = &s.ends;
-    egui::Grid::new("sockets").num_columns(3).show(ui, |ui| {
-        for b in &s.buses {
-            legend::bus_row(ui, b.kind);
-            ui.label(counted(u64::from(b.count), "bus", "buses"));
-            let objects = counted(b.objects, "object", "objects");
-            if b.inferred > 0 {
-                ui.weak(format!("{objects} · {} inferred", b.inferred));
-            } else {
-                ui.weak(objects);
-            }
-            ui.end_row();
-        }
-        for (class, count, kinds) in classes(e) {
-            legend::terminal_row(ui, class);
-            ui.label(count.to_string());
-            ui.weak(kinds);
-            ui.end_row();
-        }
-        if e.off_host > 0 {
-            legend::off_host_row(ui, "off host");
-            ui.label(e.off_host.to_string());
-            ui.weak("to other machines");
-            ui.end_row();
-        }
-    });
-    for note in notes(e) {
-        ui.weak(note);
-    }
-    if !e.ports.is_empty() || e.ports_left > 0 {
-        ui.add_space(4.0);
-        ui.weak("Listening ports");
-        egui::ScrollArea::vertical()
-            .id_salt("ports")
-            .max_height(PORTS_HEIGHT)
-            .show(ui, |ui| {
-                egui::Grid::new("ports").num_columns(3).show(ui, |ui| {
-                    for p in &e.ports {
-                        ui.label(p.proto.label());
-                        ui.label(p.port.to_string());
-                        ui.weak(scope(p.scope));
-                        ui.end_row();
-                    }
-                });
-            });
-        if e.ports_left > 0 {
-            ui.weak(format!("and {} more", e.ports_left));
-        }
-    }
-}
-
 fn color(role: Role) -> egui::Color32 {
     let [r, g, b] = role.rgb();
     egui::Color32::from_rgb(r, g, b)
@@ -659,6 +460,10 @@ fn memory(ui: &mut egui::Ui, usage: &Usage) {
         }
     });
 }
+
+mod sockets;
+pub use sockets::Sockets;
+use sockets::sockets;
 
 #[cfg(test)]
 mod tests;

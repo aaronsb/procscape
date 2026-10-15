@@ -1,7 +1,8 @@
 //! Tests of [`super`].
 
 use super::*;
-use procscape_protocol::{MapChange, ProcessInfo, ProcessStats};
+use crate::routes::Kind;
+use procscape_protocol::{MapChange, ProcessInfo, ProcessStats, RelationKind};
 
 fn pid(n: u32) -> ProcessId {
     ProcessId {
