@@ -1,0 +1,473 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="2080" viewBox="0 0 1440 2080" font-family="DejaVu Sans, Verdana, sans-serif">
+<defs>
+<pattern id="p-diagonal-a3aec1-0_3" width="0.3" height="0.3" patternUnits="userSpaceOnUse"><path d="M-0.6,-0.3 L0.3,0.6 M-0.3,-0.3 L0.6,0.6 M0,-0.3 L0.9,0.6" stroke="#a3aec1" stroke-width="0.0679"/></pattern>
+<pattern id="p-diagonal-777f8d-0_3" width="0.3" height="0.3" patternUnits="userSpaceOnUse"><path d="M-0.6,-0.3 L0.3,0.6 M-0.3,-0.3 L0.6,0.6 M0,-0.3 L0.9,0.6" stroke="#777f8d" stroke-width="0.0679"/></pattern>
+</defs>
+<rect width="1440" height="2080" fill="#03090e"/>
+<text x="24" y="36" font-size="22" fill="#d8dee6" font-weight="bold">ADR-312 concept sheet: camera moves, one pursuer, and following a bus</text>
+<text x="24" y="60" font-size="13" fill="#8a9aa8">Plan and side views are simulated with the record's rules under a fixed step; the towers and bus are drawn as the visual guide draws them, the camera glyphs schematically.</text>
+<rect x="16" y="86" width="1408" height="620" rx="6" fill="#06121a" stroke="#1c3c4c"/>
+<text x="30" y="108" font-size="14" fill="#d8dee6" font-weight="bold">From above: following a pipe from sshd to bash, toward its destination</text>
+<text x="30" y="127" font-size="12" fill="#8a9aa8">The eye rides 4 behind the progress point along the bus's plan, so it trails round corners; it looks along a blend of a point 6 ahead (blue) and the destination's centre (amber). Simulated</text>
+<text x="30" y="142.6" font-size="12" fill="#8a9aa8">under a fixed 1/60 s step at 12 units/s.</text>
+<rect x="293" y="190" width="572" height="473" fill="#08151d"/>
+<line x1="374.4" y1="190" x2="374.4" y2="663" stroke="#1c3c4c" stroke-width="0.6"/>
+<line x1="480" y1="190" x2="480" y2="663" stroke="#1c3c4c" stroke-width="0.6"/>
+<line x1="585.6" y1="190" x2="585.6" y2="663" stroke="#1c3c4c" stroke-width="0.6"/>
+<line x1="691.2" y1="190" x2="691.2" y2="663" stroke="#1c3c4c" stroke-width="0.6"/>
+<line x1="796.8" y1="190" x2="796.8" y2="663" stroke="#1c3c4c" stroke-width="0.6"/>
+<line x1="293" y1="278" x2="865" y2="278" stroke="#1c3c4c" stroke-width="0.6"/>
+<line x1="293" y1="383.6" x2="865" y2="383.6" stroke="#1c3c4c" stroke-width="0.6"/>
+<line x1="293" y1="489.2" x2="865" y2="489.2" stroke="#1c3c4c" stroke-width="0.6"/>
+<line x1="293" y1="594.8" x2="865" y2="594.8" stroke="#1c3c4c" stroke-width="0.6"/>
+<polyline points="737.5,278 746.3,278 746.3,278 785.8,278 789.2,278.5 792.3,280.1 794.7,282.5 796.3,285.6 796.8,289 796.8,410 796.3,413.4 794.7,416.5 792.3,418.9 789.2,420.5 785.8,421 385.4,421 382,421.5 378.9,423.1 376.5,425.5 374.9,428.6 374.4,432 374.4,553 374.9,556.4 376.5,559.5 378.9,561.9 382,563.5 385.4,564 424.9,564 424.9,564 433.7,564" fill="none" stroke="#2c5f90" stroke-width="6.6" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="737.5,278 746.3,278 746.3,278 785.8,278 789.2,278.5 792.3,280.1 794.7,282.5 796.3,285.6 796.8,289 796.8,410 796.3,413.4 794.7,416.5 792.3,418.9 789.2,420.5 785.8,421 385.4,421 382,421.5 378.9,423.1 376.5,425.5 374.9,428.6 374.4,432 374.4,553 374.9,556.4 376.5,559.5 378.9,561.9 382,563.5 385.4,564 424.9,564 424.9,564 433.7,564" fill="none" stroke="#a3aec1" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="2 6"/>
+<rect x="651.5" y="238.3" width="79.4" height="79.4" fill="#428fda" stroke="#3574b3" stroke-width="1.2"/>
+<text x="691.2" y="227.3" font-size="12" fill="#4fa8ff" text-anchor="middle">sshd</text>
+<rect x="440.3" y="524.3" width="79.4" height="79.4" fill="#6bbf6b" stroke="#569d56" stroke-width="1.2"/>
+<text x="480" y="513.3" font-size="12" fill="#7ee07e" text-anchor="middle">bash</text>
+<polyline points="659.8,278 659.9,278 660,278 660.3,278 660.8,278 661.4,278 662.3,278 663.4,278 664.8,278 666.4,278 668.1,278 670.1,278 672.3,278 674.7,278 677.2,278 679.9,278 682.8,278 685.8,278 688.9,278 692.2,278 695.6,278 699,278 702.6,278 706.2,278 709.9,278 713.7,278 717.6,278 721.5,278 725.5,278 729.5,278 733.5,278 737.6,278.1 741.6,278.3 745.6,278.6 749.5,279 753.3,279.7 756.8,280.6 760.2,281.7 763.4,283 766.3,284.6 769.1,286.4 771.6,288.3 774,290.5 776.2,292.8 778.2,295.4 780,298.1 781.6,300.9 783.2,303.9 784.5,307 785.8,310.3 786.9,313.6 787.9,317.1 788.9,320.7 789.7,324.3 790.4,328 791.1,331.8 791.7,335.6 792.3,339.5 792.8,343.5 793.2,347.5 793.6,351.5 793.9,355.6 794.2,359.7 794.4,363.8 794.4,367.9 794.2,371.9 793.8,375.7 793.2,379.4 792.3,382.8 791.2,386.1 789.9,389.2 788.3,392 786.5,394.7 784.5,397.1 782.3,399.4 779.9,401.5 777.4,403.4 774.6,405.1 771.7,406.7 768.7,408.1 765.6,409.4 762.3,410.6 758.9,411.7 755.4,412.7 751.8,413.5 748.2,414.3 744.4,415 740.6,415.7 736.8,416.2 732.8,416.8 728.9,417.2 724.9,417.6 720.8,418 716.7,418.3 712.6,418.6 708.4,418.9 704.2,419.1 700,419.3 695.8,419.5 691.6,419.7 687.3,419.8 683,420 678.7,420.1 674.4,420.2 670.1,420.3 665.8,420.4 661.4,420.4 657.1,420.5 652.8,420.6 648.4,420.6 644,420.7 639.7,420.7 635.3,420.7 630.9,420.8 626.6,420.8 622.2,420.8 617.8,420.8 613.4,420.9 609,420.9 604.7,420.9 600.3,420.9 595.9,420.9 591.5,420.9 587.1,420.9 582.7,420.9 578.3,420.9 573.9,421 569.5,421 565.1,421 560.7,421 556.3,421 551.9,421 547.5,421 543.1,421 538.7,421 534.3,421 530,421 525.6,421 521.2,421 516.8,421 512.4,421 508,421 503.6,421 499.2,421 494.8,421 490.4,421 486,421 481.6,421 477.2,421 472.8,421 468.4,421 464,421 459.6,421 455.2,421 450.8,421 446.4,421 442,421 437.6,421.1 433.2,421.2 428.9,421.4 424.8,421.9 420.8,422.5 417,423.3 413.4,424.3 410,425.6 406.8,427.1 403.9,428.8 401.2,430.7 398.6,432.8 396.3,435.1 394.2,437.5 392.3,440.2 390.5,443 388.9,445.9 387.4,449 386.1,452.2 384.9,455.6 383.8,459 382.8,462.5 382,466.1 381.2,469.8 380.4,473.4 379.8,477 379.2,480.5 378.7,483.8 378.2,486.9 377.8,489.9 377.4,492.7 377.1,495.3 376.8,497.7 376.5,499.9 376.3,502 376.1,503.9 375.9,505.8" fill="none" stroke="#f0f0f0" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" stroke-opacity="0.7"/>
+<polygon points="659.8,278 670.4,287.2 660,292" fill="#f0f0f0" fill-opacity="0.35" stroke="#f0f0f0" stroke-width="1"/>
+<circle cx="659.8" cy="278" r="2.4" fill="#f0f0f0"/>
+<polygon points="688.9,278 697.6,289 686.6,291.8" fill="#f0f0f0" fill-opacity="0.35" stroke="#f0f0f0" stroke-width="1"/>
+<circle cx="688.9" cy="278" r="2.4" fill="#f0f0f0"/>
+<polygon points="756.8,280.6 758.3,294.5 747.4,291" fill="#f0f0f0" fill-opacity="0.35" stroke="#f0f0f0" stroke-width="1"/>
+<circle cx="756.8" cy="280.6" r="2.4" fill="#f0f0f0"/>
+<polygon points="790.4,328 784.1,340.5 776.9,331.6" fill="#f0f0f0" fill-opacity="0.35" stroke="#f0f0f0" stroke-width="1"/>
+<circle cx="790.4" cy="328" r="2.4" fill="#f0f0f0"/>
+<polygon points="786.5,394.7 775.8,403.7 772.7,392.8" fill="#f0f0f0" fill-opacity="0.35" stroke="#f0f0f0" stroke-width="1"/>
+<circle cx="786.5" cy="394.7" r="2.4" fill="#f0f0f0"/>
+<polygon points="728.9,417.2 717.5,425.4 715.2,414.2" fill="#f0f0f0" fill-opacity="0.35" stroke="#f0f0f0" stroke-width="1"/>
+<circle cx="728.9" cy="417.2" r="2.4" fill="#f0f0f0"/>
+<polygon points="652.8,420.6 642.2,429.7 638.9,418.8" fill="#f0f0f0" fill-opacity="0.35" stroke="#f0f0f0" stroke-width="1"/>
+<circle cx="652.8" cy="420.6" r="2.4" fill="#f0f0f0"/>
+<polygon points="573.9,421 566.8,433 560.2,423.8" fill="#f0f0f0" fill-opacity="0.35" stroke="#f0f0f0" stroke-width="1"/>
+<circle cx="573.9" cy="421" r="2.4" fill="#f0f0f0"/>
+<polygon points="494.8,421 495.6,435 484.9,431" fill="#f0f0f0" fill-opacity="0.35" stroke="#f0f0f0" stroke-width="1"/>
+<circle cx="494.8" cy="421" r="2.4" fill="#f0f0f0"/>
+<polygon points="417,423.3 425.9,434.1 414.9,437.1" fill="#f0f0f0" fill-opacity="0.35" stroke="#f0f0f0" stroke-width="1"/>
+<circle cx="417" cy="423.3" r="2.4" fill="#f0f0f0"/>
+<polygon points="381.2,469.8 394.3,474.7 386.2,482.8" fill="#f0f0f0" fill-opacity="0.35" stroke="#f0f0f0" stroke-width="1"/>
+<circle cx="381.2" cy="469.8" r="2.4" fill="#f0f0f0"/>
+<line x1="786.9" y1="313.6" x2="627.2" y2="421" stroke="#8be9fd" stroke-width="1.2" stroke-dasharray="4 3"/>
+<line x1="786.9" y1="313.6" x2="480" y2="564" stroke="#ffb020" stroke-width="1.2" stroke-dasharray="4 3"/>
+<line x1="786.9" y1="313.6" x2="604.4" y2="390.4" stroke="#d1ffce" stroke-width="2"/>
+<circle cx="759.2" cy="421" r="3.5" fill="#d1ffce"/>
+<line x1="534.3" y1="421" x2="374.4" y2="547" stroke="#8be9fd" stroke-width="1.2" stroke-dasharray="4 3"/>
+<line x1="534.3" y1="421" x2="480" y2="564" stroke="#ffb020" stroke-width="1.2" stroke-dasharray="4 3"/>
+<line x1="534.3" y1="421" x2="500.5" y2="616.1" stroke="#d1ffce" stroke-width="2"/>
+<circle cx="385.2" cy="421" r="3.5" fill="#d1ffce"/>
+<text x="743.5" y="258" font-size="11" fill="#8a9aa8">origin: the writer</text>
+<text x="480" y="632.3" font-size="11" fill="#8a9aa8" text-anchor="middle">destination: the reader</text>
+<line x1="40" y1="552" x2="70" y2="552" stroke="#f0f0f0" stroke-width="2"/>
+<text x="78" y="556" font-size="11" fill="#8a9aa8">eye trail and the camera every 0.3 s</text>
+<line x1="40" y1="572" x2="70" y2="572" stroke="#8be9fd" stroke-width="2"/>
+<text x="78" y="576" font-size="11" fill="#8a9aa8">look toward a point 6 ahead</text>
+<line x1="40" y1="592" x2="70" y2="592" stroke="#ffb020" stroke-width="2"/>
+<text x="78" y="596" font-size="11" fill="#8a9aa8">look toward the destination's centre</text>
+<line x1="40" y1="612" x2="70" y2="612" stroke="#d1ffce" stroke-width="2"/>
+<text x="78" y="616" font-size="11" fill="#8a9aa8">the blend the camera looks along</text>
+<text x="40" y="651" font-size="11" fill="#8a9aa8">At this speed the corners need no padding: the</text>
+<text x="40" y="665.3" font-size="11" fill="#8a9aa8">look turns before them, and the yaw error never</text>
+<text x="40" y="679.6" font-size="11" fill="#8a9aa8">passes 32° (padding starts at 45°).</text>
+<text x="1020" y="198" font-size="12" fill="#d8dee6" font-weight="bold">Look weight toward the destination</text>
+<rect x="1020" y="206" width="360" height="150" fill="#08151d" stroke="#1c3c4c"/>
+<polyline points="1020,306 1023,306 1026,306 1029,306 1032,306 1035,306 1038,306 1041,306 1044,306 1047,306 1050,306 1053,306 1056,306 1059,306 1062,306 1065,306 1068,306 1071,306 1074,306 1077,306 1080,306 1083,306 1086,306 1089,306 1092,306 1095,306 1098,306 1101,306 1104,306 1107,306 1110,306 1113,306 1116,306 1119,306 1122,306 1125,306 1128,306 1131,306 1134,306 1137,306 1140,306 1143,306 1146,306 1149,306 1152,306 1155,306 1158,306 1161,306 1164,306 1167,305.9 1170,305.8 1173,305.5 1176,305.1 1179,304.6 1182,304 1185,303.3 1188,302.6 1191,301.7 1194,300.7 1197,299.7 1200,298.6 1203,297.4 1206,296.1 1209,294.8 1212,293.4 1215,291.9 1218,290.4 1221,288.8 1224,287.1 1227,285.4 1230,283.7 1233,281.9 1236,280.1 1239,278.2 1242,276.3 1245,274.4 1248,272.4 1251,270.4 1254,268.4 1257,266.3 1260,264.3 1263,262.2 1266,260.2 1269,258.1 1272,256 1275,253.9 1278,251.8 1281,249.8 1284,247.7 1287,245.7 1290,243.6 1293,241.6 1296,239.6 1299,237.6 1302,235.7 1305,233.8 1308,231.9 1311,230.1 1314,228.3 1317,226.6 1320,224.9 1323,223.2 1326,221.6 1329,220.1 1332,218.6 1335,217.2 1338,215.9 1341,214.6 1344,213.4 1347,212.3 1350,211.3 1353,210.3 1356,209.4 1359,208.7 1362,208 1365,207.4 1368,206.9 1371,206.5 1374,206.2 1377,206.1 1380,206" fill="none" stroke="#d1ffce" stroke-width="2"/>
+<line x1="1020" y1="356" x2="1020" y2="360" stroke="#8a9aa8"/>
+<text x="1020" y="372" font-size="10" fill="#8a9aa8" text-anchor="middle">40</text>
+<line x1="1164" y1="356" x2="1164" y2="360" stroke="#8a9aa8"/>
+<text x="1164" y="372" font-size="10" fill="#8a9aa8" text-anchor="middle">24</text>
+<line x1="1272" y1="356" x2="1272" y2="360" stroke="#8a9aa8"/>
+<text x="1272" y="372" font-size="10" fill="#8a9aa8" text-anchor="middle">12</text>
+<line x1="1380" y1="356" x2="1380" y2="360" stroke="#8a9aa8"/>
+<text x="1380" y="372" font-size="10" fill="#8a9aa8" text-anchor="middle">0</text>
+<text x="1014" y="310" font-size="10" fill="#8a9aa8" text-anchor="end">⅓</text>
+<text x="1014" y="210" font-size="10" fill="#8a9aa8" text-anchor="end">1</text>
+<line x1="1164" y1="206" x2="1164" y2="356" stroke="#5f7584" stroke-dasharray="3 3"/>
+<text x="1168" y="218" font-size="10" fill="#8a9aa8">two cells</text>
+<text x="1200" y="388" font-size="11" fill="#8a9aa8" text-anchor="middle">path left to run (units)</text>
+<text x="1020" y="402" font-size="11" fill="#8a9aa8">weight: 0 = along the bus, 1 = at the destination</text>
+<text x="1020" y="438" font-size="12" fill="#d8dee6" font-weight="bold">Padding: progress runs at f</text>
+<rect x="1020" y="446" width="360" height="150" fill="#08151d" stroke="#1c3c4c"/>
+<polyline points="1020,446 1023,446 1026,446 1029,446 1032,446 1035,446 1038,446 1041,446 1044,446 1047,446 1050,446 1053,446 1056,446 1059,446 1062,446 1065,446 1068,446 1071,446 1074,446 1077,446 1080,446 1083,446 1086,446 1089,446 1092,446 1095,446 1098,446 1101,446 1104,446 1107,446 1110,446 1113,451 1116,456 1119,461 1122,466 1125,471 1128,476 1131,481 1134,486 1137,491 1140,496 1143,501 1146,506 1149,511 1152,516 1155,521 1158,526 1161,531 1164,536 1167,541 1170,546 1173,551 1176,556 1179,561 1182,566 1185,571 1188,576 1191,581 1194,586 1197,591 1200,596 1203,596 1206,596 1209,596 1212,596 1215,596 1218,596 1221,596 1224,596 1227,596 1230,596 1233,596 1236,596 1239,596 1242,596 1245,596 1248,596 1251,596 1254,596 1257,596 1260,596 1263,596 1266,596 1269,596 1272,596 1275,596 1278,596 1281,596 1284,596 1287,596 1290,596 1293,596 1296,596 1299,596 1302,596 1305,596 1308,596 1311,596 1314,596 1317,596 1320,596 1323,596 1326,596 1329,596 1332,596 1335,596 1338,596 1341,596 1344,596 1347,596 1350,596 1353,596 1356,596 1359,596 1362,596 1365,596 1368,596 1371,596 1374,596 1377,596 1380,596" fill="none" stroke="#d1ffce" stroke-width="2"/>
+<line x1="1020" y1="596" x2="1020" y2="600" stroke="#8a9aa8"/>
+<text x="1020" y="612" font-size="10" fill="#8a9aa8" text-anchor="middle">0</text>
+<line x1="1110" y1="596" x2="1110" y2="600" stroke="#8a9aa8"/>
+<text x="1110" y="612" font-size="10" fill="#8a9aa8" text-anchor="middle">45</text>
+<line x1="1200" y1="596" x2="1200" y2="600" stroke="#8a9aa8"/>
+<text x="1200" y="612" font-size="10" fill="#8a9aa8" text-anchor="middle">90</text>
+<line x1="1380" y1="596" x2="1380" y2="600" stroke="#8a9aa8"/>
+<text x="1380" y="612" font-size="10" fill="#8a9aa8" text-anchor="middle">180</text>
+<text x="1014" y="600" font-size="10" fill="#8a9aa8" text-anchor="end">0</text>
+<text x="1014" y="450" font-size="10" fill="#8a9aa8" text-anchor="end">1</text>
+<line x1="1110" y1="446" x2="1110" y2="596" stroke="#5f7584" stroke-dasharray="3 3"/>
+<text x="1114" y="458" font-size="10" fill="#8a9aa8">45°</text>
+<line x1="1200" y1="446" x2="1200" y2="596" stroke="#5f7584" stroke-dasharray="3 3"/>
+<text x="1204" y="458" font-size="10" fill="#8a9aa8">90°: behind</text>
+<text x="1200" y="628" font-size="11" fill="#8a9aa8" text-anchor="middle">yaw error, the short way round (degrees)</text>
+<text x="1020" y="642" font-size="11" fill="#8a9aa8">f = 1 full speed, 0 progress held; the turn is capped at 120°/s</text>
+<rect x="16" y="718" width="1408" height="470" rx="6" fill="#06121a" stroke="#1c3c4c"/>
+<text x="30" y="740" font-size="14" fill="#d8dee6" font-weight="bold">From the side: the eye rides 2 above the mean height of the last 4 of path</text>
+<text x="30" y="759" font-size="12" fill="#8a9aa8">The mean smooths a hump and a flight-level step away, makes a ramp gentler and a riser a crane shot: the eye waits behind the riser's foot and rises with it, its look pitch held between −1.0</text>
+<text x="30" y="774.6" font-size="12" fill="#8a9aa8">and +0.6 rad.</text>
+<polyline points="49,1158 610,1158" fill="none" stroke="#1c3c4c" stroke-width="2" stroke-linejoin="round"/>
+<polyline points="508,852 780,852" fill="none" stroke="#1c3c4c" stroke-width="2" stroke-linejoin="round"/>
+<text x="618.5" y="875.8" font-size="10" fill="#8a9aa8" text-anchor="middle">upper floor, 18 up</text>
+<rect x="64.3" y="1079.8" width="71.4" height="78.2" fill="#387abc" stroke="#2a6095"/>
+<rect x="661" y="773.8" width="71.4" height="78.2" fill="#5ba45b" stroke="#478247"/>
+<polyline points="135.7,1095.4 142.5,1095.4 142.5,1155.5 236,1155.5 241.1,1148.7 253,1148.7 258.1,1155.5 338,1155.5 455.8,1087.5 559,1087.5 559,849.5 654.2,849.5 654.2,789.4 661,789.4" fill="none" stroke="#2c5f90" stroke-width="4" stroke-linejoin="round"/>
+<polyline points="74.5,1067.2 74.5,1067.2 74.5,1067.3 74.5,1067.4 74.5,1067.6 74.5,1067.8 74.5,1068.2 74.5,1068.6 74.5,1069.2 74.5,1069.9 74.5,1070.8 74.6,1071.7 74.7,1072.8 75,1074 75.4,1075.4 76,1076.8 76.7,1078.4 77.7,1080.1 78.8,1081.8 80,1083.6 81.5,1085.5 83.1,1087.3 84.8,1089.2 86.7,1091.1 88.7,1093 90.8,1094.9 93.1,1096.7 95.4,1098.5 97.9,1100.2 100.4,1101.9 103.1,1103.5 105.8,1105 108.5,1106.4 111.4,1107.7 114.3,1109 117.2,1110.1 120.2,1111.2 123.2,1112.1 126.3,1113 129.4,1113.9 132.4,1114.6 135.5,1115.2 138.5,1115.8 141.6,1116.3 144.6,1116.8 147.7,1117.2 150.7,1117.5 153.7,1117.8 156.7,1118 159.7,1118.2 162.7,1118.4 165.7,1118.6 168.7,1118.7 171.8,1118.8 174.8,1118.9 177.9,1119 181,1119.1 184.1,1119.1 187.3,1119.2 190.5,1119.2 193.6,1119.3 196.9,1119.3 200.1,1119.4 203.3,1119.4 206.6,1119.5 209.8,1119.6 213.1,1119.7 216.4,1119.8 219.7,1119.9 223,1120 226.3,1120.1 229.6,1120.2 232.9,1120.3 236.2,1120.4 239.5,1120.4 242.8,1120.5 246,1120.5 249.2,1120.5 252.5,1120.4 255.6,1120.3 258.8,1120.2 262,1120 265.1,1119.8 268.2,1119.6 271.3,1119.2 274.4,1118.9 277.5,1118.4 280.6,1117.9 283.6,1117.4 286.7,1116.7 289.7,1116.1 292.7,1115.3 295.7,1114.5 298.7,1113.6 301.7,1112.6 304.7,1111.6 307.7,1110.5 310.7,1109.4 313.7,1108.3 316.7,1107 319.7,1105.8 322.6,1104.5 325.6,1103.1 328.6,1101.7 331.5,1100.3 334.5,1098.9 337.5,1097.4 340.4,1095.9 343.4,1094.4 346.3,1092.9 349.3,1091.4 352.2,1089.8 355.2,1088.2 358.2,1086.7 361.2,1085.1 364.3,1083.5 367.3,1082 370.4,1080.4 373.5,1078.9 376.7,1077.4 379.8,1075.9 383,1074.5 386.2,1073.1 389.4,1071.8 392.6,1070.4 395.8,1069.2 399.1,1068 402.4,1066.8 405.6,1065.7 408.9,1064.7 412.2,1063.7 415.6,1062.8 418.9,1062 422.2,1061.2 425.5,1060.5 428.9,1059.8 432.2,1059.2 435.6,1058.6 438.9,1058.1 442.3,1057.6 445.7,1057.2 449,1056.8 452.2,1056.5 455.3,1056.1 458.2,1055.8 461,1055.5 463.6,1055.1 466,1054.8 468.3,1054.4 470.4,1053.9 472.3,1053.5 474.1,1052.9 475.7,1052.3 477.2,1051.6 478.6,1050.8 479.8,1049.9 481,1048.9 482,1047.9 482.9,1046.7 483.7,1045.4 484.5,1043.9 485.2,1042.4 485.8,1040.7 486.3,1038.9 486.8,1037 487.3,1035 487.7,1032.8 488.1,1030.6 488.4,1028.2 488.7,1025.8 488.9,1023.2 489.1,1020.6 489.4,1017.9 489.5,1015.2 489.7,1012.4 489.8,1009.5 490,1006.6 490.1,1003.6 490.2,1000.6 490.3,997.6 490.4,994.5 490.4,991.3 490.5,988.2 490.6,985 490.6,981.8 490.7,978.6 490.7,975.4 490.7,972.1 490.8,968.8 490.8,965.5 490.8,962.2 490.8,958.9 490.9,955.6 490.9,952.3 490.9,948.9 490.9,945.6 490.9,942.3 490.9,938.9 490.9,935.5 490.9,932.2 490.9,928.8 491,925.4 491,922.1 491,918.7 491,915.3 491,911.9 491,908.5 491,905.1 491,901.8 491,898.4 491,895 491.1,891.6 491.2,888.2 491.5,884.8 492,881.5 492.6,878.2 493.4,874.9 494.3,871.6 495.4,868.4 496.7,865.3 498.2,862.3 499.8,859.3 501.5,856.4 503.4,853.6 505.5,850.9 507.6,848.3 509.9,845.8 512.3,843.4 514.7,841.1 517.3,838.9 519.9,836.9 522.6,835 525.4,833.3 528.3,831.6 531.2,830.1 534.1,828.7 537.1,827.5 540.2,826.3 543.2,825.2 546.3,824.2 549.2,823.3 552.1,822.5 554.9,821.7 557.5,821 559.9,820.3 562.3,819.6 564.4,818.9 566.4,818.2 568.2,817.5 569.9,816.7 571.5,815.9 572.9,815 574.2,814.1 575.4,813.1 576.5,812 577.5,810.8 578.4,809.5 579.3,808.1 580.2,806.6" fill="none" stroke="#f0f0f0" stroke-width="1.4" stroke-linejoin="round" stroke-opacity="0.8"/>
+<line x1="74.5" y1="1067.2" x2="95.8" y2="1072.7" stroke="#d1ffce" stroke-width="1.3"/>
+<circle cx="74.5" cy="1067.2" r="2.2" fill="#f0f0f0"/>
+<line x1="75.4" y1="1075.4" x2="97.4" y2="1076.5" stroke="#d1ffce" stroke-width="1.3"/>
+<circle cx="75.4" cy="1075.4" r="2.2" fill="#f0f0f0"/>
+<line x1="97.9" y1="1100.2" x2="119.9" y2="1099.6" stroke="#d1ffce" stroke-width="1.3"/>
+<circle cx="97.9" cy="1100.2" r="2.2" fill="#f0f0f0"/>
+<line x1="138.5" y1="1115.8" x2="160.5" y2="1114.6" stroke="#d1ffce" stroke-width="1.3"/>
+<circle cx="138.5" cy="1115.8" r="2.2" fill="#f0f0f0"/>
+<line x1="181" y1="1119.1" x2="202.7" y2="1115.5" stroke="#d1ffce" stroke-width="1.3"/>
+<circle cx="181" cy="1119.1" r="2.2" fill="#f0f0f0"/>
+<line x1="226.3" y1="1120.1" x2="247.4" y2="1113.9" stroke="#d1ffce" stroke-width="1.3"/>
+<circle cx="226.3" cy="1120.1" r="2.2" fill="#f0f0f0"/>
+<line x1="271.3" y1="1119.2" x2="292.2" y2="1112.3" stroke="#d1ffce" stroke-width="1.3"/>
+<circle cx="271.3" cy="1119.2" r="2.2" fill="#f0f0f0"/>
+<line x1="313.7" y1="1108.3" x2="335.1" y2="1103.1" stroke="#d1ffce" stroke-width="1.3"/>
+<circle cx="313.7" cy="1108.3" r="2.2" fill="#f0f0f0"/>
+<line x1="355.2" y1="1088.2" x2="376.9" y2="1084.3" stroke="#d1ffce" stroke-width="1.3"/>
+<circle cx="355.2" cy="1088.2" r="2.2" fill="#f0f0f0"/>
+<line x1="399.1" y1="1068" x2="419.5" y2="1059.7" stroke="#d1ffce" stroke-width="1.3"/>
+<circle cx="399.1" cy="1068" r="2.2" fill="#f0f0f0"/>
+<line x1="445.7" y1="1057.2" x2="463.8" y2="1044.8" stroke="#d1ffce" stroke-width="1.3"/>
+<circle cx="445.7" cy="1057.2" r="2.2" fill="#f0f0f0"/>
+<line x1="478.6" y1="1050.8" x2="496.7" y2="1038.4" stroke="#d1ffce" stroke-width="1.3"/>
+<circle cx="478.6" cy="1050.8" r="2.2" fill="#f0f0f0"/>
+<line x1="488.4" y1="1028.2" x2="506.5" y2="1015.8" stroke="#d1ffce" stroke-width="1.3"/>
+<circle cx="488.4" cy="1028.2" r="2.2" fill="#f0f0f0"/>
+<line x1="490.5" y1="988.2" x2="508.7" y2="975.8" stroke="#d1ffce" stroke-width="1.3"/>
+<circle cx="490.5" cy="988.2" r="2.2" fill="#f0f0f0"/>
+<line x1="490.9" y1="942.3" x2="511.4" y2="934.3" stroke="#d1ffce" stroke-width="1.3"/>
+<circle cx="490.9" cy="942.3" r="2.2" fill="#f0f0f0"/>
+<line x1="491" y1="895" x2="512.8" y2="891.9" stroke="#d1ffce" stroke-width="1.3"/>
+<circle cx="491" cy="895" r="2.2" fill="#f0f0f0"/>
+<line x1="505.5" y1="850.9" x2="527.4" y2="849.6" stroke="#d1ffce" stroke-width="1.3"/>
+<circle cx="505.5" cy="850.9" r="2.2" fill="#f0f0f0"/>
+<line x1="543.2" y1="825.2" x2="565.2" y2="824.4" stroke="#d1ffce" stroke-width="1.3"/>
+<circle cx="543.2" cy="825.2" r="2.2" fill="#f0f0f0"/>
+<line x1="574.2" y1="814.1" x2="596" y2="817.1" stroke="#d1ffce" stroke-width="1.3"/>
+<circle cx="574.2" cy="814.1" r="2.2" fill="#f0f0f0"/>
+<text x="252.2" y="1141.8" font-size="11" fill="#8a9aa8">hump</text>
+<text x="403.5" y="1107.8" font-size="11" fill="#8a9aa8">ramp at 30° (#73)</text>
+<text x="570.1" y="965" font-size="11" fill="#8a9aa8">riser</text>
+<text x="174" y="1107.8" font-size="11" fill="#8a9aa8">eye</text>
+<text x="820" y="838" font-size="12" fill="#8a9aa8">Progress is measured along the path in three dimensions, so a climb takes as</text>
+<text x="820" y="853.6" font-size="12" fill="#8a9aa8">long as its height at the follow speed. The eye's plan position does not move</text>
+<text x="820" y="869.2" font-size="12" fill="#8a9aa8">on a riser, so it stays 4 back from the foot while its height follows the</text>
+<text x="820" y="884.8" font-size="12" fill="#8a9aa8">mean.</text>
+<rect x="16" y="1200" width="700" height="450" rx="6" fill="#06121a" stroke="#1c3c4c"/>
+<text x="30" y="1222" font-size="14" fill="#d8dee6" font-weight="bold">Padding: a follow turned round half way</text>
+<text x="30" y="1241" font-size="12" fill="#8a9aa8">Follow to origin pressed while following to destination: the view the camera needs is behind</text>
+<text x="30" y="1256.6" font-size="12" fill="#8a9aa8">it. Progress holds while the camera swings round at 120°/s, then runs again.</text>
+<rect x="68" y="1279" width="546" height="351" fill="#08151d"/>
+<line x1="120" y1="1279" x2="120" y2="1630" stroke="#1c3c4c" stroke-width="0.6"/>
+<line x1="244.8" y1="1279" x2="244.8" y2="1630" stroke="#1c3c4c" stroke-width="0.6"/>
+<line x1="369.6" y1="1279" x2="369.6" y2="1630" stroke="#1c3c4c" stroke-width="0.6"/>
+<line x1="494.4" y1="1279" x2="494.4" y2="1630" stroke="#1c3c4c" stroke-width="0.6"/>
+<line x1="68" y1="1370" x2="614" y2="1370" stroke="#1c3c4c" stroke-width="0.6"/>
+<line x1="68" y1="1494.8" x2="614" y2="1494.8" stroke="#1c3c4c" stroke-width="0.6"/>
+<line x1="68" y1="1619.6" x2="614" y2="1619.6" stroke="#1c3c4c" stroke-width="0.6"/>
+<polyline points="424.3,1370 434.7,1370 434.7,1370 481.4,1370 485.4,1370.6 489,1372.5 491.9,1375.4 493.8,1379 494.4,1383 494.4,1526 493.8,1530 491.9,1533.6 489,1536.5 485.4,1538.4 481.4,1539" fill="none" stroke="#2c5f90" stroke-width="7.8" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="322.7" y="1323.1" width="93.8" height="93.8" fill="#428fda" stroke="#3574b3" stroke-width="1.2"/>
+<text x="369.6" y="1310.1" font-size="12" fill="#4fa8ff" text-anchor="middle">sshd</text>
+<polygon points="447.8,1528 423.1,1545 418.7,1520.9" fill="#ff7a7a" fill-opacity="0.35" stroke="#ff7a7a" stroke-width="1"/>
+<circle cx="447.8" cy="1528" r="2.4" fill="#ff7a7a"/>
+<polygon points="388.7,1532.7 361.4,1545.1 361.2,1520.7" fill="#ff7a7a" fill-opacity="0.35" stroke="#ff7a7a" stroke-width="1"/>
+<circle cx="388.7" cy="1532.7" r="2.4" fill="#ff7a7a"/>
+<polygon points="322.9,1535.4 293.8,1542.9 297.9,1518.8" fill="#ff7a7a" fill-opacity="0.35" stroke="#ff7a7a" stroke-width="1"/>
+<circle cx="322.9" cy="1535.4" r="2.4" fill="#ff7a7a"/>
+<polygon points="271.8,1537 241.9,1539.4 250.1,1516.3" fill="#ff7a7a" fill-opacity="0.35" stroke="#ff7a7a" stroke-width="1"/>
+<circle cx="271.8" cy="1537" r="2.4" fill="#ff7a7a"/>
+<polygon points="237.3,1537.9 207.4,1535 219.5,1513.7" fill="#ff7a7a" fill-opacity="0.35" stroke="#ff7a7a" stroke-width="1"/>
+<circle cx="237.3" cy="1537.9" r="2.4" fill="#ff7a7a"/>
+<polygon points="215.5,1538.4 186.6,1530.4 202.2,1511.5" fill="#ff7a7a" fill-opacity="0.35" stroke="#ff7a7a" stroke-width="1"/>
+<circle cx="215.5" cy="1538.4" r="2.4" fill="#ff7a7a"/>
+<polygon points="202.4,1538.7 175.3,1525.7 193.9,1509.9" fill="#ff7a7a" fill-opacity="0.35" stroke="#ff7a7a" stroke-width="1"/>
+<circle cx="202.4" cy="1538.7" r="2.4" fill="#ff7a7a"/>
+<polygon points="194.7,1538.8 170.3,1521.4 191.4,1509" fill="#ff7a7a" fill-opacity="0.35" stroke="#ff7a7a" stroke-width="1"/>
+<circle cx="194.7" cy="1538.8" r="2.4" fill="#ff7a7a"/>
+<polygon points="190.3,1538.9 169.3,1517.5 192.2,1509" fill="#ff7a7a" fill-opacity="0.35" stroke="#ff7a7a" stroke-width="1"/>
+<circle cx="190.3" cy="1538.9" r="2.4" fill="#ff7a7a"/>
+<polygon points="188.6,1538.9 177.4,1524.8 191.6,1521.2" fill="#ff7a7a" fill-opacity="0.35" stroke="#ff7a7a" stroke-width="1"/>
+<circle cx="188.6" cy="1538.9" r="2.4" fill="#ff7a7a"/>
+<polygon points="187.4,1539 181.7,1521.9 196.3,1523.3" fill="#ff7a7a" fill-opacity="0.35" stroke="#ff7a7a" stroke-width="1"/>
+<circle cx="187.4" cy="1539" r="2.4" fill="#ff7a7a"/>
+<polygon points="198.8,1539 199.3,1521 212.5,1527.3" fill="#f0f0f0" fill-opacity="0.35" stroke="#f0f0f0" stroke-width="1"/>
+<circle cx="198.8" cy="1539" r="2.4" fill="#f0f0f0"/>
+<polygon points="229.1,1539 235,1522 245.7,1532" fill="#f0f0f0" fill-opacity="0.35" stroke="#f0f0f0" stroke-width="1"/>
+<circle cx="229.1" cy="1539" r="2.4" fill="#f0f0f0"/>
+<polygon points="272.7,1539 279,1522.1 289.5,1532.4" fill="#f0f0f0" fill-opacity="0.35" stroke="#f0f0f0" stroke-width="1"/>
+<circle cx="272.7" cy="1539" r="2.4" fill="#f0f0f0"/>
+<polygon points="321.8,1539 324.3,1521.2 336.8,1528.9" fill="#f0f0f0" fill-opacity="0.35" stroke="#f0f0f0" stroke-width="1"/>
+<circle cx="321.8" cy="1539" r="2.4" fill="#f0f0f0"/>
+<circle cx="288.8" cy="1539" r="4" fill="#d1ffce"/>
+<text x="288.8" y="1561" font-size="11" fill="#8a9aa8" text-anchor="middle">progress point, held</text>
+<text x="40" y="1600" font-size="12" fill="#8a9aa8">Progress held 0.7 s and ran slow until 1.0 s (red cameras, the large ones every 0.08 s of</text>
+<text x="40" y="1615.6" font-size="12" fill="#8a9aa8">the hold); the yaw swung 174° the short way round.</text>
+<rect x="724" y="1200" width="700" height="450" rx="6" fill="#06121a" stroke="#1c3c4c"/>
+<text x="738" y="1222" font-size="14" fill="#d8dee6" font-weight="bold">Landing: the follow ends gazing at the destination</text>
+<text x="738" y="1241" font-size="12" fill="#8a9aa8">At the end the look is wholly on the destination. A FlyTo takes the camera to the framing a</text>
+<text x="738" y="1256.6" font-size="12" fill="#8a9aa8">double click on it gives; a Hold lasts until it settles; then the orbit turns about its</text>
+<text x="738" y="1272.2" font-size="12" fill="#8a9aa8">centre. The bus stays selected.</text>
+<polygon points="937.6,1367 1228.6,1535 1090,1615 799,1447" fill="#08151d"/>
+<path d="M959.7,1379.8L821.2,1459.8 M993,1399L854.4,1479 M1026.3,1418.2L887.7,1498.2 M1059.5,1437.4L921,1517.4 M1092.8,1456.6L954.2,1536.6 M1126,1475.8L987.5,1555.8 M1159.3,1495L1020.7,1575 M1192.5,1514.2L1054,1594.2 M1225.8,1533.4L1087.2,1613.4 M934.8,1368.6L1225.8,1536.6 M901.6,1387.8L1192.5,1555.8 M868.3,1407L1159.3,1575 M835,1426.2L1126,1594.2 M801.8,1445.4L1092.8,1613.4" fill="none" stroke="#1c3c4c" stroke-width="0.6"/>
+<polygon points="866.2,1405.8 1053.2,1513.8 1057.4,1511.4 870.4,1403.4" fill="#2c5f90"/>
+<polygon points="0.15,0 0.15,13.496 -0.15,13.496 -0.15,0" transform="matrix(-13.856 8 13.856 8 868.3 1404.6)" fill="url(#p-diagonal-a3aec1-0_3)" opacity="0.6"/>
+<polygon points="1053.2,1513.8 1053.2,1476.9 1057.4,1474.5 1057.4,1511.4" fill="#1d4468"/>
+<polygon points="0.15,13.496 0.15,15.802 -0.15,15.802 -0.15,13.496" transform="matrix(-13.856 8 0 -16 1055.3 1512.57) translate(0 -13.496)" fill="url(#p-diagonal-777f8d-0_3)" opacity="0.6"/>
+<polygon points="1053.2,1476.9 1058.8,1480.1 1062.9,1477.7 1057.4,1474.5" fill="#2c5f90"/>
+<polygon points="0.15,15.802 0.15,16.202 -0.15,16.202 -0.15,15.802" transform="matrix(-13.856 8 13.856 8 1055.3 1475.66) translate(0 -15.802)" fill="url(#p-diagonal-a3aec1-0_3)" opacity="0.6"/>
+<polyline points="866.2,1405.8 1053.2,1513.8 1053.2,1476.9 1058.8,1480.1" fill="none" stroke="#1c4063" stroke-width="0.9" stroke-linejoin="round"/>
+<polyline points="870.4,1403.4 1057.4,1511.4 1057.4,1474.5 1062.9,1477.7" fill="none" stroke="#1c4063" stroke-width="0.9" stroke-linejoin="round"/>
+<line x1="866.2" y1="1405.8" x2="870.4" y2="1403.4" stroke="#1c4063" stroke-width="0.9"/>
+<line x1="1058.8" y1="1480.1" x2="1062.9" y2="1477.7" stroke="#1c4063" stroke-width="0.9"/>
+<g fill="none" stroke-width="1.1">
+<polygon points="1134,1535 1090,1560.4 1090,1560.2 1134,1534.8" fill="#396d4f"/>
+<polygon points="1046,1535 1090,1560.4 1090,1560.2 1046,1534.8" fill="#45815e"/>
+<path d="M1134,1535L1090,1560.4" stroke="#254a35"/>
+<path d="M1046,1535L1090,1560.4" stroke="#2d5940"/>
+<polygon points="1134,1534.8 1090,1560.2 1090,1557.6 1134,1532.1" fill="#4fa27b"/>
+<polygon points="1046,1534.8 1090,1560.2 1090,1557.6 1046,1532.1" fill="#5ebf92"/>
+<path d="M1134,1534.8L1134,1532.1 M1090,1560.2L1090,1557.6" stroke="#357054"/>
+<path d="M1046,1534.8L1046,1532.1 M1090,1560.2L1090,1557.6" stroke="#408564"/>
+<polygon points="1134,1532.1 1090,1557.6 1090,1556.7 1134,1531.3" fill="#396d4f"/>
+<polygon points="1046,1532.1 1090,1557.6 1090,1556.7 1046,1531.3" fill="#45815e"/>
+<path d="M1134,1532.1L1134,1531.3 M1090,1557.6L1090,1556.7" stroke="#254a35"/>
+<path d="M1046,1532.1L1046,1531.3 M1090,1557.6L1090,1556.7" stroke="#2d5940"/>
+<polygon points="1090,1505.7 1134,1531.1 1090,1556.6 1046,1531.1" fill="#59af88"/>
+<polygon points="1134,1531.3 1090,1556.7 1090,1556.6 1134,1531.1" fill="#3f8062"/>
+<polygon points="1046,1531.3 1090,1556.7 1090,1556.6 1046,1531.1" fill="#4c9775"/>
+<path d="M1090,1505.7L1134,1531.1 M1134,1531.1L1090,1556.6 M1090,1556.6L1046,1531.1 M1046,1531.1L1090,1505.7" stroke="#3c7a5e"/>
+<path d="M1090,1556.6L1134,1531.1" stroke="#295843"/>
+<path d="M1090,1556.6L1046,1531.1" stroke="#326850"/>
+<polygon points="1090,1495.7 1140,1524.6 1090,1553.4 1040,1524.6" fill="#75dd88"/>
+<polygon points="1140,1529.2 1090,1558.1 1090,1553.4 1140,1524.6" fill="#54a262"/>
+<polygon points="1040,1529.2 1090,1558.1 1090,1553.4 1040,1524.6" fill="#64bf75"/>
+<path d="M1090,1495.7L1140,1524.6 M1140,1524.6L1090,1553.4 M1090,1553.4L1040,1524.6 M1040,1524.6L1090,1495.7" stroke="#509a5e"/>
+<path d="M1140,1529.2L1140,1524.6 M1090,1558.1L1090,1553.4 M1140,1529.2L1090,1558.1 M1090,1553.4L1140,1524.6" stroke="#387043"/>
+<path d="M1040,1529.2L1040,1524.6 M1090,1558.1L1090,1553.4 M1040,1529.2L1090,1558.1 M1090,1553.4L1040,1524.6" stroke="#448550"/>
+<polygon points="1137.7,1522.7 1090,1550.2 1090,1549.8 1137.7,1522.3" fill="#396d4f"/>
+<polygon points="1042.3,1522.7 1090,1550.2 1090,1549.8 1042.3,1522.3" fill="#45815e"/>
+<path d="M1137.7,1522.7L1090,1550.2" stroke="#254a35"/>
+<path d="M1042.3,1522.7L1090,1550.2" stroke="#2d5940"/>
+<polygon points="1137.7,1522.3 1090,1549.8 1090,1546.7 1137.7,1519.2" fill="#4fa27b"/>
+<polygon points="1042.3,1522.3 1090,1549.8 1090,1546.7 1042.3,1519.2" fill="#5ebf92"/>
+<path d="M1137.7,1522.3L1137.7,1519.2 M1090,1549.8L1090,1546.7" stroke="#357054"/>
+<path d="M1042.3,1522.3L1042.3,1519.2 M1090,1549.8L1090,1546.7" stroke="#408564"/>
+<polygon points="1137.7,1519.2 1090,1546.7 1090,1546 1137.7,1518.4" fill="#396d4f"/>
+<polygon points="1042.3,1519.2 1090,1546.7 1090,1546 1042.3,1518.4" fill="#45815e"/>
+<path d="M1137.7,1519.2L1137.7,1518.4 M1090,1546.7L1090,1546" stroke="#254a35"/>
+<path d="M1042.3,1519.2L1042.3,1518.4 M1090,1546.7L1090,1546" stroke="#2d5940"/>
+<polygon points="1090,1490.8 1137.7,1518.3 1090,1545.9 1042.3,1518.3" fill="#59af88"/>
+<polygon points="1137.7,1518.4 1090,1546 1090,1545.9 1137.7,1518.3" fill="#3f8062"/>
+<polygon points="1042.3,1518.4 1090,1546 1090,1545.9 1042.3,1518.3" fill="#4c9775"/>
+<path d="M1090,1490.8L1137.7,1518.3 M1137.7,1518.3L1090,1545.9 M1090,1545.9L1042.3,1518.3 M1042.3,1518.3L1090,1490.8" stroke="#3c7a5e"/>
+<path d="M1090,1545.9L1137.7,1518.3" stroke="#295843"/>
+<path d="M1090,1545.9L1042.3,1518.3" stroke="#326850"/>
+<polygon points="1090,1501.2 1113.1,1514.6 1090,1527.9 1066.9,1514.6" fill="#477f52"/>
+<polygon points="1113.1,1516.4 1090,1529.8 1090,1527.9 1113.1,1514.6" fill="#325c3a"/>
+<polygon points="1066.9,1516.4 1090,1529.8 1090,1527.9 1066.9,1514.6" fill="#3c6d46"/>
+<path d="M1090,1501.2L1113.1,1514.6 M1113.1,1514.6L1090,1527.9 M1090,1527.9L1066.9,1514.6 M1066.9,1514.6L1090,1501.2" stroke="#2f5737"/>
+<path d="M1113.1,1516.4L1113.1,1514.6 M1090,1529.8L1090,1527.9 M1113.1,1516.4L1090,1529.8 M1090,1527.9L1113.1,1514.6" stroke="#203e26"/>
+<path d="M1066.9,1516.4L1066.9,1514.6 M1090,1529.8L1090,1527.9 M1066.9,1516.4L1090,1529.8 M1090,1527.9L1066.9,1514.6" stroke="#274a2e"/>
+<polygon points="1126.6,1513.4 1090,1534.5 1090,1534.2 1126.6,1513.1" fill="#396d4f"/>
+<polygon points="1053.4,1513.4 1090,1534.5 1090,1534.2 1053.4,1513.1" fill="#45815e"/>
+<path d="M1126.6,1513.4L1090,1534.5" stroke="#254a35"/>
+<path d="M1053.4,1513.4L1090,1534.5" stroke="#2d5940"/>
+<polygon points="1126.6,1513.1 1090,1534.2 1090,1532.2 1126.6,1511.1" fill="#4fa27b"/>
+<polygon points="1053.4,1513.1 1090,1534.2 1090,1532.2 1053.4,1511.1" fill="#5ebf92"/>
+<path d="M1126.6,1513.1L1126.6,1511.1 M1090,1534.2L1090,1532.2" stroke="#357054"/>
+<path d="M1053.4,1513.1L1053.4,1511.1 M1090,1534.2L1090,1532.2" stroke="#408564"/>
+<polygon points="1126.6,1511.1 1090,1532.2 1090,1531.7 1126.6,1510.5" fill="#396d4f"/>
+<polygon points="1053.4,1511.1 1090,1532.2 1090,1531.7 1053.4,1510.5" fill="#45815e"/>
+<path d="M1126.6,1511.1L1126.6,1510.5 M1090,1532.2L1090,1531.7" stroke="#254a35"/>
+<path d="M1053.4,1511.1L1053.4,1510.5 M1090,1532.2L1090,1531.7" stroke="#2d5940"/>
+<polygon points="1090,1489.4 1126.6,1510.5 1090,1531.6 1053.4,1510.5" fill="#59af88"/>
+<polygon points="1126.6,1510.5 1090,1531.7 1090,1531.6 1126.6,1510.5" fill="#3f8062"/>
+<polygon points="1053.4,1510.5 1090,1531.7 1090,1531.6 1053.4,1510.5" fill="#4c9775"/>
+<path d="M1090,1489.4L1126.6,1510.5 M1126.6,1510.5L1090,1531.6 M1090,1531.6L1053.4,1510.5 M1053.4,1510.5L1090,1489.4" stroke="#3c7a5e"/>
+<path d="M1090,1531.6L1126.6,1510.5" stroke="#295843"/>
+<path d="M1090,1531.6L1053.4,1510.5" stroke="#326850"/>
+<polygon points="1128.8,1508.6 1090,1531 1090,1530.7 1128.8,1508.3" fill="#396d4f"/>
+<polygon points="1051.2,1508.6 1090,1531 1090,1530.7 1051.2,1508.3" fill="#45815e"/>
+<path d="M1128.8,1508.6L1090,1531" stroke="#254a35"/>
+<path d="M1051.2,1508.6L1090,1531" stroke="#2d5940"/>
+<polygon points="1128.8,1508.3 1090,1530.7 1090,1528.4 1128.8,1506" fill="#4fa27b"/>
+<polygon points="1051.2,1508.3 1090,1530.7 1090,1528.4 1051.2,1506" fill="#5ebf92"/>
+<path d="M1128.8,1508.3L1128.8,1506 M1090,1530.7L1090,1528.4" stroke="#357054"/>
+<path d="M1051.2,1508.3L1051.2,1506 M1090,1530.7L1090,1528.4" stroke="#408564"/>
+<polygon points="1128.8,1506 1090,1528.4 1090,1527.9 1128.8,1505.5" fill="#396d4f"/>
+<polygon points="1051.2,1506 1090,1528.4 1090,1527.9 1051.2,1505.5" fill="#45815e"/>
+<path d="M1128.8,1506L1128.8,1505.5 M1090,1528.4L1090,1527.9" stroke="#254a35"/>
+<path d="M1051.2,1506L1051.2,1505.5 M1090,1528.4L1090,1527.9" stroke="#2d5940"/>
+<polygon points="1090,1483 1128.8,1505.4 1090,1527.8 1051.2,1505.4" fill="#59af88"/>
+<polygon points="1128.8,1505.5 1090,1527.9 1090,1527.8 1128.8,1505.4" fill="#3f8062"/>
+<polygon points="1051.2,1505.5 1090,1527.9 1090,1527.8 1051.2,1505.4" fill="#4c9775"/>
+<path d="M1090,1483L1128.8,1505.4 M1128.8,1505.4L1090,1527.8 M1090,1527.8L1051.2,1505.4 M1051.2,1505.4L1090,1483" stroke="#3c7a5e"/>
+<path d="M1090,1527.8L1128.8,1505.4" stroke="#295843"/>
+<path d="M1090,1527.8L1051.2,1505.4" stroke="#326850"/>
+<polygon points="1090,1480.5 1125.1,1500.7 1090,1520.9 1054.9,1500.7" fill="#59af88"/>
+<polygon points="1125.1,1503.5 1090,1523.7 1090,1520.9 1125.1,1500.7" fill="#3f8062"/>
+<polygon points="1054.9,1503.5 1090,1523.7 1090,1520.9 1054.9,1500.7" fill="#4c9775"/>
+<path d="M1090,1480.5L1125.1,1500.7 M1125.1,1500.7L1090,1520.9 M1090,1520.9L1054.9,1500.7 M1054.9,1500.7L1090,1480.5" stroke="#3c7a5e"/>
+<path d="M1125.1,1503.5L1125.1,1500.7 M1090,1523.7L1090,1520.9 M1125.1,1503.5L1090,1523.7 M1090,1520.9L1125.1,1500.7" stroke="#295843"/>
+<path d="M1054.9,1503.5L1054.9,1500.7 M1090,1523.7L1090,1520.9 M1054.9,1503.5L1090,1523.7 M1090,1520.9L1054.9,1500.7" stroke="#326850"/>
+<polygon points="1137.7,1498.9 1090,1526.4 1090,1526 1137.7,1498.5" fill="#396d4f"/>
+<polygon points="1042.3,1498.9 1090,1526.4 1090,1526 1042.3,1498.5" fill="#45815e"/>
+<path d="M1137.7,1498.9L1090,1526.4" stroke="#254a35"/>
+<path d="M1042.3,1498.9L1090,1526.4" stroke="#2d5940"/>
+<polygon points="1137.7,1498.5 1090,1526 1090,1522.9 1137.7,1495.4" fill="#4fa27b"/>
+<polygon points="1042.3,1498.5 1090,1526 1090,1522.9 1042.3,1495.4" fill="#5ebf92"/>
+<path d="M1137.7,1498.5L1137.7,1495.4 M1090,1526L1090,1522.9" stroke="#357054"/>
+<path d="M1042.3,1498.5L1042.3,1495.4 M1090,1526L1090,1522.9" stroke="#408564"/>
+<polygon points="1137.7,1495.4 1090,1522.9 1090,1522.2 1137.7,1494.6" fill="#396d4f"/>
+<polygon points="1042.3,1495.4 1090,1522.9 1090,1522.2 1042.3,1494.6" fill="#45815e"/>
+<path d="M1137.7,1495.4L1137.7,1494.6 M1090,1522.9L1090,1522.2" stroke="#254a35"/>
+<path d="M1042.3,1495.4L1042.3,1494.6 M1090,1522.9L1090,1522.2" stroke="#2d5940"/>
+<polygon points="1090,1467 1137.7,1494.5 1090,1522.1 1042.3,1494.5" fill="#59af88"/>
+<polygon points="1137.7,1494.6 1090,1522.2 1090,1522.1 1137.7,1494.5" fill="#3f8062"/>
+<polygon points="1042.3,1494.6 1090,1522.2 1090,1522.1 1042.3,1494.5" fill="#4c9775"/>
+<path d="M1090,1467L1137.7,1494.5 M1137.7,1494.5L1090,1522.1 M1090,1522.1L1042.3,1494.5 M1042.3,1494.5L1090,1467" stroke="#3c7a5e"/>
+<path d="M1090,1522.1L1137.7,1494.5" stroke="#295843"/>
+<path d="M1090,1522.1L1042.3,1494.5" stroke="#326850"/>
+<polygon points="1090,1472.2 1121.1,1490.2 1090,1508.1 1058.9,1490.2" fill="#59af88"/>
+<polygon points="1121.1,1492.6 1090,1510.6 1090,1508.1 1121.1,1490.2" fill="#3f8062"/>
+<polygon points="1058.9,1492.6 1090,1510.6 1090,1508.1 1058.9,1490.2" fill="#4c9775"/>
+<path d="M1090,1472.2L1121.1,1490.2 M1121.1,1490.2L1090,1508.1 M1090,1508.1L1058.9,1490.2 M1058.9,1490.2L1090,1472.2" stroke="#3c7a5e"/>
+<path d="M1121.1,1492.6L1121.1,1490.2 M1090,1510.6L1090,1508.1 M1121.1,1492.6L1090,1510.6 M1090,1508.1L1121.1,1490.2" stroke="#295843"/>
+<path d="M1058.9,1492.6L1058.9,1490.2 M1090,1510.6L1090,1508.1 M1058.9,1492.6L1090,1510.6 M1090,1508.1L1058.9,1490.2" stroke="#326850"/>
+<polygon points="1133.3,1488.5 1090,1513.5 1090,1513.2 1133.3,1488.2" fill="#396d4f"/>
+<polygon points="1046.7,1488.5 1090,1513.5 1090,1513.2 1046.7,1488.2" fill="#45815e"/>
+<path d="M1133.3,1488.5L1090,1513.5" stroke="#254a35"/>
+<path d="M1046.7,1488.5L1090,1513.5" stroke="#2d5940"/>
+<polygon points="1133.3,1488.2 1090,1513.2 1090,1510.5 1133.3,1485.5" fill="#4fa27b"/>
+<polygon points="1046.7,1488.2 1090,1513.2 1090,1510.5 1046.7,1485.5" fill="#5ebf92"/>
+<path d="M1133.3,1488.2L1133.3,1485.5 M1090,1513.2L1090,1510.5" stroke="#357054"/>
+<path d="M1046.7,1488.2L1046.7,1485.5 M1090,1513.2L1090,1510.5" stroke="#408564"/>
+<polygon points="1133.3,1485.5 1090,1510.5 1090,1509.9 1133.3,1484.8" fill="#396d4f"/>
+<polygon points="1046.7,1485.5 1090,1510.5 1090,1509.9 1046.7,1484.8" fill="#45815e"/>
+<path d="M1133.3,1485.5L1133.3,1484.8 M1090,1510.5L1090,1509.9" stroke="#254a35"/>
+<path d="M1046.7,1485.5L1046.7,1484.8 M1090,1510.5L1090,1509.9" stroke="#2d5940"/>
+<polygon points="1090,1459.7 1133.3,1484.8 1090,1509.8 1046.7,1484.8" fill="#59af88"/>
+<polygon points="1133.3,1484.8 1090,1509.9 1090,1509.8 1133.3,1484.8" fill="#3f8062"/>
+<polygon points="1046.7,1484.8 1090,1509.9 1090,1509.8 1046.7,1484.8" fill="#4c9775"/>
+<path d="M1090,1459.7L1133.3,1484.8 M1133.3,1484.8L1090,1509.8 M1090,1509.8L1046.7,1484.8 M1046.7,1484.8L1090,1459.7" stroke="#3c7a5e"/>
+<path d="M1090,1509.8L1133.3,1484.8" stroke="#295843"/>
+<path d="M1090,1509.8L1046.7,1484.8" stroke="#326850"/>
+<polygon points="1090,1459.1 1126.1,1480 1090,1500.8 1053.9,1480" fill="#59af88"/>
+<polygon points="1126.1,1482.8 1090,1503.7 1090,1500.8 1126.1,1480" fill="#3f8062"/>
+<polygon points="1053.9,1482.8 1090,1503.7 1090,1500.8 1053.9,1480" fill="#4c9775"/>
+<path d="M1090,1459.1L1126.1,1480 M1126.1,1480L1090,1500.8 M1090,1500.8L1053.9,1480 M1053.9,1480L1090,1459.1" stroke="#3c7a5e"/>
+<path d="M1126.1,1482.8L1126.1,1480 M1090,1503.7L1090,1500.8 M1126.1,1482.8L1090,1503.7 M1090,1500.8L1126.1,1480" stroke="#295843"/>
+<path d="M1053.9,1482.8L1053.9,1480 M1090,1503.7L1090,1500.8 M1053.9,1482.8L1090,1503.7 M1090,1500.8L1053.9,1480" stroke="#326850"/>
+<polygon points="1090,1455.7 1124.1,1475.4 1090,1495.1 1055.9,1475.4" fill="#95b5ae"/>
+<polygon points="1124.1,1478.1 1090,1497.8 1090,1495.1 1124.1,1475.4" fill="#6c847f"/>
+<polygon points="1055.9,1478.1 1090,1497.8 1090,1495.1 1055.9,1475.4" fill="#809c96"/>
+<path d="M1090,1455.7L1124.1,1475.4 M1124.1,1475.4L1090,1495.1 M1090,1495.1L1055.9,1475.4 M1055.9,1475.4L1090,1455.7" stroke="#677e79"/>
+<path d="M1124.1,1478.1L1124.1,1475.4 M1090,1497.8L1090,1495.1 M1124.1,1478.1L1090,1497.8 M1090,1495.1L1124.1,1475.4" stroke="#4a5b57"/>
+<path d="M1055.9,1478.1L1055.9,1475.4 M1090,1497.8L1090,1495.1 M1055.9,1478.1L1090,1497.8 M1090,1495.1L1055.9,1475.4" stroke="#586c68"/>
+<polygon points="1090,1455.9 1117,1471.5 1090,1487.1 1063,1471.5" fill="#7cb38a"/>
+<polygon points="1117,1473.6 1090,1489.2 1090,1487.1 1117,1471.5" fill="#598364"/>
+<polygon points="1063,1473.6 1090,1489.2 1090,1487.1 1063,1471.5" fill="#6a9a77"/>
+<path d="M1090,1455.9L1117,1471.5 M1117,1471.5L1090,1487.1 M1090,1487.1L1063,1471.5 M1063,1471.5L1090,1455.9" stroke="#557c5f"/>
+<path d="M1117,1473.6L1117,1471.5 M1090,1489.2L1090,1487.1 M1117,1473.6L1090,1489.2 M1090,1487.1L1117,1471.5" stroke="#3c5a44"/>
+<path d="M1063,1473.6L1063,1471.5 M1090,1489.2L1090,1487.1 M1063,1473.6L1090,1489.2 M1090,1487.1L1063,1471.5" stroke="#486b51"/>
+<polygon points="1090,1453.7 1115,1468.1 1090,1482.5 1065,1468.1" fill="#7cb38a"/>
+<polygon points="1115,1470.1 1090,1484.5 1090,1482.5 1115,1468.1" fill="#598364"/>
+<polygon points="1065,1470.1 1090,1484.5 1090,1482.5 1065,1468.1" fill="#6a9a77"/>
+<path d="M1090,1453.7L1115,1468.1 M1115,1468.1L1090,1482.5 M1090,1482.5L1065,1468.1 M1065,1468.1L1090,1453.7" stroke="#557c5f"/>
+<path d="M1115,1470.1L1115,1468.1 M1090,1484.5L1090,1482.5 M1115,1470.1L1090,1484.5 M1090,1482.5L1115,1468.1" stroke="#3c5a44"/>
+<path d="M1065,1470.1L1065,1468.1 M1090,1484.5L1090,1482.5 M1065,1470.1L1090,1484.5 M1090,1482.5L1065,1468.1" stroke="#486b51"/>
+<polygon points="1090,1444.4 1119.2,1461.2 1090,1478 1060.8,1461.2" fill="#7ee07e"/>
+<polygon points="1119.2,1466.8 1090,1483.6 1090,1478 1119.2,1461.2" fill="#5ba45b"/>
+<polygon points="1060.8,1466.8 1090,1483.6 1090,1478 1060.8,1461.2" fill="#6cc26c"/>
+<path d="M1090,1444.4L1119.2,1461.2 M1119.2,1461.2L1090,1478 M1090,1478L1060.8,1461.2 M1060.8,1461.2L1090,1444.4" stroke="#569d56"/>
+<path d="M1119.2,1466.8L1119.2,1461.2 M1090,1483.6L1090,1478 M1119.2,1466.8L1090,1483.6 M1090,1478L1119.2,1461.2" stroke="#3d723d"/>
+<path d="M1060.8,1466.8L1060.8,1461.2 M1090,1483.6L1090,1478 M1060.8,1466.8L1090,1483.6 M1090,1478L1060.8,1461.2" stroke="#4a874a"/>
+</g>
+<text x="1090" y="1434.8" font-size="12.0" fill="#7ee07e" text-anchor="middle">bash</text>
+<polyline points="999.9,1448.6 992.1,1430.1 984.4,1412.3 976.6,1395.5 968.9,1380.3 961.1,1367 953.3,1355.7 945.6,1346.7 937.8,1339.7 930.1,1334.7 922.3,1331.2 914.6,1328.8 906.8,1326.9" fill="none" stroke="#f0f0f0" stroke-width="1.2" stroke-linejoin="round" stroke-dasharray="5 4"/>
+<circle cx="1090" cy="1498.1" r="55" fill="none" stroke="#5f7584" stroke-dasharray="3 3"/>
+<line x1="999.9" y1="1448.6" x2="1090" y2="1498.1" stroke="#d1ffce" stroke-width="1.2"/>
+<polygon points="999.9,1448.6 1015.9,1449.4 1009.1,1461.6" fill="#f0f0f0" fill-opacity="0.35" stroke="#f0f0f0"/>
+<circle cx="999.9" cy="1448.6" r="2.6" fill="#f0f0f0"/>
+<text x="989.9" y="1478.6" font-size="11" fill="#8a9aa8" text-anchor="end">follow's end</text>
+<line x1="906.8" y1="1326.9" x2="1090" y2="1498.1" stroke="#d1ffce" stroke-width="1.2"/>
+<polygon points="906.8,1326.9 922.1,1331.6 912.6,1341.8" fill="#f0f0f0" fill-opacity="0.35" stroke="#f0f0f0"/>
+<circle cx="906.8" cy="1326.9" r="2.6" fill="#f0f0f0"/>
+<text x="906.8" y="1312.9" font-size="11" fill="#8a9aa8" text-anchor="middle">framing: Hold, then orbit</text>
+<text x="750" y="1600" font-size="12" fill="#8a9aa8">The framing puts the tower's bounding sphere (dashed) across 60% of the view: 13.8 away</text>
+<text x="750" y="1615.6" font-size="12" fill="#8a9aa8">at a pitch of 0.3 rad, from the side the camera arrived on.</text>
+<rect x="16" y="1662" width="1408" height="400" rx="6" fill="#06121a" stroke="#1c3c4c"/>
+<text x="30" y="1684" font-size="14" fill="#d8dee6" font-weight="bold">The mechanism: a move names a desired pose; one pursuer moves the camera</text>
+<text x="30" y="1703" font-size="12" fill="#8a9aa8">Moves are data, read their geometry afresh each frame and never write the camera. The pursuer's springs step by their exact solution, so the motion is the same at any frame rate.</text>
+<rect x="40" y="1752" width="280" height="110" rx="6" fill="#0b1c26" stroke="#1c3c4c" stroke-width="1.4"/>
+<text x="180" y="1774" font-size="13" fill="#d8dee6" font-weight="bold" text-anchor="middle">Move</text>
+<text x="180" y="1794" font-size="11" fill="#8a9aa8" text-anchor="middle">Cut · FlyTo · Follow · Hold · Orbit</text>
+<text x="180" y="1809" font-size="11" fill="#8a9aa8" text-anchor="middle">kind and parameters</text>
+<text x="180" y="1824" font-size="11" fill="#8a9aa8" text-anchor="middle">reads geometry each frame</text>
+<rect x="400" y="1752" width="260" height="110" rx="6" fill="#0b1c26" stroke="#1c3c4c" stroke-width="1.4"/>
+<text x="530" y="1774" font-size="13" fill="#d8dee6" font-weight="bold" text-anchor="middle">Desired pose</text>
+<text x="530" y="1794" font-size="11" fill="#8a9aa8" text-anchor="middle">eye point</text>
+<text x="530" y="1809" font-size="11" fill="#8a9aa8" text-anchor="middle">yaw, look pitch, focus</text>
+<text x="530" y="1824" font-size="11" fill="#8a9aa8" text-anchor="middle">up is always +y</text>
+<rect x="740" y="1752" width="300" height="110" rx="6" fill="#0b1c26" stroke="#1c3c4c" stroke-width="1.4"/>
+<text x="890" y="1774" font-size="13" fill="#d8dee6" font-weight="bold" text-anchor="middle">Pursuer</text>
+<text x="890" y="1794" font-size="11" fill="#8a9aa8" text-anchor="middle">critically damped springs, 0.12 s</text>
+<text x="890" y="1809" font-size="11" fill="#8a9aa8" text-anchor="middle">turn capped at 120°/s</text>
+<text x="890" y="1824" font-size="11" fill="#8a9aa8" text-anchor="middle">Cut: set at once, speeds zeroed</text>
+<rect x="1120" y="1752" width="270" height="110" rx="6" fill="#0b1c26" stroke="#1c3c4c" stroke-width="1.4"/>
+<text x="1255" y="1774" font-size="13" fill="#d8dee6" font-weight="bold" text-anchor="middle">Camera</text>
+<text x="1255" y="1794" font-size="11" fill="#8a9aa8" text-anchor="middle">its transform</text>
+<text x="1255" y="1809" font-size="11" fill="#8a9aa8" text-anchor="middle">key light follows its facing</text>
+<text x="1255" y="1824" font-size="11" fill="#8a9aa8" text-anchor="middle">orbit rebuilt on hand-off</text>
+<line x1="320" y1="1807" x2="398" y2="1807" stroke="#5f7584" stroke-width="1.6"/>
+<polygon points="398,1807 389.7,1803.5 389.7,1810.5" fill="#5f7584"/>
+<text x="359" y="1800" font-size="10" fill="#8a9aa8" text-anchor="middle">each frame</text>
+<line x1="660" y1="1807" x2="738" y2="1807" stroke="#5f7584" stroke-width="1.6"/>
+<polygon points="738,1807 729.7,1803.5 729.7,1810.5" fill="#5f7584"/>
+<text x="699" y="1800" font-size="10" fill="#8a9aa8" text-anchor="middle">goal</text>
+<line x1="1040" y1="1807" x2="1118" y2="1807" stroke="#5f7584" stroke-width="1.6"/>
+<polygon points="1118,1807 1109.7,1803.5 1109.7,1810.5" fill="#5f7584"/>
+<text x="1079" y="1800" font-size="10" fill="#8a9aa8" text-anchor="middle">eases</text>
+<path d="M890,1862 V1892 H180 V1864" fill="none" stroke="#ff7a7a" stroke-width="1.4" stroke-dasharray="5 4"/>
+<text x="535" y="1908" font-size="11" fill="#ff7a7a" text-anchor="middle">yaw error → padding factor f: a path's clock runs at f</text>
+<text x="40" y="1942" font-size="12" fill="#d8dee6">A follow is one sequence; each move starts from where the camera is, keeping its speeds:</text>
+<rect x="40" y="1956" width="225" height="80" rx="6" fill="#0b1c26" stroke="#d1ffce" stroke-width="1.4"/>
+<text x="152.5" y="1978" font-size="13" fill="#d8dee6" font-weight="bold" text-anchor="middle">Approach</text>
+<text x="152.5" y="1998" font-size="11" fill="#8a9aa8" text-anchor="middle">Cut or FlyTo, by</text>
+<text x="152.5" y="2013" font-size="11" fill="#8a9aa8" text-anchor="middle">the double-click setting</text>
+<line x1="265" y1="1996" x2="313" y2="1996" stroke="#5f7584" stroke-width="1.6"/>
+<polygon points="313,1996 304.7,1992.5 304.7,1999.5" fill="#5f7584"/>
+<rect x="315" y="1956" width="225" height="80" rx="6" fill="#0b1c26" stroke="#d1ffce" stroke-width="1.4"/>
+<text x="427.5" y="1978" font-size="13" fill="#d8dee6" font-weight="bold" text-anchor="middle">Follow</text>
+<text x="427.5" y="1998" font-size="11" fill="#8a9aa8" text-anchor="middle">behind and above,</text>
+<text x="427.5" y="2013" font-size="11" fill="#8a9aa8" text-anchor="middle">toward the end chosen</text>
+<line x1="540" y1="1996" x2="588" y2="1996" stroke="#5f7584" stroke-width="1.6"/>
+<polygon points="588,1996 579.7,1992.5 579.7,1999.5" fill="#5f7584"/>
+<rect x="590" y="1956" width="225" height="80" rx="6" fill="#0b1c26" stroke="#d1ffce" stroke-width="1.4"/>
+<text x="702.5" y="1978" font-size="13" fill="#d8dee6" font-weight="bold" text-anchor="middle">Landing</text>
+<text x="702.5" y="1998" font-size="11" fill="#8a9aa8" text-anchor="middle">FlyTo the</text>
+<text x="702.5" y="2013" font-size="11" fill="#8a9aa8" text-anchor="middle">destination's framing</text>
+<line x1="815" y1="1996" x2="863" y2="1996" stroke="#5f7584" stroke-width="1.6"/>
+<polygon points="863,1996 854.7,1992.5 854.7,1999.5" fill="#5f7584"/>
+<rect x="865" y="1956" width="225" height="80" rx="6" fill="#0b1c26" stroke="#d1ffce" stroke-width="1.4"/>
+<text x="977.5" y="1978" font-size="13" fill="#d8dee6" font-weight="bold" text-anchor="middle">Hold</text>
+<text x="977.5" y="1998" font-size="11" fill="#8a9aa8" text-anchor="middle">until the camera</text>
+<text x="977.5" y="2013" font-size="11" fill="#8a9aa8" text-anchor="middle">settles</text>
+<line x1="1090" y1="1996" x2="1138" y2="1996" stroke="#5f7584" stroke-width="1.6"/>
+<polygon points="1138,1996 1129.7,1992.5 1129.7,1999.5" fill="#5f7584"/>
+<rect x="1140" y="1956" width="225" height="80" rx="6" fill="#0b1c26" stroke="#1c3c4c" stroke-width="1.4"/>
+<text x="1252.5" y="1978" font-size="13" fill="#d8dee6" font-weight="bold" text-anchor="middle">Orbit (the user's)</text>
+<text x="1252.5" y="1998" font-size="11" fill="#8a9aa8" text-anchor="middle">about the destination;</text>
+<text x="1252.5" y="2013" font-size="11" fill="#8a9aa8" text-anchor="middle">the bus stays selected</text>
+<text x="40" y="2062" font-size="12" fill="#8a9aa8">A drag or scroll in the scene, or Esc, stops it where it stands and returns to the orbit; F enters fly mode from there; a double click, a follow or Home replaces it.</text>
+</svg>
