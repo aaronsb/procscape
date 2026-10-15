@@ -40,6 +40,7 @@ pub mod bus;
 pub mod highlight;
 mod pick;
 
+use bus::HeldBuses;
 pub(crate) use bus::bus_between;
 pub use bus::{BusSelection, SelectedBus};
 use pick::{Standing, Target, click, pixel_reach, target_at, terminal_selection};
@@ -142,6 +143,7 @@ impl Plugin for SelectPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Selected>()
             .init_resource::<SelectedBus>()
+            .init_resource::<HeldBuses>()
             .init_resource::<DrawnTerminals>()
             .add_message::<SelectRequest>()
             .add_systems(Startup, spawn_outline)
@@ -198,6 +200,7 @@ fn apply_requests(
     terminals: Res<DrawnTerminals>,
     buses: Res<BusLines>,
     mut clicks: Local<u32>,
+    mut held: ResMut<HeldBuses>,
 ) {
     let standing = || -> Vec<Standing> {
         towers
@@ -274,13 +277,7 @@ fn apply_requests(
                 continue;
             }
             SelectRequest::Escape => {
-                let open = |panel: &Panel| match panel {
-                    Panel::Process => selected.0.is_some(),
-                    Panel::Bus => selected_bus.0.is_some(),
-                };
-                if let Some(panel) = Panel::ESCAPE.into_iter().find(open) {
-                    close(panel, &mut selected, &mut selected_bus);
-                }
+                escape(&mut selected, &mut selected_bus);
                 continue;
             }
             SelectRequest::Clear => None,
@@ -290,6 +287,9 @@ fn apply_requests(
                 selected.set_if_neq(Selected(Some(s)));
             }
             Some(Target::Bus(b)) => {
+                // What it holds on the routing the click was made on, before this frame's
+                // routing pass can move it.
+                held.set_if_neq(HeldBuses::of(Some(b), &buses));
                 selected_bus.set_if_neq(SelectedBus(Some(b)));
             }
             None => {
@@ -298,6 +298,17 @@ fn apply_requests(
                 }
             }
         }
+    }
+}
+
+/// Closes the first open panel in `Esc`'s order.
+fn escape(selected: &mut ResMut<Selected>, bus: &mut ResMut<SelectedBus>) {
+    let open = |panel: &Panel| match panel {
+        Panel::Process => selected.0.is_some(),
+        Panel::Bus => bus.0.is_some(),
+    };
+    if let Some(panel) = Panel::ESCAPE.into_iter().find(open) {
+        close(panel, selected, bus);
     }
 }
 

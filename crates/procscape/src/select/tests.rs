@@ -566,7 +566,17 @@ fn spawn_camera(app: &mut App) {
 
 /// Routes `lines` as their own strands, each line's index its strand's, as a routing pass
 /// leaves them.
-fn route(app: &mut App, mut lines: Vec<BusLine>) {
+fn route(app: &mut App, lines: Vec<BusLine>) {
+    let (lines, strands) = routed(lines);
+    app.world_mut()
+        .resource_mut::<crate::buses::Routed>()
+        .0
+        .strands = strands;
+    app.world_mut().resource_mut::<BusLines>().0 = lines;
+}
+
+/// `lines` with the strands a routing pass would leave for them.
+fn routed(mut lines: Vec<BusLine>) -> (Vec<BusLine>, Vec<crate::routes::Strand>) {
     let strands = lines
         .iter_mut()
         .enumerate()
@@ -583,11 +593,23 @@ fn route(app: &mut App, mut lines: Vec<BusLine>) {
             }
         })
         .collect();
-    app.world_mut()
-        .resource_mut::<crate::buses::Routed>()
-        .0
-        .strands = strands;
-    app.world_mut().resource_mut::<BusLines>().0 = lines;
+    (lines, strands)
+}
+
+/// A routing pass waiting to land in the next update, where the bus plugin routes: after
+/// that update's requests are applied and before the selection follows the routing.
+#[derive(Resource, Default)]
+struct PendingRoute(Option<(Vec<BusLine>, Vec<crate::routes::Strand>)>);
+
+fn land_route(
+    mut pending: ResMut<PendingRoute>,
+    mut lines: ResMut<BusLines>,
+    mut routing: ResMut<crate::buses::Routed>,
+) {
+    if let Some((next, strands)) = pending.0.take() {
+        lines.0 = next;
+        routing.0.strands = strands;
+    }
 }
 
 /// 7 to 8 and 7 to 10 sharing a stretch along x from −5 to 5 across the middle of the view,
@@ -858,6 +880,41 @@ fn should_keep_a_clicked_stretch_selected_when_the_bus_it_was_keyed_to_closes() 
     route(&mut app, vec![bus(7, 9, -3.0, 0.0)]);
     app.update();
     assert_eq!(selected_bus(&app), None);
+}
+
+#[test]
+fn should_stay_on_a_stretch_clicked_in_the_frame_its_bus_reroutes_away() {
+    let mut app = bus_app();
+    app.init_resource::<PendingRoute>().add_systems(
+        Update,
+        land_route
+            .in_set(crate::buses::BusesRouted)
+            .after(crate::towers::FeedApplied),
+    );
+    // An earlier selection: 7 to 9, alone below the stretch.
+    app.world_mut()
+        .write_message(SelectRequest::Bus(7, 9, None));
+    app.update();
+    app.update();
+    // In one frame the shared stretch is clicked, and 7 to 8, the bus the click lands on
+    // first, is routed 3 deeper; 7 to 10 stays where the click was.
+    app.world_mut().resource_mut::<PendingRoute>().0 = Some(routed(vec![
+        bus(7, 8, 0.0, 3.0),
+        BusLine {
+            counts: vec![1],
+            ..bus(7, 10, 0.0, 0.0)
+        },
+        bus(7, 9, -3.0, 0.0),
+    ]));
+    app.world_mut()
+        .write_message(SelectRequest::At(Vec2::new(800.0, 450.0)));
+    app.update();
+    let kept = selected_bus(&app).expect("the stretch still stands");
+    assert_eq!(
+        kept.key,
+        key(7, 10),
+        "the bus the click held that is still there"
+    );
 }
 
 #[test]

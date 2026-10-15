@@ -80,23 +80,37 @@ pub(crate) fn bus_between(
     })
 }
 
-/// Keeps the selection on what was selected as the buses are routed again, remembering
-/// between passes which buses it holds.
+/// The buses the selected bus held against the routing it was last settled on: recorded the
+/// moment a bus is selected, against the routing the click was made on, and again each time
+/// the selection follows a new routing, so a selection made in the frame the buses are routed
+/// again is followed from what it held when made.
+#[derive(Resource, Default, Debug, Clone, PartialEq, Eq)]
+pub(super) struct HeldBuses(Vec<BusKey>);
+
+impl HeldBuses {
+    /// The buses `selection` holds on `buses`.
+    pub(super) fn of(selection: Option<BusSelection>, buses: &BusLines) -> Self {
+        Self(selection.map_or_else(Vec::new, |s| {
+            s.held(buses).iter().map(|&i| buses.0[i].key).collect()
+        }))
+    }
+}
+
+/// Keeps the selection on what was selected as the buses are routed again, from the buses it
+/// held before.
 pub(super) fn follow_bus(
     mut selected: ResMut<SelectedBus>,
     buses: Res<BusLines>,
-    mut held: Local<Vec<BusKey>>,
+    mut held: ResMut<HeldBuses>,
 ) {
     let Some(current) = selected.0 else {
-        held.clear();
+        held.set_if_neq(HeldBuses::default());
         return;
     };
     if buses.is_changed() {
-        selected.set_if_neq(SelectedBus(rerouted(current, &buses, &held)));
+        selected.set_if_neq(SelectedBus(rerouted(current, &buses, &held.0)));
     }
-    *held = selected.0.map_or_else(Vec::new, |s| {
-        s.held(&buses).iter().map(|&i| buses.0[i].key).collect()
-    });
+    held.set_if_neq(HeldBuses::of(selected.0, &buses));
 }
 
 /// How far a bus may have moved from the point a click tied it at and still be taken for the
