@@ -25,6 +25,11 @@ pub struct Stat {
     pub stats: ProcessStats,
     /// Resident pages.
     pub rss_pages: u64,
+    /// Addresses an exec always replaces: the stack's start, the heap's start, and the
+    /// argument and environment areas' bounds (fields 28 and 47 to 50; zero where hidden).
+    /// Two reads that agree on them saw no exec between them, even one that changed
+    /// identity and changed it back.
+    pub exec: [u64; 5],
 }
 
 /// Parses `/proc/PID/stat`. `comm` sits in parentheses and may itself contain them.
@@ -52,37 +57,82 @@ pub fn parse_stat(pid: u32, text: &[u8]) -> Option<Stat> {
             major_faults: num(12)?,
         },
         rss_pages: num(24)?,
+        exec: [28, 47, 48, 49, 50].map(|n| num(n).unwrap_or(0)),
     })
 }
 
 /// Who a process runs as, in the terms the kernel uses to decide whether another process
-/// may read its map.
+/// may read its map (ptrace access mode checking, ptrace(2)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Identity {
     /// Real, effective, saved and filesystem uids.
     pub uids: [u32; 4],
     /// Real, effective, saved and filesystem gids.
     pub gids: [u32; 4],
-    /// Owner of `/proc/PID/status`: the effective uid, or root while the process is not
-    /// dumpable (a setuid, setgid or file-capability exec, or `PR_SET_DUMPABLE`, until its
-    /// next exec).
+    /// Permitted capabilities (`CapPrm:`).
+    pub capabilities: u64,
+    /// Owner of `/proc/PID/status`: the effective uid, or root of the process's user
+    /// namespace while it is not dumpable. A setuid, setgid or file-capability exec, or a
+    /// change of credentials, makes a process non-dumpable until its next exec or
+    /// `PR_SET_DUMPABLE`.
     pub owner: u32,
+    /// Inode of the process's user namespace, or zero when it could not be read.
+    pub user_ns: u64,
 }
 
-impl Identity {
-    /// Whether the user `uid` with group `gid` could read this process's map without
-    /// privilege: every uid and gid is theirs and the process is dumpable.
-    pub fn is_wholly(&self, uid: u32, gid: u32) -> bool {
-        self.owner == uid
-            && self.uids.iter().all(|&u| u == uid)
-            && self.gids.iter().all(|&g| g == gid)
+/// The user the collector serves, as the kernel would judge that user's own reads: its
+/// processes hold no capabilities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reader {
+    /// The collector's uid.
+    pub uid: u32,
+    /// The collector's gid.
+    pub gid: u32,
+    /// Inode of the collector's user namespace.
+    pub user_ns: u64,
+}
+
+impl Reader {
+    /// The collector's own user, group and user namespace.
+    pub fn current() -> Self {
+        Self {
+            uid: rustix::process::getuid().as_raw(),
+            gid: rustix::process::getgid().as_raw(),
+            user_ns: std::fs::metadata("/proc/self/ns/user").map_or(0, |m| m.ino()),
+        }
     }
 }
 
+impl Identity {
+    /// Whether `reader`'s processes could read this process's map without privilege: every
+    /// uid and gid is theirs (the filesystem ids too, which is stricter than the kernel),
+    /// it holds no capabilities, it is dumpable, and it shares their user namespace. A
+    /// namespace the user created would also be readable; it is treated as another user's
+    /// all the same.
+    pub fn is_wholly(&self, reader: Reader) -> bool {
+        self.owner == reader.uid
+            && self.uids.iter().all(|&u| u == reader.uid)
+            && self.gids.iter().all(|&g| g == reader.gid)
+            && self.capabilities == 0
+            && self.user_ns == reader.user_ns
+            && reader.user_ns != 0
+    }
+}
+
+/// The text after `key` on its line of `/proc/PID/status`. Only that line is decoded, so a
+/// command name that is not UTF-8 cannot hide the ids.
+fn status_field<'a>(status: &'a [u8], key: &[u8]) -> Option<&'a str> {
+    let line = status
+        .split(|&b| b == b'\n')
+        .find_map(|l| l.strip_prefix(key))?;
+    std::str::from_utf8(line).ok().map(str::trim)
+}
+
 /// The four ids on the `key` line (`Uid:` or `Gid:`) of `/proc/PID/status`.
-fn parse_ids(text: &str, key: &str) -> Option<[u32; 4]> {
-    let line = text.lines().find_map(|l| l.strip_prefix(key))?;
-    let mut ids = line.split_ascii_whitespace().map(str::parse::<u32>);
+fn parse_ids(status: &[u8], key: &[u8]) -> Option<[u32; 4]> {
+    let mut ids = status_field(status, key)?
+        .split_ascii_whitespace()
+        .map(str::parse::<u32>);
     let mut out = [0; 4];
     for id in &mut out {
         *id = ids.next()?.ok()?;
@@ -90,13 +140,15 @@ fn parse_ids(text: &str, key: &str) -> Option<[u32; 4]> {
     Some(out)
 }
 
-/// Every uid and gid from `/proc/PID/status`, with `owner` as given.
-pub fn parse_identity(status: &[u8], owner: u32) -> Option<Identity> {
-    let text = std::str::from_utf8(status).ok()?;
+/// Every uid and gid and the permitted capabilities from `/proc/PID/status`, with `owner`
+/// and `user_ns` as given.
+pub fn parse_identity(status: &[u8], owner: u32, user_ns: u64) -> Option<Identity> {
     Some(Identity {
-        uids: parse_ids(text, "Uid:")?,
-        gids: parse_ids(text, "Gid:")?,
+        uids: parse_ids(status, b"Uid:")?,
+        gids: parse_ids(status, b"Gid:")?,
+        capabilities: u64::from_str_radix(status_field(status, b"CapPrm:")?, 16).ok()?,
         owner,
+        user_ns,
     })
 }
 
@@ -184,14 +236,23 @@ fn read_file(file: File, buf: &mut Vec<u8>, limit: usize) -> io::Result<bool> {
     Ok(longer)
 }
 
-/// Reads `pid`'s identity from its `status` file and that file's owner. The kernel reports
-/// root as the owner of a non-dumpable process's files, though not of its `/proc/PID`
-/// directory, which always shows the effective uid.
+/// Reads `pid`'s identity from its `status` file, that file's owner and its user
+/// namespace. The kernel reports root as the owner of a non-dumpable process's files,
+/// though not of its `/proc/PID` directory, which always shows the effective uid.
 fn read_identity(pid: u32, buf: &mut Vec<u8>) -> Option<Identity> {
+    // Unreadable without privilege once the process is not dumpable; zero matches no reader.
+    let user_ns = std::fs::metadata(format!("/proc/{pid}/ns/user")).map_or(0, |m| m.ino());
     let file = File::open(format!("/proc/{pid}/status")).ok()?;
     let owner = file.metadata().ok()?.uid();
     read_file(file, buf, MAX_SMALL_FILE).ok()?;
-    parse_identity(buf, owner)
+    parse_identity(buf, owner, user_ns)
+}
+
+/// Whether two reads of a process's `stat` saw the same process without an exec between
+/// them: `None` when it is another process (the pid was reused), else whether no exec
+/// came between.
+fn same_process(before: &Stat, after: &Stat) -> Option<bool> {
+    (before.id == after.id).then_some(before.exec == after.exec)
 }
 
 /// Reads one process. `previous_hash` is the hash of its map at the last read, if any, made
@@ -245,12 +306,12 @@ pub fn read_process(
 
     // Same identity after the map read, or the map read between may belong to another user.
     let identity_after = read_identity(pid, &mut buf.status);
-    // Same start time after all the reads, or this was a different process.
+    // Same start time after all the reads, or this was a different process; and no exec
+    // between, or the map may be another program's under another identity.
     read_into(&stat_path, &mut buf.stat, MAX_SMALL_FILE).ok()?;
-    if parse_stat(pid, &buf.stat)?.id != stat.id {
-        return None;
-    }
-    let (identity, identity_stable) = judge_identity(identity, identity_after);
+    let no_exec = same_process(&stat, &parse_stat(pid, &buf.stat)?)?;
+    let (identity, agreed) = judge_identity(identity, identity_after);
+    let identity_stable = agreed && no_exec;
     let [uid, euid, ..] = identity.map_or([u32::MAX; 4], |i| i.uids);
 
     Some(Observed {
@@ -300,6 +361,39 @@ mod tests {
             (6011, 3)
         );
         assert_eq!(stat.rss_pages, 1234);
+        assert_eq!(stat.exec, [0; 5], "hidden fields read as zero");
+    }
+
+    /// `stat` with the exec-replaced fields (28 and 47 to 50) set from `exec`.
+    fn stat_with(exec: [u64; 5]) -> Stat {
+        let mut fields: Vec<String> = (3..=52).map(|_| "0".to_owned()).collect();
+        fields[22 - 3] = "77".into();
+        for (n, v) in [28, 47, 48, 49, 50].into_iter().zip(exec) {
+            fields[n - 3] = v.to_string();
+        }
+        let text = format!("9 (x) {}\n", fields.join(" "));
+        parse_stat(9, text.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn should_tell_an_exec_between_two_stat_reads() {
+        let before = stat_with([0x7ffd_0000, 0x5600_0000, 1, 2, 3]);
+        assert_eq!(before.exec, [0x7ffd_0000, 0x5600_0000, 1, 2, 3]);
+        assert_eq!(same_process(&before, &before), Some(true));
+        let execed = stat_with([0x7ffe_0000, 0x5601_0000, 1, 2, 3]);
+        assert_eq!(
+            same_process(&before, &execed),
+            Some(false),
+            "an exec between"
+        );
+        let reused = Stat {
+            id: ProcessId {
+                pid: 9,
+                start_ticks: 78,
+            },
+            ..before.clone()
+        };
+        assert_eq!(same_process(&before, &reused), None, "another process");
     }
 
     #[test]
@@ -308,45 +402,95 @@ mod tests {
         assert!(parse_stat(1, b"").is_none());
     }
 
+    const STATUS: &[u8] = b"Name:\tsudo\nUmask:\t0022\nUid:\t1000\t0\t0\t0\n\
+        Gid:\t1000\t5\t5\t5\nCapInh:\t0000000000000000\nCapPrm:\t0000000800000000\n";
+
     #[test]
-    fn should_parse_every_uid_and_gid() {
-        let status = b"Name:\tsudo\nUmask:\t0022\nUid:\t1000\t0\t0\t0\nGid:\t1000\t5\t5\t5\n";
+    fn should_parse_every_uid_gid_and_permitted_capability() {
         assert_eq!(
-            parse_identity(status, 0),
+            parse_identity(STATUS, 0, 7),
             Some(Identity {
                 uids: [1000, 0, 0, 0],
                 gids: [1000, 5, 5, 5],
-                owner: 0
+                capabilities: 0x8_0000_0000,
+                owner: 0,
+                user_ns: 7,
             })
         );
-        assert_eq!(parse_identity(b"Name:\tx\nUid:\t1\t1\t1\t1\n", 1), None);
-        assert_eq!(parse_identity(b"Uid:\t1\t1\nGid:\t1\t1\t1\t1\n", 1), None);
+        assert_eq!(parse_identity(b"Name:\tx\nUid:\t1\t1\t1\t1\n", 1, 7), None);
+        assert_eq!(
+            parse_identity(b"Uid:\t1\t1\nGid:\t1\t1\t1\t1\nCapPrm:\t0\n", 1, 7),
+            None
+        );
+        assert_eq!(
+            parse_identity(b"Uid:\t1\t1\t1\t1\nGid:\t1\t1\t1\t1\n", 1, 7),
+            None,
+            "no capability line"
+        );
     }
 
     #[test]
-    fn should_count_a_process_as_wholly_a_users_only_when_every_id_and_its_owner_are() {
+    fn should_read_the_ids_past_a_name_that_is_not_utf8() {
+        let mut status = b"Name:\tab\xff\\ncd\n".to_vec();
+        status.extend_from_slice(&STATUS[b"Name:\tsudo\n".len()..]);
+        assert_eq!(parse_identity(&status, 0, 7).unwrap().uids, [1000, 0, 0, 0]);
+    }
+
+    const READER: Reader = Reader {
+        uid: 1000,
+        gid: 100,
+        user_ns: 7,
+    };
+
+    #[test]
+    fn should_count_a_process_as_wholly_a_users_only_when_the_kernel_would_let_them_read_it() {
         let own = Identity {
             uids: [1000; 4],
             gids: [100; 4],
+            capabilities: 0,
             owner: 1000,
+            user_ns: 7,
         };
-        assert!(own.is_wholly(1000, 100));
-        let setgid = Identity {
-            gids: [100, 5, 5, 5],
-            ..own
-        };
-        assert!(!setgid.is_wholly(1000, 100), "a setgid exec");
-        let saved = Identity {
-            uids: [1000, 1000, 0, 1000],
-            ..own
-        };
-        assert!(!saved.is_wholly(1000, 100), "a saved uid kept by setuid");
-        let undumpable = Identity { owner: 0, ..own };
+        assert!(own.is_wholly(READER));
+        let shielded = [
+            (
+                "a setgid exec",
+                Identity {
+                    gids: [100, 5, 5, 5],
+                    ..own
+                },
+            ),
+            (
+                "a saved uid kept by setuid",
+                Identity {
+                    uids: [1000, 1000, 0, 1000],
+                    ..own
+                },
+            ),
+            ("not dumpable", Identity { owner: 0, ..own }),
+            (
+                "ambient capabilities",
+                Identity {
+                    capabilities: 1 << 35,
+                    ..own
+                },
+            ),
+            ("another user namespace", Identity { user_ns: 8, ..own }),
+        ];
+        for (what, identity) in shielded {
+            assert!(!identity.is_wholly(READER), "{what}");
+        }
         assert!(
-            !undumpable.is_wholly(1000, 100),
-            "file capabilities or PR_SET_DUMPABLE"
+            !own.is_wholly(Reader { gid: 101, ..READER }),
+            "another group"
         );
-        assert!(!own.is_wholly(1000, 101), "another group");
+        assert!(
+            !own.is_wholly(Reader {
+                user_ns: 0,
+                ..READER
+            }),
+            "the collector's own namespace unknown"
+        );
     }
 
     #[test]
@@ -389,7 +533,9 @@ mod tests {
         let mine = Identity {
             uids: [1000; 4],
             gids: [1000; 4],
+            capabilities: 0,
             owner: 1000,
+            user_ns: 7,
         };
         let own = Some(mine);
         let undumpable = Some(Identity { owner: 0, ..mine });
@@ -425,12 +571,16 @@ mod tests {
 
     #[test]
     fn should_see_a_non_dumpable_process_owned_by_root() {
-        let uid = rustix::process::getuid().as_raw();
-        let gid = rustix::process::getgid().as_raw();
+        let reader = Reader::current();
+        let uid = reader.uid;
+        if uid == 0 {
+            eprintln!("skipped: as root, a non-dumpable process's owner is our own uid");
+            return;
+        }
         let mut buf = Vec::new();
         let me = read_identity(std::process::id(), &mut buf).unwrap();
         assert!(
-            me.is_wholly(uid, gid),
+            me.is_wholly(reader),
             "this test process is wholly ours: {me:?}"
         );
 
@@ -456,6 +606,44 @@ mod tests {
         child.wait().unwrap();
         let shielded = shielded.expect("the child's status file changes owner");
         assert_eq!(shielded.uids, [uid; 4], "its uids are unchanged");
-        assert!(!shielded.is_wholly(uid, gid));
+        assert!(!shielded.is_wholly(reader));
+    }
+
+    /// Against the running kernel: every process judged wholly this user's must be one this
+    /// unprivileged test can read the map of. Processes that change or exit meanwhile are
+    /// skipped, judged again after the attempt.
+    #[test]
+    fn should_judge_no_process_ours_that_the_kernel_keeps_from_us() {
+        let reader = Reader::current();
+        let mut buf = Vec::new();
+        let (mut ours, mut wrong) = (0, Vec::new());
+        for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let Some(before) = read_identity(pid, &mut buf) else {
+                continue;
+            };
+            if !before.is_wholly(reader) {
+                continue;
+            }
+            let readable = File::open(format!("/proc/{pid}/maps"))
+                .and_then(|mut f| f.read(&mut [0; 1]))
+                .is_ok();
+            let after = read_identity(pid, &mut buf);
+            if after != Some(before) {
+                continue;
+            }
+            ours += 1;
+            if !readable {
+                wrong.push(pid);
+            }
+        }
+        assert!(ours > 0, "this test's own process is ours");
+        assert!(wrong.is_empty(), "judged ours but unreadable: {wrong:?}");
     }
 }

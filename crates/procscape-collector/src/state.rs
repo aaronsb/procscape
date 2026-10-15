@@ -15,7 +15,7 @@ use procscape_protocol::{
 
 use crate::{
     maps::{MapsError, PathTable, conceal, parse_maps},
-    procfs::{self, Buffers, MapsRead, Observed},
+    procfs::{self, Buffers, MapsRead, Observed, Reader},
 };
 
 /// One known process.
@@ -64,9 +64,8 @@ pub struct State {
     hasher: RandomState,
     /// Conceal other users' maps (ADR-400); otherwise every map keeps its absolute addresses.
     conceal: bool,
-    /// The collector's own uid and gid; processes not wholly theirs are other users'.
-    uid: u32,
-    gid: u32,
+    /// The user the collector serves; processes they could not read are other users'.
+    reader: Reader,
     seq: u64,
     threads: usize,
     page_size: u64,
@@ -101,8 +100,7 @@ impl State {
             compacted: false,
             hasher: RandomState::new(),
             conceal,
-            uid: rustix::process::getuid().as_raw(),
-            gid: rustix::process::getgid().as_raw(),
+            reader: Reader::current(),
             seq: 0,
             threads: threads.max(1),
             page_size: rustix::param::page_size() as u64,
@@ -250,7 +248,7 @@ impl State {
         let parsed = matches!(o.maps, MapsRead::Changed { .. });
         // Under `--conceal`, a map this user could not read without privilege, or one read
         // while the process changed identity, travels concealed (SPEC §2, ADR-400, ADR-401).
-        let own = o.identity_stable && o.identity.is_some_and(|i| i.is_wholly(self.uid, self.gid));
+        let own = o.identity_stable && o.identity.is_some_and(|i| i.is_wholly(self.reader));
         let hide = self.conceal && !own;
         let (mut maps, mut new_hash, torn) = match o.maps {
             MapsRead::Same => (None, None, false),
@@ -320,8 +318,9 @@ impl State {
         };
         if maps.is_none() {
             if hide && !entry.concealed {
-                // The map's bytes are unchanged but it must now be hidden: the process
-                // belongs to another user (a setuid exec), or changed identity mid-read.
+                // The map's bytes are unchanged but it must now be hidden: the process is
+                // now one this user could not read (a setuid exec, lost dumpability, gained
+                // capabilities), or changed identity mid-read.
                 // Conceal the stored map at once rather than keep sending its absolute
                 // addresses until it next changes.
                 if let MapState::Regions(Regions(regions)) = &entry.maps {
@@ -438,12 +437,14 @@ mod tests {
 7f0000001000-7f0000003000 rw-p 00000000 00:00 0
 ";
 
-    /// A process wholly `uid`'s and `gid`'s.
-    fn identity(uid: u32, gid: u32) -> Identity {
+    /// A process wholly `reader`'s.
+    fn identity(reader: Reader) -> Identity {
         Identity {
-            uids: [uid; 4],
-            gids: [gid; 4],
-            owner: uid,
+            uids: [reader.uid; 4],
+            gids: [reader.gid; 4],
+            capabilities: 0,
+            owner: reader.uid,
+            user_ns: reader.user_ns,
         }
     }
 
@@ -460,7 +461,11 @@ mod tests {
                 uid: 0,
                 euid: 0,
             },
-            identity: Some(identity(0, 0)),
+            identity: Some(identity(Reader {
+                uid: 0,
+                gid: 0,
+                user_ns: 1,
+            })),
             identity_stable: true,
             ppid: 0,
             stats: ProcessStats::default(),
@@ -543,7 +548,7 @@ mod tests {
 
     /// The `GAPPED` process with effective uid `euid`, its identity read stably.
     fn gapped(state: &State, maps: MapsRead, euid: u32) -> Observed {
-        let mut own = identity(state.uid, state.gid);
+        let mut own = identity(state.reader);
         (own.uids[1], own.owner) = (euid, euid);
         as_identity(maps, own)
     }
@@ -566,7 +571,7 @@ mod tests {
     #[test]
     fn should_send_another_users_map_raw_by_default() {
         let mut state = State::new(1, false);
-        let other = gapped(&state, changed(), state.uid.wrapping_add(1));
+        let other = gapped(&state, changed(), state.reader.uid.wrapping_add(1));
         let id = other.info.id;
         state.absorb(other, None, &mut empty_delta());
         assert_eq!(spans(&state, id), GAPPED_ABSOLUTE);
@@ -575,7 +580,7 @@ mod tests {
     #[test]
     fn should_conceal_a_known_map_when_its_process_becomes_another_users() {
         let mut state = State::new(1, true);
-        let me = state.uid;
+        let me = state.reader.uid;
         let first = gapped(&state, changed(), me);
         let id = first.info.id;
         state.absorb(first, None, &mut empty_delta());
@@ -592,7 +597,7 @@ mod tests {
     #[test]
     fn should_read_absolute_addresses_again_when_a_process_returns_to_this_user() {
         let mut state = State::new(1, true);
-        let me = state.uid;
+        let me = state.reader.uid;
         let other = gapped(&state, changed(), me.wrapping_add(1));
         let id = other.info.id;
         state.absorb(other, None, &mut empty_delta());
@@ -613,7 +618,7 @@ mod tests {
     #[test]
     fn should_conceal_a_map_read_while_the_process_changed_identity() {
         let mut state = State::new(1, true);
-        let mut torn_identity = gapped(&state, changed(), state.uid);
+        let mut torn_identity = gapped(&state, changed(), state.reader.uid);
         torn_identity.identity_stable = false;
         let id = torn_identity.info.id;
         state.absorb(torn_identity, None, &mut empty_delta());
@@ -623,23 +628,37 @@ mod tests {
     #[test]
     fn should_conceal_a_same_user_process_the_kernel_shields() {
         let mut state = State::new(1, true);
-        let own = identity(state.uid, state.gid);
+        let own = identity(state.reader);
         let shielded = [
             (
                 "setgid",
                 Identity {
-                    gids: [state.gid, 5, 5, 5],
+                    gids: [state.reader.gid, 5, 5, 5],
                     ..own
                 },
             ),
             (
                 "a saved uid",
                 Identity {
-                    uids: [state.uid, state.uid, 0, state.uid],
+                    uids: [state.reader.uid, state.reader.uid, 0, state.reader.uid],
                     ..own
                 },
             ),
             ("not dumpable", Identity { owner: 0, ..own }),
+            (
+                "holding capabilities",
+                Identity {
+                    capabilities: 1 << 35,
+                    ..own
+                },
+            ),
+            (
+                "in another user namespace",
+                Identity {
+                    user_ns: own.user_ns.wrapping_add(1),
+                    ..own
+                },
+            ),
         ];
         for (pid, (what, identity)) in (1..).zip(shielded) {
             let mut o = as_identity(changed(), identity);

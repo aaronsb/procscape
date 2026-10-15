@@ -4,10 +4,16 @@
 Usage: scripts/plant FILE FROM TO -- TEST-COMMAND...
 
 FROM must occur exactly once in FILE; it is replaced by TO. The test command must fail with
-the plant in place and pass once the file is restored. The restore rewrites the file, so its
-mtime advances and cargo rebuilds. Exits non-zero if either run comes out the wrong way.
+the plant in place and pass once the file is restored. The restore rewrites the file byte for
+byte, so its mtime advances and cargo rebuilds. Exits non-zero if either run comes out the
+wrong way.
+
+The original is kept beside FILE as FILE.plant-backup until the restore. A run interrupted
+by a signal restores it first; one killed outright leaves the backup, and the next run on
+that file refuses to start until it is put back.
 """
 
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -26,18 +32,32 @@ def main() -> int:
     if "--" not in args or args.index("--") != 3 or len(args) < 5:
         print(__doc__.strip(), file=sys.stderr)
         return 2
-    path, old, new = Path(args[0]), args[1], args[2]
+    path, old, new = Path(args[0]), args[1].encode(), args[2].encode()
     command = args[4:]
-    original = path.read_text()
+    backup = path.with_name(path.name + ".plant-backup")
+    if backup.exists():
+        print(f"plant: {backup} is left from an interrupted run; restore {path} from it",
+              file=sys.stderr)
+        return 2
+    original = path.read_bytes()
     if original.count(old) != 1:
         print(f"plant: FROM occurs {original.count(old)} times in {path}", file=sys.stderr)
         return 2
-    path.write_text(original.replace(old, new))
+    backup.write_bytes(original)
+
+    def interrupted(signum, _frame):
+        # Unwinds through the `finally` below, which restores the file.
+        raise SystemExit(128 + signum)
+
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, interrupted)
+    path.write_bytes(original.replace(old, new))
     try:
         print(f"planted in {path}: running {' '.join(command)}")
         red = not run(command)
     finally:
-        path.write_text(original)
+        path.write_bytes(original)
+        backup.unlink()
     print("restored: running again")
     green = run(command)
     print(f"plant {'caught' if red else 'MISSED'}, restore {'green' if green else 'RED'}")

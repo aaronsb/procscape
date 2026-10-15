@@ -7,7 +7,8 @@ amends: ADR-400#Decision
 basis:
   - evidence: "Issue #27, from the security review of PR #24: the conceal rule compared only real and effective uids, so setgid programs, file-capability programs, setuid programs that fully dropped back, and PR_SET_DUMPABLE=0 agents (ssh-agent, gpg-agent) went out with absolute addresses"
   - evidence: "A live test on Linux 7.2: a non-dumpable process's /proc/PID/status reports owner root while its /proc/PID directory keeps the effective uid, as task_dump_owner exempts world-readable per-process directories"
-  - upstream: "ptrace(2), ptrace access mode checking: reading another process's maps needs matching real, effective and saved uids and gids and a dumpable target, unless the reader holds CAP_SYS_PTRACE"
+  - upstream: "ptrace(2), ptrace access mode checking: reading another process's maps needs matching real, effective and saved uids and gids and a dumpable target, unless the reader holds CAP_SYS_PTRACE; the commoncap check then also requires the target's permitted capabilities to be within the reader's, and the reader to be in the target's user namespace or capable over it"
+  - evidence: "Security and code reviews of PR #44: systemd --user on the operator's host holds CAP_WAKE_ALARM in CapPrm, is dumpable with every id the operator's, and its maps are unreadable to the operator; the ids-and-owner rule judged it the operator's own"
   - precedent: ADR-400
 observable:
   - 'run: cargo test -p procscape-collector -- wholly kernel_shields non_dumpable_process'
@@ -26,8 +27,8 @@ related: []
 
 ## Summary
 
-- **Decided:** Under `--conceal`, a process counts as the collector's user's own only when the kernel would let that user read its map without privilege: all four uids are the user's, all four gids are the user's group, and the process is dumpable. Every other process's map is concealed, the user's own non-dumpable agents and setgid programs included.
-- **Trades away:** The operator's own shielded processes (ssh-agent, gpg-agent, a setgid mail or game binary) show concealed towers under `--conceal`, with slots that shift as their maps change (#31).
+- **Decided:** Under `--conceal`, a process counts as the collector's user's own only when the kernel would let that user read its map without privilege: all four uids are the user's, all four gids are the user's group, it holds no permitted capabilities, it is dumpable, and it shares the collector's user namespace. Every other process's map is concealed, the user's own non-dumpable agents, setgid programs, capability-holding services and sandboxes included.
+- **Trades away:** The operator's own shielded processes (ssh-agent, gpg-agent, a setgid binary, the user's service manager with its capabilities) and processes in user namespaces the operator created (browser sandboxes, Flatpak) show concealed towers under `--conceal`, with slots that shift as their maps change (#31).
 - **One-way?** No. A rule inside the collector, with nothing stored; reversible in one session.
 - **Probes:** *Confident (shielded):* you wanted `--conceal` to keep from same-user clients the layouts they could not read themselves; does that cover the processes the kernel already keeps from them, such as ssh-agent? *Not confident (own agents):* is it fine that your own agents' towers lose their real addresses under `--conceal`?
 - **Inversion:** Between judging ownership by who a process says it runs as (its uids) and by what the kernel would let the user read. The answer takes the kernel's view, since the secret is whatever the kernel withholds.
@@ -38,20 +39,23 @@ related: []
 
 ## Decision
 
-1. Under `--conceal`, a process is the collector's user's own only when its real, effective, saved and filesystem uids all equal the collector's uid, its four gids all equal the collector's gid, and it is dumpable. Every other process is another user's, and its map is concealed as ADR-400 describes. This replaces the "real or effective user differs" test in ADR-400's decision 2.
-2. Dumpability is read as the owner of the process's `/proc/PID/status` file, which the kernel reports as root while the process is not dumpable. The `/proc/PID` directory cannot serve, since it always shows the effective uid. A process stays non-dumpable after a setuid, setgid or file-capability exec, or `PR_SET_DUMPABLE`, until its next exec, so a program that drops back to the user's ids stays concealed.
-3. The identity (ids and owner) is read before and after the map. If the two reads differ, or either fails, the map is treated as another user's, as ADR-400 already does for uids.
+1. Under `--conceal`, a process is the collector's user's own only when its real, effective, saved and filesystem uids all equal the collector's uid, its four gids all equal the collector's gid, its permitted capabilities are empty, it is dumpable, and its user namespace is the collector's. Every other process is another user's, and its map is concealed as ADR-400 describes. This replaces the "real or effective user differs" test in ADR-400's decision 2. The filesystem ids are checked although the kernel does not check them; the stricter rule costs nothing a user runs.
+2. The baseline is the collector's own uid and gid, standing for every client of its socket: clients are the operator's processes, which hold no capabilities. A client running under another group (after `newgrp`) is treated as the collector's group.
+3. Dumpability is read as the owner of the process's `/proc/PID/status` file, which the kernel reports as root of the process's user namespace while it is not dumpable. The `/proc/PID` directory cannot serve, since it always shows the effective uid. A setuid, setgid or file-capability exec, or a change of credentials, makes a process non-dumpable until its next exec or `PR_SET_DUMPABLE`, so a program that drops back to the user's ids stays concealed.
+4. The user namespace is compared by the inode of `/proc/PID/ns/user`. A namespace that cannot be read counts as different. A namespace the operator created is readable to the operator, but it is treated as another user's all the same: telling it from one root created needs the namespace's owner, which can follow later.
+5. The identity (ids, capabilities, owner, namespace) is read before and after the map, and so are the addresses an exec replaces (the stack's and heap's starts, the argument and environment areas). If any differ, or a read fails, the map is treated as another user's: an exec that changed identity and changed it back between the reads still shows.
 
 ## Consequences
 
 ### Positive
 
-- Under `--conceal`, no map goes out absolute that the user's own processes could not read from `/proc` themselves.
-- One `fstat` on a file already opened covers file capabilities, setuid and setgid execs and `prctl`, with no list of program kinds to keep current.
+- Under `--conceal`, no map goes out absolute that the user's own processes could not read from `/proc` themselves, short of a Linux security module confining the client.
+- The rule reads what the kernel itself checks (ids, capabilities, dumpability, namespace), with no list of program kinds to keep current. A test compares it with the running kernel's answer for every process on the machine.
 
 ### Negative
 
-- The operator's own shielded processes show concealed towers under `--conceal`.
+- The operator's own shielded processes, and processes in namespaces the operator created, show concealed towers under `--conceal`.
+- A confined client (an AppArmor or SELinux profile, a snap reaching the socket) can still receive maps its confinement would deny it.
 - A process that changes group with `newgrp` or `sg` counts as another user's, as the kernel treats it.
 
 ### Neutral
@@ -62,5 +66,7 @@ related: []
 ## Alternatives Considered
 
 - **The owner of `/proc/PID`, as issue #27 proposed.** Rejected: the kernel exempts that directory from the non-dumpable rule, so it misses every non-dumpable process. A live test showed it.
+- **Ids and dumpability only (this record's first version).** Rejected: a process holding capabilities with the user's ids stays dumpable when it was started with ambient capabilities, as a service manager or a `setpriv` launch is, and went out absolute.
+- **Accept user namespaces the operator owns (`NS_GET_OWNER_UID`, walking parents).** Matches the kernel for sandboxes. Deferred: it needs ioctls on namespace files and a parent walk, and concealing sandboxes fails safe meanwhile.
 - **Real and effective uid only (ADR-400 as written).** Rejected: it sends setgid, file-capability and non-dumpable processes absolute.
 - **Ask the kernel directly, by dropping the collector's capabilities in a helper thread and opening the map as the user.** Matches the kernel exactly, LSMs included, but needs a second credential set per thread and a second open per process; the ids and the owner reproduce the check that matters at one `fstat`.
