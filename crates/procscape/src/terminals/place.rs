@@ -122,7 +122,8 @@ impl Obstacles {
     }
 
     /// The nearest z in front of `face` at which something on `floor` within the x span
-    /// `x0..x1` begins, looking no farther than `far`.
+    /// `x0..x1` begins, looking no farther than `far`: `face` itself when something reaches
+    /// out past the face from behind it.
     fn nearest(&self, floor: u32, x0: f32, x1: f32, face: f32, far: f32) -> f32 {
         let mut nearest = far;
         for x in cell(x0)..=cell(x1) {
@@ -133,9 +134,9 @@ impl Obstacles {
                     .map_or(&[][..], Vec::as_slice)
                 {
                     let b = &self.boxes[i];
-                    let in_front = b.lo.y > face;
-                    if in_front && b.lo.x < x1 && b.hi.x > x0 && b.lo.y < nearest {
-                        nearest = b.lo.y;
+                    let begins = b.lo.y.max(face);
+                    if b.hi.y > face && b.lo.x < x1 && b.hi.x > x0 && begins < nearest {
+                        nearest = begins;
                     }
                 }
             }
@@ -329,5 +330,32 @@ mod tests {
         let tight = &place(face(), 0, &[&one], &band_at(1.9))[0];
         assert!(tight.against_face);
         assert_eq!(tight.stubs[0].1.len(), 2, "a straight stub out of the face");
+    }
+
+    #[test]
+    fn should_leave_no_floor_run_where_a_band_reaches_out_past_the_face_from_behind_it() {
+        let one = terminal(Class::Unpaired, 1, vec![Some(Kind::Pipe)]);
+        // A band along z from behind the tower's centre to 4.6 in front of its face, under
+        // the terminal's stub.
+        let mut across = Obstacles::default();
+        across.add(0, Vec2::new(-0.15, -1.0), Vec2::new(0.15, 6.0));
+        let placed = &place(face(), 0, &[&one], &across)[0];
+        assert!(placed.against_face, "{placed:?}");
+        // Beside the terminal, it is no obstacle.
+        let mut aside = Obstacles::default();
+        aside.add(0, Vec2::new(3.0, -1.0), Vec2::new(3.3, 6.0));
+        assert!(!place(face(), 0, &[&one], &aside)[0].against_face);
+    }
+
+    #[test]
+    fn should_reach_at_most_2_3_from_the_face_for_the_largest_end_piece() {
+        // From sixteen sockets an end-piece is twice its size, 1.6 deep: its near side keeps
+        // the stub's reach (0.4) and a band width (0.3) from the face.
+        for class in Class::ALL {
+            let big = terminal(class, 16, vec![Some(Kind::Unix)]);
+            let placed = &place(face(), 0, &[&big], &Obstacles::default())[0];
+            let far = placed.base.z + placed.size.z * 0.5 - 1.4;
+            assert!((far - 2.3).abs() < 1e-4, "{class:?}: {far}");
+        }
     }
 }
