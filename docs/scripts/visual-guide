@@ -4,12 +4,13 @@
 Usage:
     docs/scripts/visual-guide [--check] [SHEET...]
 
-Sheets: towers, marks, buses, trunks, direction, legend, and terminals.
+Guide sheets: towers, marks, buses, trunks, direction, legend. Decision
+record sheets: terminals (ADR-303), strata (ADR-304), sky, networks, groups,
+devices, machine, storage and firmware (ADR-305), inspector (ADR-307).
 
 With no SHEET it writes every guide sheet to docs/guide/figures/SHEET.svg.
-`terminals` is ADR-303's concept sheet, written to
-docs/architecture/viewer/figures/ADR-303-terminals.svg and drawn only when
-named. Run it after changing what the viewer draws, and commit the sheets.
+A decision record's sheet is written to docs/architecture/viewer/figures/
+under the record's number and drawn only when named. Run it after changing what the viewer draws, and commit the sheets.
 
 --check draws in memory and exits 1 when a sheet on disk is missing or
 differs, when a value mirrored from the viewer's Rust source no longer
