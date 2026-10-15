@@ -20,6 +20,9 @@
 //! | `click <x> <y>` | picks at that viewport point, in logical pixels, as a click there would, without a real click's egui and fly-mode checks |
 //! | `filter [<text>]` | narrows the bus panel's list to the buses whose text holds that text, ignoring case, or with none shows them all; a new bus selection clears it, so `wait` a frame after `select` or `click` first |
 //! | `rearrange` | asks the collector link for a fresh layout |
+//! | `trunks <n>` or `trunks off` | sets the bus trunk threshold, or turns trunks off |
+//! | `bundling on` or `bundling off` | routes long buses along desire paths, or every bus in the fixed shape |
+//! | `routes <absolute path>` | writes what routing is given (every tower's endpoint and every relation) as text, for measuring routing offline |
 //! | `quit` | exits the viewer |
 //!
 //! A screenshot may be written anywhere this user can write; the socket admits only this user.
@@ -51,17 +54,20 @@ use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
-use procscape_protocol::local_socket::{self, Bound};
+use procscape_protocol::{
+    ProcessId,
+    local_socket::{self, Bound},
+};
 
 use crate::{
     ViewTarget,
     beams::DrawnBeams,
-    buses::{BusStyle, RouteStats, lines::BusLines},
+    buses::{self, BusStyle, Relations, RouteStats, lines::BusLines},
     camera::{FLY_PITCH_LIMIT, FlyCamera, FlyRequest, OrbitCamera, apply_orbit},
     inspector::BusFilter,
     link::{Link, LinkCommand, LinkStatus},
     peer::{Closer, DevGate},
-    routes::Kind,
+    routes::{Endpoint, Kind, Relation},
     select::{SelectRequest, Selected, SelectedBus, bus_between},
     terminals::{Class, DrawnTerminals, TerminalStats},
     towers::Tower,
@@ -343,14 +349,73 @@ fn json_string(s: &str) -> String {
     out
 }
 
-/// Sets the bus trunk threshold from `trunks <n>` or `trunks off`.
-fn set_trunks(args: &str, buses: &mut BusStyle) -> String {
-    match parse_trunks(args) {
-        Ok(at) => {
-            buses.trunk_at = at;
+/// Sets how buses are drawn: the trunk threshold from `trunks <n>` or `trunks off`, or
+/// desire paths from `bundling on` or `bundling off`.
+fn set_style(verb: &str, args: &str, buses: &mut BusStyle) -> String {
+    match (verb, args) {
+        ("bundling", "on" | "off") => {
+            buses.bundling = args == "on";
             ok_reply()
         }
-        Err(e) => error_reply(&e),
+        ("bundling", _) => error_reply("usage: bundling on | off"),
+        _ => match parse_trunks(args) {
+            Ok(at) => {
+                buses.trunk_at = at;
+                ok_reply()
+            }
+            Err(e) => error_reply(&e),
+        },
+    }
+}
+
+/// What routing is given, one line each: `tower <pid> <start ticks> <x> <z> <floor> <half>
+/// <top> <category>` and `relation <a pid> <a ticks> <b pid> <b ticks> <kind> <candidate>`,
+/// the kind as its place in [`Kind::ALL`].
+fn routes_text(ends: &HashMap<ProcessId, Endpoint>, relations: &[Relation]) -> String {
+    let mut out = String::new();
+    let mut ids: Vec<&ProcessId> = ends.keys().collect();
+    ids.sort();
+    for id in ids {
+        let e = &ends[id];
+        let _ = writeln!(
+            out,
+            "tower {} {} {} {} {} {} {} {}",
+            id.pid, id.start_ticks, e.at.x, e.at.z, e.floor, e.half, e.top, e.category
+        );
+    }
+    for r in relations {
+        let kind = Kind::ALL.iter().position(|k| *k == r.kind).unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "relation {} {} {} {} {kind} {}",
+            r.a.pid,
+            r.a.start_ticks,
+            r.b.pid,
+            r.b.start_ticks,
+            u8::from(r.candidate)
+        );
+    }
+    out
+}
+
+/// Writes what routing is given to `path` (see [`routes_text`]).
+fn write_routes(
+    path: &str,
+    towers: &Query<(&Tower, &Transform)>,
+    relations: &[Relation],
+) -> String {
+    if !Path::new(path).is_absolute() {
+        return error_reply("routes path must be absolute");
+    }
+    let ends = buses::endpoints(towers.iter().map(|(t, _)| t));
+    match std::fs::write(path, routes_text(&ends, relations)) {
+        Ok(()) => format!(
+            r#"{{"ok":true,"path":{},"towers":{},"relations":{}}}"#,
+            json_string(path),
+            ends.len(),
+            relations.len()
+        ),
+        Err(e) => error_reply(&format!("routes not written: {e}")),
     }
 }
 
@@ -673,7 +738,7 @@ fn handle_requests(
     mut fly: MessageWriter<FlyRequest>,
     mut select: MessageWriter<SelectRequest>,
     (selected, selected_bus, mut filter): (Res<Selected>, Res<SelectedBus>, ResMut<BusFilter>),
-    mut buses: ResMut<BusStyle>,
+    (mut buses, relations): (ResMut<BusStyle>, Res<Relations>),
     (routing, terminals, drawn, beams, lines): Drawing,
 ) {
     if requests.stop.load(Ordering::SeqCst) {
@@ -684,7 +749,8 @@ fn handle_requests(
         let args = args.trim();
         let response = match (verb, args) {
             ("ping", "") => Some(ok_reply()),
-            ("trunks", n) => Some(set_trunks(n, &mut buses)),
+            ("trunks" | "bundling", args) => Some(set_style(verb, args, &mut buses)),
+            ("routes", path) => Some(write_routes(path, &towers, &relations.0)),
             ("state", "") => {
                 let fps = diagnostics
                     .get(&FrameTimeDiagnosticsPlugin::FPS)
