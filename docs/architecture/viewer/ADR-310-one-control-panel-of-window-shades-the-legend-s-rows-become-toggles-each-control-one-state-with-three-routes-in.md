@@ -35,16 +35,31 @@ amends:
 observable:
   - "see: procscape --demo opens with one panel at the window's top left, its Layers and Processes shades open and Buses, Terminals, Memory, Strata, Routing and View closed; no legend stands at the bottom left"
   - "see: H, or the Hulls row, hides every hull and its label and shows them again unchanged, in orbit and while flying"
-  - "see: turning off the network row hides the network towers, their labels, terminals and hulls, and every bus with an end at one of them; nothing else moves; the Processes header reads '1 hidden', and the closed shade still says so"
+  - "see: turning off the network row hides the network towers, their labels, terminals and hulls, and every bus between two network towers; a bus from a network tower to a tower still shown stays, drawn faint, and ends where the network tower stood; nothing else moves; the Processes header reads '1 hidden', and the closed shade still says so"
+  - "see: once buses can be selected (#71), a click on a faint bus opens its panel, which names the end that is hidden and the row that hides it; the hidden tower stays unselected"
   - "see: N folds the panel to a strip at the left edge marked as hiding something while any filter hides anything; N again opens it as it was"
   - "see: a selected tower's panel, sent to the window's left edge by turning the camera away, stands clear of the control panel"
   - "see: quitting and starting again restores every toggle, the open shades, the trunk threshold and the dock; the camera starts from the layout's fit"
   - "run: procscape dev control layers.hulls off, then procscape dev control layers.hulls, which replies off; the saved file is unchanged"
-  - "run: cargo test -p procscape controls, for every id's parse and format, the file read and written, a malformed file left as it is, and dev-socket changes kept out of the file; panel, for the panel's measured rect reserved and the inspector placed clear of it; visibility, for the cascade from a hidden category to its buses, terminals, hulls and labels, and for hidden objects left out of picking"
+  - "run: cargo test -p procscape controls, for every id's parse and format, the file read and written, a malformed file left as it is, and dev-socket changes kept out of the file; panel, for the panel's measured rect reserved and the inspector placed clear of it; visibility, for the cascade from a hidden category to its terminals, hulls and labels, for a bus dimmed with one end hidden and hidden with both, and for hidden objects left out of picking and dimmed buses kept in it"
   - "run: docs/scripts/visual-guide --check, with ADR-310's concept sheet"
 agent:
   name: claude
   model: claude-opus-5-5
+considered:
+  - operator: aaronsb
+    said: "Keep them, dimmed"
+    via: "the operator's choice in a session question, 2026-10-15: 'When a process category is hidden, what happens to buses connecting its towers to categories still shown?', over 'Hide those buses too' (the draft's rule) and 'Keep them, ending at the empty spot'. The chosen option's description, written by the agent: 'Buses to hidden towers stay but drawn faint, as a hint of the connection.'"
+    covers: [cascade]
+  - operator: aaronsb
+    said: "Yes, add toml + serde (Recommended)"
+    via: the operator's choice in a session question on the dependencies persistence needs, 2026-10-15, over 'No, hand-written flat file'; the option labels were written by the agent
+  - operator: aaronsb
+    said: "Keys as proposed, work in flight"
+    via: the operator's choice in a session question on the new keys (H hulls, N the panel, Home fit all), 2026-10-15, over 'Keys as proposed, not in flight'; the option labels were written by the agent
+  - operator: aaronsb
+    said: "Process categories, Bus kinds, Terminal classes, Strata (except ground)"
+    via: the operator's choice of all four options in a multi-select session question on which legend rows are filters, 2026-10-15; the option labels were written by the agent
 status: proposed
 date: 2026-10-15
 deciders:
@@ -56,8 +71,8 @@ related: []
 
 ## Summary
 
-- **Decided:** The viewer gets one control surface: a panel at the window's left edge that takes the legend's place. It is a stack of window shades, collapsible sections each with its own open or closed state, and the whole panel folds to a thin strip. The legend's groups become shades, and every row that names a class of drawn objects (a process category, a bus kind, a terminal class, a stratum) hides and shows what it names. Layers, Routing and View shades sit beside them. Every control is one piece of state with three routes in: its row in the panel, its key where it has one (shown beside the row), and one dev-socket command, `control <id> [<value>]`, so headless runs and tests drive the same state. An object shows only while every control that names it says show. A hidden process category takes its towers' labels, terminals, hulls and every bus touching them with it, so no line ends in empty space. Hiding never moves anything: hidden objects keep updating and come back current. The panel's state is saved to `$XDG_CONFIG_HOME/procscape/viewer.toml` when it changes; the camera is not saved.
-- **Trades away:** A strip of the window's left edge, up to 224 pt of it while the panel is open. A filter left on is saved, so a later run can start with things hidden; the panel says how many in every shade's header and on the strip. Turning a category off also hides buses that run to it from categories still shown. Persistence needs `toml` and `serde` as new direct dependencies of the viewer, though both are already compiled into it through Bevy.
+- **Decided:** The viewer gets one control surface: a panel at the window's left edge that takes the legend's place. It is a stack of window shades, collapsible sections each with its own open or closed state, and the whole panel folds to a thin strip. The legend's groups become shades, and every row that names a class of drawn objects (a process category, a bus kind, a terminal class, a stratum) hides and shows what it names. Layers, Routing and View shades sit beside them. Every control is one piece of state with three routes in: its row in the panel, its key where it has one (shown beside the row), and one dev-socket command, `control <id> [<value>]`, so headless runs and tests drive the same state. An object shows only while every control that names it says show. A hidden process category takes its towers' labels, terminals and hulls with it. A bus between two hidden towers is hidden; a bus with one end still shown stays, drawn faint, as a hint of the connection, and ends where the hidden tower stands. What is drawn, faint or not, can be picked; what is hidden cannot. Hiding never moves anything: hidden objects keep updating and come back current. The panel's state is saved to `$XDG_CONFIG_HOME/procscape/viewer.toml` when it changes; the camera is not saved.
+- **Trades away:** A strip of the window's left edge, up to 224 pt of it while the panel is open. A filter left on is saved, so a later run can start with things hidden; the panel says how many in every shade's header and on the strip. Faint buses to a hidden category stay in the scene, so hiding a category clears less than it could. Persistence adds `toml` and `serde` as direct dependencies of the viewer, which the operator agreed; both are already compiled into it through Bevy.
 - **One-way?** No. An egui panel, Bevy resources and a small config file, with no wire or layout state; reversible in one session. Once people have saved files, the file's keys become a small compatibility surface. Ignoring unknown keys and defaulting missing ones keeps that cheap.
 - **Probes:** *Confident (panel):* you chose for the legend to become the panel. The left edge now holds one panel of sections you can open and close: the legend's rows double as on and off switches, Layers, Routing and View sit beside them, each switch shows its key where it has one, and the whole panel folds to a thin strip. Is that the panel you had in mind? *Not confident (cascade):* turning off a process category hides its towers and also every bus that touches them, including buses from categories still shown, so no line runs to an empty spot. Would you rather those buses stay, ending where the hidden towers stand, so you can still see what connects to that category?
 - **Inversion:** Between controls that live only in keys and flags (nothing on screen, but nothing to learn from either) and a settings window apart from the scene (easy to find, but a second list naming what the legend already names). The answer makes the legend itself the control surface. The names you read are the switches you press.
@@ -83,21 +98,22 @@ The viewer's controls are keys nobody can see (F, R, I, Esc), a command-line fla
    | Routing | Trunks at: the trunk threshold, a number of 2 or more, or off | closed |
    | View | the actions and their keys: Fly (`F`), Rearrange (`R`), Fit all (`Home`), Dock inspector (`I`), Clear selection (`Esc`), Fold panel (`N`) | closed |
 
-3. **Rows that filter and rows that describe.** A row filters when it names a class of objects the viewer draws. A click on it hides that class and a second click shows it again. A hidden row keeps its place, its check box empties, and its swatch and name fade, so the legend still reads as a legend. A row describes when it names a colour or mark within an object (a memory role, a mark, a direction mark) or a count (off host). Such rows have no check box, since hiding them would hollow out an object rather than hide one. A family that brings new objects brings its rows under this same rule.
+3. **Rows that filter and rows that describe.** A row filters when it names a class of objects the viewer draws. A click on it hides that class and a second click shows it again. A hidden row keeps its place, its check box empties, and its swatch and name fade, so the legend still reads as a legend. A row describes when it names a colour or mark within an object (a memory role, a mark, a direction mark) or a count (off host). Such rows have no check box, since hiding them would hollow out an object rather than hide one. The operator chose these four kinds of filter rows: process categories, bus kinds, terminal classes and strata, the ground excepted. A family that brings new objects brings its rows under this same rule.
 
 4. **One state, three routes in.** Each control is a value in a Bevy resource owned by what it governs: the layers and filters in their own resources, the trunk threshold in `BusStyle` as now, the dock in the inspector's `Docked` as now, and the panel's own state (folded, each shade open or closed) in the panel's. The drawing modules read their resource and know nothing of the panel. One registry names every control by an id, `<shade>.<row>`, each part being the name as the panel shows it in lower case with every other run of characters replaced by a hyphen: `layers.hulls`, `processes.shell-dev`, `buses.network-socket`, `terminals.peer-unseen`, `strata.machine`, `routing.trunks-at`, `view.dock-inspector`. The panel's own state is `panel` (open or folded) and `shade.<shade>` (open or closed). Three routes reach the same value:
    - **The panel:** the control's row.
-   - **A key, where it has one,** shown at the right of its row: `H` hulls, `N` the panel, `Home` fit all, and `F`, `R`, `I` and `Esc` as before. New keys are given only where a control is used often enough to earn one. A key does nothing while egui takes the keyboard. `H` and `N` act while flying as well, since they need no pointer and hiding hulls matters most when flying low through them. `I` keeps ADR-309's rule.
+   - **A key, where it has one,** shown at the right of its row: `H` hulls, `N` the panel, `Home` fit all, and `F`, `R`, `I` and `Esc` as before. New keys are given only where a control is used often enough to earn one. A key does nothing while egui takes the keyboard. `H` and `N` act while flying as well, since they need no pointer and hiding hulls matters most when flying low through them; the operator chose the keys working in flight. `I` keeps ADR-309's rule.
    - **The dev socket:** `control` replies with every id and its value; `control <id>` replies with one; `control <id> <value>` sets it. Values are `on` or `off` for a filter or layer, `open`, `closed` or `folded` for the panel and its shades, and a number or `off` for `routing.trunks-at`. Actions keep their own verbs (`fly`, `rearrange`, `select none`), and fit all gains `fit`. `trunks <n>|off` stays as another name for `control routing.trunks-at`. An unknown id or value gets an error naming the ids or values allowed. The dev socket exists only in builds with the `dev` feature, so a release build has the first two routes.
 
 5. **What hiding means.**
-   - **Composition.** An object shows only while every control naming it says show. A bus shows while the Buses layer, its kind's row and the categories of both its ends are on. A row under a layer that is off keeps its own state and shows dimmed, so turning the layer on again restores each row as it was. Search by pid or name (SPEC §15), when built, filters in the same way.
-   - **A hidden category hides what belongs to its processes.** That is their towers, their labels, their terminals, the hulls of their families (a family shares one category), and every bus with an end at one of their towers. A bus or terminal standing beside a tower that is not there would point at nothing, which the landscape's honesty rule forbids (ADR-308 decision 7).
+   - **Composition.** An object shows only while every control naming it says show. A bus shows while the Buses layer and its kind's row are on and the category of at least one of its ends is on; with exactly one end's category off it is drawn faint (below). A row under a layer that is off keeps its own state and shows dimmed, so turning the layer on again restores each row as it was. Search by pid or name (SPEC §15), when built, filters in the same way.
+   - **A hidden category hides what belongs to its processes.** That is their towers, their labels, their terminals and the hulls of their families (a family shares one category). A terminal stands at one tower's face and means nothing without it.
+   - **A bus with one end hidden stays, drawn faint.** It keeps its route and still ends at the hidden tower's box, where the tower stood, so it says that something there connects to what is shown without drawing the tower. It keeps its pattern and marks, its colour mixed a further 70% toward the floor's, in a mesh of its own beside its kind and category's. A bus whose two ends are both hidden is hidden, since it connects nothing on screen. The Buses layer and the bus kind rows hide a bus outright, faint or not: faintness answers only to a hidden end.
    - **Strata.** A stratum's row hides its level as drawn (plate, outline and label) and, as families arrive, the objects standing in it. The ground's row is not a toggle: the Processes rows filter the ground's objects, and the floor is what every other level is read against.
    - **Hiding never moves anything.** Hidden objects keep their places in the layout and their routes. The floor's extent, the held horizon and the routing are computed over everything, so turning a filter off or on moves nothing else.
-   - **Hidden objects keep updating.** They take every change from the feed, so they come back current, not as they were when hidden. Entities are hidden through `Visibility` and stay alive. An entity spawned under a hiding control spawns hidden. Buses, merged into one mesh per kind and category, are re-meshed from the last routing pass (`Routed`) without routing again, leaving out the strands a control hides.
-   - **Hidden objects can't be picked or labelled.** A click passes through them to what stands behind. The label pass skips them, and `select <pid>` on one replies with an error naming the control that hides it.
-   - **A selection that gets hidden is cleared,** as `Esc` clears it, and its panel closes. A panel tied by its hairline to something no longer drawn would point at nothing.
+   - **Hidden objects keep updating.** They take every change from the feed, so they come back current, not as they were when hidden. Entities are hidden through `Visibility` and stay alive. An entity spawned under a hiding control spawns hidden. Buses, merged into one mesh per kind and category, are re-meshed from the last routing pass (`Routed`) without routing again, leaving out the strands a control hides and moving those it dims into their faint meshes.
+   - **What is drawn can be picked; what is hidden cannot.** A click passes through a hidden object to what stands behind, the label pass skips it, and `select <pid>` on one replies with an error naming the control that hides it. A faint bus is drawn, so when buses become selectable (#71, in progress on its own branch) it can be picked like any other bus. The operator kept it as a hint of the connection, and its panel is how a reader follows that hint: the panel names both ends and says which is hidden and by which row, and picking it selects the bus, never the hidden tower. A faint bus that answered no click would be a line on screen a reader could not tell from a fault.
+   - **A selection that gets hidden is cleared,** as `Esc` clears it, and its panel closes. A panel tied by its hairline to something no longer drawn would point at nothing. A selected bus that turns faint stays selected.
 
 6. **Persistence.**
    - **What is saved:** whether the panel is folded, each shade open or closed, every layer and filter, the trunk threshold and the inspector's dock. The camera, fly mode and the selection are not: a camera saved against one run's layout lands nowhere useful in the next, and the layout's fit already frames the scene.
@@ -135,7 +151,7 @@ The viewer's controls are keys nobody can see (F, R, I, Esc), a command-line fla
    - **Activity** and **Capture**, after View, for the activity probes and the capture journal.
    - **Search**, at the top of the panel, under its header.
 
-9. **Cost.** A toggle changes a resource. Visibility is applied only when a control or the set of entities changes. A toggle that touches buses re-meshes them from the last routing pass, the sweep's share of a pass and not the routing's. The panel is a fixed amount of egui work each frame, within SPEC §4's exception for egui.
+9. **Cost.** A toggle changes a resource. Visibility is applied only when a control or the set of entities changes. A toggle that touches buses re-meshes them from the last routing pass, the sweep's share of a pass and not the routing's. Faint buses at most double the bus meshes, one faint mesh beside each kind and category's. The panel is a fixed amount of egui work each frame, within SPEC §4's exception for egui.
 
 10. **The concept sheet.** ![ADR-310 concept sheet: the control panel open with Layers and Processes shades expanded and the rest closed, the Buses, Routing and View shades opened alone, the panel folded to a strip, and one control's three routes in](figures/ADR-310-control-panel.svg)
 
@@ -149,7 +165,7 @@ The panel replaces `legend.rs` as a module of its own (`panel/`), and the legend
 
 - Every control can be seen, named and reached three ways, and a test drives exactly what a click does.
 - The legend's names and the switches are one list, so a reader learns one vocabulary and the dev socket's ids read the same.
-- Hiding is honest: nothing points at what is not drawn, nothing moves when a filter changes, and the panel always says how much is hidden.
+- Hiding is honest: nothing moves when a filter changes, the panel always says how much is hidden, and a faint bus marks a connection to something hidden without drawing it.
 - New families, the collector's status and capture each have a place to land without another decision on where controls go.
 - The inspector and the panel share the screen by one rule, which settles #69.
 
@@ -157,25 +173,30 @@ The panel replaces `legend.rs` as a module of its own (`panel/`), and the legend
 
 - The panel covers up to 224 pt of the window's left edge while open; folding it gives that back.
 - A saved filter can surprise a later run; the counts on the headers and the strip are the only reminder.
-- Hiding a category hides buses from categories still shown. A reader who wants to see what runs into a category must leave it on.
-- The procscape crate gains two direct dependencies, `toml` and `serde`. Both are already compiled into it through Bevy (toml 1.1.8 through wesl, serde through several crates), so no new crate enters `Cargo.lock`. They become ours to keep current, and they must be agreed before they are added.
+- Faint buses to a hidden category still cross the scene. A reader who wants them gone hides their kind or the Buses layer, which hides the full-strength buses of that kind too.
+- The procscape crate gains two direct dependencies, `toml` and `serde`, which the operator agreed. Both are already compiled into it through Bevy (toml 1.1.8 through wesl, serde through several crates), so no new crate enters `Cargo.lock`. They become ours to keep current.
 - A toggle that touches buses costs a re-mesh, tens of milliseconds on a busy desktop.
 
 ### Neutral
 
 - ADR-308 decision 6 is amended: the strata rows become filters, and the legend's place at the bottom left is the panel's at the top left. Decision 5's stratum labels keep off the panel's reserved area.
 - SPEC §15's interaction list gains the panel, `N`, `H` and `Home` for fit all. Its Memory legend paragraph describes the panel's shades. The visual guide's legend sheet becomes the panel's.
-- Issue #70's hull toggle is the Layers shade's Hulls row and `H`. That issue asked for a key that does nothing while flying; `H` acts while flying (decision 4).
+- Issue #70's hull toggle is the Layers shade's Hulls row and `H`. That issue asked for a key that does nothing while flying; `H` acts while flying (decision 4), as the operator chose, and this record supersedes that bullet of #70.
 
 ## Alternatives Considered
 
 - **A separate panel, the legend left as it is.** Kept the legend's look, but two lists would name the same categories, one to read and one to press, and a reader would toggle in one and look for the result in the other. The operator chose the legend as the panel.
 - **A dock on the right edge with the inspector.** One side would carry both the controls and the docked inspector, so each would push the other down; the left edge was free.
 - **Keys and flags only, adding `H`.** The least work, but thirteen categories, four bus kinds and six strata cannot each have a key, and a key cannot be seen.
-- **A hidden category hides only its towers.** Simpler, and it shows what connects to the category, but buses and terminals would run to empty floor. Kept as the probe, since a reader tracing connections may prefer it.
+- **A hidden category also hides every bus touching it.** This draft's first rule: no line runs to an empty spot, but where the hidden category connects is lost. The operator chose to keep those buses, faint.
+- **Keep those buses at full strength, ending at the empty spot.** Shows the connection, but reads as though the tower were still there and draws the eye to nothing. The operator chose faint.
 - **Dimming instead of hiding.** Keeps context, but does not clear the clutter, which is why a hull toggle was asked for. It could become a second mode of the same rows later.
 - **Resetting each run.** No surprises at start, but every session would begin by switching the same things off again. The operator chose a file.
 - **Saving the camera.** A view saved against one run's layout points at nothing useful when the layout differs, as it does on each machine and after Rearrange.
 - **Saving changes from the dev socket.** Scripted captures and tests would rewrite the user's choices.
-- **A hand-written flat file with no new dependency.** Viable, and the fallback if the dependencies are declined. It reads only the flat subset it writes, so a hand edit using any other TOML form would be refused.
+- **A hand-written flat file with no new dependency.** Viable, but it reads only the flat subset it writes, so a hand edit using any other TOML form would be refused. The operator chose `toml` and `serde`.
 - **RON or Bevy's reflection for the file.** RON is in the build too, but fewer people can edit it by hand, and reflection would tie the file to the resources' Rust shapes.
+
+## Revisions
+
+- 2026-10-15, while proposed, after the operator's answers under `considered`: a bus with one end in a hidden category now stays, drawn faint and ending where the hidden tower stands, and only a bus with both ends hidden is hidden (the draft hid every bus touching a hidden category); a faint bus can be picked once buses are selectable; the dependencies on `toml` and `serde` are agreed; the keys working in flight and the four kinds of filter rows are confirmed. The Summary's probes are kept as they were asked.
