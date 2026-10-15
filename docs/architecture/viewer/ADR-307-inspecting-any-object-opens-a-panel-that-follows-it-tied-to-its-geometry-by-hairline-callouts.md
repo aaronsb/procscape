@@ -66,6 +66,10 @@ Two precedents shape it. Issue #40 proposes engineering-style callouts in screen
 6. **How many.** One panel follows the last clicked object; a click elsewhere replaces it, and `Esc` or a click on empty floor closes it. A pin keeps a panel open; at most four are pinned, and a fifth pin unpins the oldest. Any panel can dock to the window's side, where it keeps its callout. The process's inspector is the details panel of SPEC §15, docked by default, with its contents unchanged.
 7. **The page inspector is the card's part of the process's inspector.** Hovering a region row, a segment of the address-space strip or a card in the tower draws a callout from the row to the region's point on its card, and highlights all three; clicking pins that region's row.
 8. **Style.** The panel takes the knowledge-graph inspector's form (ADR-306): a card about 280 to 400 px wide, collapsible sections, label-left rows. It takes the legend's colours (`LEGEND_FILL`, `LEGEND_EDGE`) and the legend's text sizes, and the callout replaces that inspector's pointer.
+The concept sheet shows two panels following their objects, the callout's parts, following, hiding and leaving the view, and the page inspector:
+
+   ![ADR-307 concept sheet: panels following a card and an endpoint, the callout, the dead zone, a hidden anchor and an off-screen one, and the page inspector](figures/ADR-307-inspector.svg)
+
 9. **Cost.** egui work per frame, within SPEC §4's exception, bounded by five panels and eight row callouts each; anchors are read from geometry the viewer already holds.
 
 ## Consequences
