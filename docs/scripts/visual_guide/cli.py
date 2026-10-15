@@ -10,6 +10,7 @@ from .bus_sheets import sheet_buses, sheet_direction, sheet_trunks
 from .adr_sheets import sheet_terminals as sheet_adr_303
 from .strata_sheet import sheet_strata
 from .inspector_sheet import sheet_inspector
+from .ramp_sheets import sheet_ramp_cases, sheet_ramp_grades
 from .terminal_sheets import sheet_terminals
 
 
@@ -29,13 +30,16 @@ GUIDE_SHEETS = {
     "strata": sheet_strata,
     "inspector": sheet_inspector,
 }
-OTHER_SHEETS = {"adr-303": sheet_adr_303}
+OTHER_SHEETS = {"adr-303": sheet_adr_303, "ramp-grades": sheet_ramp_grades, "ramp-cases": sheet_ramp_cases}
+CONCEPT_FILES = {"ramp-grades": "ramp-grades-concept.svg", "ramp-cases": "ramp-cases-concept.svg"}
 EVERY = {**GUIDE_SHEETS, **OTHER_SHEETS}
 
 
 def destination(name):
     if name == "adr-303":
         return ADR_DIR / "ADR-303-terminals.svg"
+    if name in CONCEPT_FILES:
+        return ADR_DIR / CONCEPT_FILES[name]
     return GUIDE_DIR / f"{name}.svg"
 
 
@@ -55,7 +59,7 @@ def check(names):
 def main():
     parser = argparse.ArgumentParser(
         prog=ENTRY, description="Draw the visual guide's sheets as SVG.",
-        epilog="With no SHEET, every guide sheet; adr-303 (ADR-303's concept sheet) only when named.")
+        epilog="With no SHEET, every guide sheet; adr-303, ramp-grades and ramp-cases (concept sheets for records) only when named.")
     parser.add_argument("sheets", nargs="*", metavar="SHEET", help=", ".join(EVERY))
     parser.add_argument("--check", action="store_true",
                         help="draw in memory and exit 1 on a stale sheet, a drifted value or a stale number "
