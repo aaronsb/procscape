@@ -28,7 +28,7 @@ observable:
 agent:
   name: claude
   model: claude-opus-5-5
-status: proposed
+status: accepted
 date: 2026-10-15
 deciders:
   - aaronsb
@@ -44,6 +44,12 @@ considered:
     said: "Provisional: float the process inspector beside its tower like every other inspector, with docking one action away."
     via: skeptic subagent (claude-opus-5-5) as advisor during the operator's overnight /goal run, 2026-10-15, judging the operator's quoted intent
     covers: [dock]
+  - operator: aaronsb
+    said: "I reviewed the docs focusing mostly on the diagrams. In particular adr 307 was the most useful. They captured my intentions quite well, since a lot of this was discussed in previous sessions. Id say accept."
+    via: "session message, 2026-10-15, after the operator read the draft records remotely, focusing on their diagrams; it answers the reading list of ADR-314, ADR-312, ADR-310 and ADR-304 to ADR-307 (PRs #99, #85, #74 and #62)"
+  - operator: aaronsb
+    said: "All on the reading list (Recommended)"
+    via: "the operator's choice in a session question, 2026-10-15, 'Which records should I accept?', over 'Only the #62 strata set (304–307)'. The option labels and descriptions were written by the agent; the chosen one read: 'ADR-314 routing, ADR-312 camera/walk, ADR-310 control panel, and ADR-304–307 strata/catalog/inspector (#62). Merge each PR; close the ramp-sheet PR #75 as superseded by ADR-314.' The operator was remote"
 ---
 
 # ADR-307: Inspecting any object opens a panel that follows it, tied to its geometry by hairline callouts
@@ -115,3 +121,10 @@ The concept sheet shows two panels following their objects, the callout's parts,
 - **Panels drawn in the scene,** as depth-tested billboards beside their object (the knowledge-graph front end's labels). Tied to the object by place, but their text scales and blurs with distance and they hide behind towers.
 - **Tooltips only.** Close to the object, but gone when the pointer moves, and too small for a process's memory section.
 - **One panel per neighbour opened automatically** when an object is inspected. Shows relations at once, but crowds the view and duplicates the relation rows.
+
+## Revisions
+
+- 2026-10-15, at acceptance: while this record waited in draft, part of its convention reached main through two later records, both accepted. The decision above stays as written.
+  - **ADR-309** decided and built the first slice. A selected tower's panel (the process's details) and a clicked terminal's panel stand beside their object in screen space, joined by #40's hairline to the geometry as drawn (decisions 1, 3 and 4, for those two objects). A hidden anchor's hairline is dashed, and an object out of view leaves its panel at the window's edge with an arrowhead (decision 5). A click on a terminal selects its process and opens the terminal's panel (decision 6's change to ADR-303). Panels are placed before labels, and `I` or the panel's button docks it at the window's top right, where it keeps its hairline (parts of decisions 4 and 7). ADR-309 floats the process's panel by default, where decision 7 docks it.
+  - **ADR-311** decided three panel slots, process, memory and bus, in place of decision 7's one following panel. It built the bus panel: any bus segment can be clicked, its panel stands alone with a hairline to the clicked point (decision 3's bus anchor), and a segment carrying many buses lists them. Its memory slot, a panel of its own tied to its stripe and to the process's panel, departs from decision 8's region rows inside the process's panel, and is not built.
+  - **Not built under any record:** hover header lines, pinned panels, the dead zone, row callouts, the source line, and panels for every other object family (parts of decisions 1, 2, 4 and 7).

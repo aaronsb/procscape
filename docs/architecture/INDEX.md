@@ -38,10 +38,10 @@ _Layout, rendering, interaction_
 | [ADR-301](./viewer/ADR-301-buses-run-in-floor-trays-and-hump-over-each-other-at-crossings.md) | Buses run in floor trays along the gaps and hump over each other at crossings | accepted |
 | [ADR-302](./viewer/ADR-302-bus-direction-marks-follow-archimate-s-flow-and-access-arrowheads.md) | Bus direction marks follow ArchiMate's flow and access arrowheads | accepted |
 | [ADR-303](./viewer/ADR-303-sockets-without-a-peer-end-in-terminals-shaped-by-their-class.md) | Sockets without a peer end in terminals shaped by their class | accepted |
-| [ADR-304](./viewer/ADR-304-the-landscape-s-height-orders-objects-from-data-at-rest-below-to-the-network-above.md) | The landscape's height orders objects from data at rest below to the network above | proposed |
-| [ADR-305](./viewer/ADR-305-landscape-catalog-every-object-type-s-stratum-form-and-source.md) | Landscape catalog: every object type's stratum, form and source | proposed |
-| [ADR-306](./viewer/ADR-306-graphics-style-of-the-knowledge-graph-system-web-front-end.md) | Graphics style of the knowledge-graph-system web front end | proposed |
-| [ADR-307](./viewer/ADR-307-inspecting-any-object-opens-a-panel-that-follows-it-tied-to-its-geometry-by-hairline-callouts.md) | Inspecting any object opens a panel that follows it, tied to its geometry by hairline callouts | proposed |
+| [ADR-304](./viewer/ADR-304-the-landscape-s-height-orders-objects-from-data-at-rest-below-to-the-network-above.md) | The landscape's height orders objects from data at rest below to the network above | accepted |
+| [ADR-305](./viewer/ADR-305-landscape-catalog-every-object-type-s-stratum-form-and-source.md) | Landscape catalog: every object type's stratum, form and source | accepted |
+| [ADR-306](./viewer/ADR-306-graphics-style-of-the-knowledge-graph-system-web-front-end.md) | Graphics style of the knowledge-graph-system web front end | accepted |
+| [ADR-307](./viewer/ADR-307-inspecting-any-object-opens-a-panel-that-follows-it-tied-to-its-geometry-by-hairline-callouts.md) | Inspecting any object opens a panel that follows it, tied to its geometry by hairline callouts | accepted |
 | [ADR-308](./viewer/ADR-308-the-strata-frame-marks-each-stratum-s-level-empty-until-its-objects-are-drawn.md) | The strata frame marks each stratum's level, empty until its objects are drawn | proposed |
 | [ADR-309](./viewer/ADR-309-a-selected-object-s-panel-follows-it-tied-to-its-geometry-by-a-hairline.md) | A selected object's panel follows it, tied to its geometry by a hairline | accepted |
 | [ADR-310](./viewer/ADR-310-one-control-panel-of-window-shades-the-legend-s-rows-become-toggles-each-control-one-state-with-three-routes-in.md) | One control panel of window shades: the legend's rows become toggles, each control one state with three routes in | accepted |
