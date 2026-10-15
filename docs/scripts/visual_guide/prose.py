@@ -2,8 +2,9 @@
 tell when the prose and the viewer part."""
 
 from .values import (
-    ARROW_OFFSET, ARROW_PERIOD, DECK_PITCHES, HORIZON_CLEARANCE, HORIZON_PITCHES, MUTE, NOT_DRAWN,
-    PLATE_ALPHA, STRATUM_PITCH, TERM_LABEL_REACH, TERM_LINGER, TRUNK_AT,
+    ARROW_OFFSET, ARROW_PERIOD, DECK_PITCHES, DOCK_KEY, HAIRLINE_WIDTH, HORIZON_CLEARANCE,
+    HORIZON_PITCHES, INSPECT_EDGE, INSPECT_GAP, MUTE, NOT_DRAWN, PLATE_ALPHA, STRATUM_PITCH,
+    TERM_LABEL_REACH, TERM_LINGER, TRUNK_AT,
 )
 from .svg import g, pct
 
@@ -24,6 +25,10 @@ PHRASES = [
     (f"{g(DECK_PITCHES)} pitches higher at 18·(F+{g(HORIZON_PITCHES + DECK_PITCHES)})",
      "HORIZON_PITCHES, DECK_PITCHES"),
     (f"within {g(HORIZON_CLEARANCE)} of the horizon", "HORIZON_CLEARANCE"),
+    (f"The panel stands {g(INSPECT_GAP)} px beside the object's outline", "INSPECT_GAP"),
+    (f"stays {g(INSPECT_EDGE)} px inside the window", "INSPECT_EDGE"),
+    (f"A hairline {g(HAIRLINE_WIDTH)} px wide", "HAIRLINE_WIDTH"),
+    (f"`{DOCK_KEY}`, or the panel's dock button, docks the panel", "DOCK_KEY"),
 ]
 
 

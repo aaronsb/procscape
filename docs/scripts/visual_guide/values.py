@@ -218,6 +218,23 @@ STRATUM_EDGE = 12.0  # procscape/src/labels.rs:STRATUM_EDGE_PX
 STRATA_DIM = "#666666"  # procscape/src/strata.rs:fn legend_rows/from_gray(grey)
 STRATA_NOTE_FONT = 10.0  # procscape/src/strata.rs:NOTE_FONT
 
+# ------------------------------------------------------------ the inspector (ADR-309)
+
+INSPECT_GAP = 40.0  # procscape/src/inspector/place.rs:GAP_PX
+INSPECT_EDGE = 12.0  # procscape/src/inspector/place.rs:EDGE_PX
+INSPECT_CLEAR = 8.0  # procscape/src/inspector/place.rs:CLEAR_PX
+HAIRLINE_TAIL = 10.0  # procscape/src/inspector/place.rs:TAIL_PX
+HAIRLINE_LAND = 14.0  # procscape/src/inspector/mod.rs:LAND_PT
+HAIRLINE_WIDTH = 1.5  # procscape/src/inspector/mod.rs:LEADER_WIDTH
+HAIRLINE_ALPHA = 0.9  # procscape/src/inspector/mod.rs:LEADER_ALPHA
+HAIRLINE_DOT = 3.0  # procscape/src/inspector/mod.rs:DOT_RADIUS
+HAIRLINE_DASH = 4.0  # procscape/src/inspector/mod.rs:DASH_PT
+HAIRLINE_DASH_GAP = 3.0  # procscape/src/inspector/mod.rs:DASH_GAP_PT
+HAIRLINE_ARROW = 9.0  # procscape/src/inspector/mod.rs:ARROW_PT
+PANEL_WIDTH = 300.0  # procscape/src/details.rs:PANEL_WIDTH
+# Mirrored from procscape/src/inspector/mod.rs DOCK_KEY, not checked by drift.py.
+DOCK_KEY = "I"
+
 # ------------------------------------------------------------ the sheets' own look
 
 PAGE = BACKGROUND
