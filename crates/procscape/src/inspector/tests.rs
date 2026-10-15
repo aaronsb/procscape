@@ -416,3 +416,94 @@ fn should_dock_and_float_the_panel_on_its_key() {
     press(&mut app, KeyCode::KeyI);
     assert_eq!(*app.world().resource::<Docked>(), Docked(false));
 }
+
+/// The hairline's colour and stroke in these tests.
+const INK: egui::Color32 = egui::Color32::from_rgb(10, 20, 30);
+
+fn ink() -> egui::Stroke {
+    egui::Stroke::new(1.5, INK)
+}
+
+/// A segment of a dashed hairline along y = 100, from `x0` to `x1`.
+fn dash(x0: f32, x1: f32) -> egui::Shape {
+    egui::Shape::line_segment([egui::pos2(x0, 100.0), egui::pos2(x1, 100.0)], ink())
+}
+
+#[test]
+fn should_draw_the_hairline_solid_with_a_dot_to_an_anchor_in_view() {
+    // The anchor 40 left of the panel and level with its header: a 10 tail, then level.
+    let panel = Rect::new(140.0, 86.0, 460.0, 326.0);
+    let anchor = egui::pos2(100.0, 100.0);
+    assert_eq!(
+        hairline(panel, Sight::In(Vec2::new(100.0, 100.0)), false, INK),
+        [
+            egui::Shape::line(
+                vec![
+                    anchor,
+                    egui::pos2(110.0, 100.0),
+                    egui::pos2(110.0, 100.0),
+                    egui::pos2(140.0, 100.0)
+                ],
+                ink()
+            ),
+            egui::Shape::circle_filled(anchor, 3.0, INK),
+        ]
+    );
+}
+
+#[test]
+fn should_dash_the_hairline_and_hollow_its_dot_when_the_anchor_is_hidden() {
+    let panel = Rect::new(140.0, 86.0, 460.0, 326.0);
+    // 4 on, 3 off from the anchor at 100 to the panel at 140, the dash under way at the bend
+    // at 110 carried through it.
+    assert_eq!(
+        hairline(panel, Sight::In(Vec2::new(100.0, 100.0)), true, INK),
+        [
+            dash(100.0, 104.0),
+            dash(107.0, 110.0),
+            dash(110.0, 110.0),
+            dash(110.0, 111.0),
+            dash(114.0, 118.0),
+            dash(121.0, 125.0),
+            dash(128.0, 132.0),
+            dash(135.0, 139.0),
+            egui::Shape::circle_stroke(egui::pos2(100.0, 100.0), 3.0, ink()),
+        ]
+    );
+}
+
+#[test]
+fn should_end_the_hairline_in_an_arrowhead_at_the_edge_toward_an_anchor_out_of_view() {
+    // The anchor gone off the right: the hairline runs from the panel's right side to the
+    // point 12 inside the edge, where a 9 long arrowhead, 8.1 across, points right.
+    let panel = Rect::new(1228.0, 286.0, 1548.0, 526.0);
+    let edge = Sight::Out {
+        at: Vec2::new(1588.0, 300.0),
+        toward: Vec2::X,
+    };
+    let tip = egui::pos2(1588.0, 300.0);
+    assert_eq!(
+        hairline(panel, edge, false, INK),
+        [
+            egui::Shape::line(
+                vec![
+                    tip,
+                    egui::pos2(1578.0, 300.0),
+                    egui::pos2(1578.0, 300.0),
+                    egui::pos2(1548.0, 300.0)
+                ],
+                ink()
+            ),
+            egui::Shape::convex_polygon(
+                vec![tip, egui::pos2(1579.0, 304.05), egui::pos2(1579.0, 295.95)],
+                INK,
+                egui::Stroke::NONE
+            ),
+        ]
+    );
+    assert_eq!(
+        hairline(panel, edge, true, INK),
+        hairline(panel, edge, false, INK),
+        "an anchor out of view is never dashed"
+    );
+}

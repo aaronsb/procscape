@@ -304,13 +304,12 @@ fn show(
     let drawn = response.rect;
     let panel = Rect::new(drawn.min.x, drawn.min.y, drawn.max.x, drawn.max.y);
     reserved.0 = Some(Rect::from_corners(panel.min * zoom, panel.max * zoom));
-    hairline(
-        &ctx.layer_painter(response.layer_id),
+    ctx.layer_painter(response.layer_id).extend(hairline(
         panel,
         sight.scaled(1.0 / zoom),
         hid,
         color32(palette::CATEGORIES[shown.category], LEADER_ALPHA),
-    );
+    ));
     Ok(())
 }
 
@@ -382,43 +381,35 @@ fn window(
     (shown.map(|r| r.response), open, toggle)
 }
 
-/// Draws the hairline from `panel` to `sight`, all in points: a dot and #40's leader to an
-/// anchor in view, dashed when it is `hidden`; to the window's edge with an arrowhead when the
-/// anchor is out of view.
-fn hairline(
-    painter: &egui::Painter,
-    panel: Rect,
-    sight: Sight,
-    hidden: bool,
-    color: egui::Color32,
-) {
+/// The hairline from `panel` to `sight`, all in points: #40's leader and a dot to an anchor
+/// in view, dashed with the dot hollow when it is `hidden`; to the window's edge with an
+/// arrowhead when the anchor is out of view.
+fn hairline(panel: Rect, sight: Sight, hidden: bool, color: egui::Color32) -> Vec<egui::Shape> {
     let stroke = egui::Stroke::new(LEADER_WIDTH, color);
     let pos = |v: Vec2| egui::pos2(v.x, v.y);
     let at = sight.point();
     let path = place::leader(at, place::landing(panel, at, LAND_PT)).map(pos);
     match sight {
         Sight::In(_) if hidden => {
-            painter.extend(egui::Shape::dashed_line(
-                &path,
-                stroke,
-                DASH_PT,
-                DASH_GAP_PT,
-            ));
-            painter.circle_stroke(pos(at), DOT_RADIUS, stroke);
+            let mut shapes = egui::Shape::dashed_line(&path, stroke, DASH_PT, DASH_GAP_PT);
+            shapes.push(egui::Shape::circle_stroke(pos(at), DOT_RADIUS, stroke));
+            shapes
         }
-        Sight::In(_) => {
-            painter.line(path.to_vec(), stroke);
-            painter.circle_filled(pos(at), DOT_RADIUS, color);
-        }
+        Sight::In(_) => vec![
+            egui::Shape::line(path.to_vec(), stroke),
+            egui::Shape::circle_filled(pos(at), DOT_RADIUS, color),
+        ],
         Sight::Out { toward, .. } => {
-            painter.line(path.to_vec(), stroke);
             let side = toward.perp() * ARROW_PT * 0.45;
             let base = at - toward * ARROW_PT;
-            painter.add(egui::Shape::convex_polygon(
-                vec![pos(at), pos(base + side), pos(base - side)],
-                color,
-                egui::Stroke::NONE,
-            ));
+            vec![
+                egui::Shape::line(path.to_vec(), stroke),
+                egui::Shape::convex_polygon(
+                    vec![pos(at), pos(base + side), pos(base - side)],
+                    color,
+                    egui::Stroke::NONE,
+                ),
+            ]
         }
     }
 }
