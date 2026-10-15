@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 pub use regions::{Perms, Region, Regions, decode_dev, encode_dev};
 pub use relations::{
-    Ends, FdState, Listening, MAX_PORTS, Port, PortProto, PortScope, Relation, RelationKey,
-    RelationKind, Unpaired,
+    Ends, FdState, Listening, MAX_ENDS_BYTES, MAX_PORTS, MAX_RELATION_BYTES, Port, PortProto,
+    PortScope, Relation, RelationKey, RelationKind, Unpaired,
 };
 
 /// Protocol version carried in [`ServerFrame::Hello`]; bumped on any incompatible change.
@@ -351,11 +351,16 @@ mod tests {
             fds: FdState::Cut,
             ..Ends::default()
         };
-        ends.set_ports(vec![Port {
-            proto: PortProto::Tcp6,
-            port: 22,
-            scope: PortScope::Any,
-        }]);
+        ends.set_ports(
+            vec![Port {
+                proto: PortProto::Tcp6,
+                port: 22,
+                scope: PortScope::Any,
+            }],
+            MAX_PORTS,
+        );
+        ends.relations_left = 8;
+        ends.tables_cut = true;
         (
             relations,
             vec![(id(1), ends), (id(4), Ends::not_yet_read())],

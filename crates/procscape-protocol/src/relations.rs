@@ -159,6 +159,14 @@ pub struct Port {
 /// Most ports one process's [`Ends`] carries; [`Ends::ports_left`] counts the rest.
 pub const MAX_PORTS: usize = 64;
 
+/// The most bytes one [`Relation`] encodes to: two identities at their widest, a kind, a
+/// count and a flag.
+pub const MAX_RELATION_BYTES: usize = 38;
+
+/// The most bytes one process's [`Ends`] with its identity encodes to, at [`MAX_PORTS`]
+/// ports.
+pub const MAX_ENDS_BYTES: usize = 360;
+
 /// Whether a process's descriptors were read in the last relations scan.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum FdState {
@@ -190,8 +198,14 @@ pub struct Ends {
     /// Listening inet sockets, distinct, sorted by protocol, port and scope, at most
     /// [`MAX_PORTS`].
     pub ports: Vec<Port>,
-    /// Distinct ports past [`MAX_PORTS`] that were left out.
+    /// Distinct ports left out: past [`MAX_PORTS`], or past the scan's cap on ports.
     pub ports_left: u32,
+    /// Relations of this process left out: past the cap per process and kind, or past
+    /// the scan's cap on relations.
+    pub relations_left: u32,
+    /// The process's network namespace's TCP and UDP tables were cut at their limit, so
+    /// its inet counts may be short.
+    pub tables_cut: bool,
     /// Whether the descriptors were read.
     pub fds: FdState,
 }
@@ -213,13 +227,16 @@ impl Ends {
     }
 
     /// Sets [`Ends::ports`] and [`Ends::ports_left`] from every listening port seen,
-    /// duplicates included.
-    pub fn set_ports(&mut self, mut ports: Vec<Port>) {
+    /// duplicates included, keeping at most `room` of them (and never more than
+    /// [`MAX_PORTS`]). Returns how many were kept.
+    pub fn set_ports(&mut self, mut ports: Vec<Port>, room: usize) -> usize {
         ports.sort_unstable();
         ports.dedup();
-        self.ports_left = u32::try_from(ports.len().saturating_sub(MAX_PORTS)).unwrap_or(u32::MAX);
-        ports.truncate(MAX_PORTS);
+        let keep = ports.len().min(room).min(MAX_PORTS);
+        self.ports_left = u32::try_from(ports.len() - keep).unwrap_or(u32::MAX);
+        ports.truncate(keep);
         self.ports = ports;
+        keep
     }
 }
 
@@ -244,7 +261,7 @@ mod tests {
             scope: PortScope::Any,
         };
         ports.extend([ssh, ssh]);
-        ends.set_ports(ports);
+        assert_eq!(ends.set_ports(ports.clone(), usize::MAX), MAX_PORTS);
         assert_eq!(ends.ports.len(), MAX_PORTS);
         assert_eq!(
             ends.ports[0], ssh,
@@ -252,6 +269,136 @@ mod tests {
         );
         assert_eq!(ends.ports[1].port, 40_000);
         assert_eq!(ends.ports_left, 101 - 64);
+        assert_eq!(ends.set_ports(ports, 3), 3, "the scan's room binds first");
+        assert_eq!((ends.ports.len(), ends.ports_left), (3, 98));
+    }
+
+    /// Every field that travels, named. A new field fails to compile here until someone
+    /// has checked it carries no path, inode, remote address or remote port (ADR-200
+    /// decision 10) and added it.
+    #[test]
+    fn should_send_only_the_reviewed_fields() {
+        let Relation {
+            a: _,
+            b: _,
+            kind: _,
+            count: _,
+            candidate: _,
+        } = Relation {
+            a: crate::ProcessId {
+                pid: 1,
+                start_ticks: 1,
+            },
+            b: crate::ProcessId {
+                pid: 2,
+                start_ticks: 2,
+            },
+            kind: RelationKind::Unix,
+            count: 1,
+            candidate: false,
+        };
+        let RelationKey {
+            a: _,
+            b: _,
+            kind: _,
+        } = RelationKey {
+            a: crate::ProcessId {
+                pid: 1,
+                start_ticks: 1,
+            },
+            b: crate::ProcessId {
+                pid: 2,
+                start_ticks: 2,
+            },
+            kind: RelationKind::Pipe,
+        };
+        let Ends {
+            listening: Listening { unix: _, inet: _ },
+            off_host: _,
+            unpaired:
+                Unpaired {
+                    unix: _,
+                    pipe: _,
+                    inet: _,
+                },
+            unplaced: _,
+            ports: _,
+            ports_left: _,
+            relations_left: _,
+            tables_cut: _,
+            fds: _,
+        } = Ends::default();
+        let Port {
+            proto: _,
+            port: _,
+            scope: _,
+        } = Port {
+            proto: PortProto::Tcp,
+            port: 22,
+            scope: PortScope::Any,
+        };
+    }
+
+    /// The largest a relation and a process's ends can encode to, so a snapshot's
+    /// relations and ends stay bounded by the collector's caps (SPEC §2).
+    #[test]
+    fn should_bound_the_encoded_size_of_a_relation_and_of_ends() {
+        let id = crate::ProcessId {
+            pid: u32::MAX,
+            start_ticks: u64::MAX,
+        };
+        let relation = Relation {
+            a: id,
+            b: id,
+            kind: RelationKind::Shared,
+            count: u32::MAX,
+            candidate: true,
+        };
+        let size = |value: &dyn erased::Encode| value.len();
+        assert!(size(&relation) <= MAX_RELATION_BYTES, "{}", size(&relation));
+        let mut ends = Ends {
+            listening: Listening {
+                unix: u32::MAX,
+                inet: u32::MAX,
+            },
+            off_host: u32::MAX,
+            unpaired: Unpaired {
+                unix: u32::MAX,
+                pipe: u32::MAX,
+                inet: u32::MAX,
+            },
+            unplaced: u32::MAX,
+            relations_left: u32::MAX,
+            tables_cut: true,
+            fds: FdState::NotYetRead,
+            ..Ends::default()
+        };
+        let ports = (0..u16::MAX)
+            .map(|port| Port {
+                proto: PortProto::Udp6,
+                port,
+                scope: PortScope::Specific,
+            })
+            .collect();
+        ends.set_ports(ports, usize::MAX);
+        ends.ports_left = u32::MAX;
+        assert!(
+            size(&(id, ends.clone())) <= MAX_ENDS_BYTES,
+            "{}",
+            size(&(id, ends))
+        );
+    }
+
+    /// Encodes any serializable value to its postcard length.
+    mod erased {
+        pub trait Encode {
+            fn len(&self) -> usize;
+        }
+        impl<T: serde::Serialize> Encode for T {
+            fn len(&self) -> usize {
+                postcard::to_allocvec(self).unwrap().len()
+            }
+        }
     }
 
     #[test]

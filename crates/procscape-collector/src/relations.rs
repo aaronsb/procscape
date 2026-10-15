@@ -448,7 +448,11 @@ pub fn pair(processes: &[Holdings<'_>], unix: &[UnixSocket], tables: &[Vec<Row>]
 
     let Builder { mut paired, ports } = builder;
     for (id, ports) in ports {
-        paired.ends.entry(id).or_default().set_ports(ports);
+        paired
+            .ends
+            .entry(id)
+            .or_default()
+            .set_ports(ports, usize::MAX);
     }
     paired
 }
