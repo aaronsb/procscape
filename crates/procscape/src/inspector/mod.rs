@@ -46,8 +46,10 @@ const LEADER_WIDTH: f32 = 1.5;
 const LEADER_ALPHA: f32 = 0.9;
 /// The dot on the anchor, in points.
 const DOT_RADIUS: f32 = 3.0;
-/// A hidden hairline's dashes and gaps, in points.
-const DASH_PT: (f32, f32) = (4.0, 3.0);
+/// A hidden hairline's dashes, in points.
+const DASH_PT: f32 = 4.0;
+/// The gaps between a hidden hairline's dashes, in points.
+const DASH_GAP_PT: f32 = 3.0;
 /// The arrowhead's length, in points.
 const ARROW_PT: f32 = 9.0;
 /// How far short of the anchor a ray may meet a tower for the anchor to count as hidden: a
@@ -389,7 +391,10 @@ fn hairline(
     match sight {
         Sight::In(_) if hidden => {
             painter.extend(egui::Shape::dashed_line(
-                &path, stroke, DASH_PT.0, DASH_PT.1,
+                &path,
+                stroke,
+                DASH_PT,
+                DASH_GAP_PT,
             ));
             painter.circle_stroke(pos(at), DOT_RADIUS, stroke);
         }
