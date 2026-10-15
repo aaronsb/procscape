@@ -16,7 +16,12 @@ observable:
 agent:
   name: claude-code
   model: claude-opus-5-5
-status: proposed
+considered:
+  - operator: aaronsb
+    said: "1. Conceal should be a simplified non revealing view so yes non conceal shows everything 2. That's fine. I believe conceal won't be my default mode"
+    via: session reply to ADR-401's two probes
+    covers: [shielded, own agents]
+status: accepted
 date: 2026-10-14
 deciders:
   - aaronsb
