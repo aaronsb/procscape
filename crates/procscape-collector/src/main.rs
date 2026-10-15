@@ -6,6 +6,7 @@ mod fds;
 mod maps;
 mod nettables;
 mod procfs;
+mod relation_table;
 mod relations;
 mod scan;
 mod server;

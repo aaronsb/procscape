@@ -209,6 +209,9 @@ pub struct Observed {
     pub maps: MapsRead,
     /// Descriptors, on a relations scan's tick only.
     pub fds: Option<(FdRead, FdCounts)>,
+    /// The addresses an exec replaces, as `stat` gave them; a change means descriptors
+    /// read before it belong to another program.
+    pub exec: [u64; 5],
 }
 
 /// A relations scan in progress, shared by the reader threads (ADR-200 decision 6).
@@ -243,14 +246,15 @@ pub struct Buffers {
 }
 
 /// Reads at most `limit` bytes into `buf`; returns whether the file was longer.
-pub fn read_into(path: &str, buf: &mut Vec<u8>, limit: usize) -> io::Result<bool> {
+fn read_into(path: &str, buf: &mut Vec<u8>, limit: usize) -> io::Result<bool> {
     read_file(File::open(path)?, buf, limit)
 }
 
 /// [`read_into`] for a file already open.
-fn read_file(file: File, buf: &mut Vec<u8>, limit: usize) -> io::Result<bool> {
+pub fn read_file(file: File, buf: &mut Vec<u8>, limit: usize) -> io::Result<bool> {
     buf.clear();
-    file.take(limit as u64 + 1).read_to_end(buf)?;
+    file.take((limit as u64).saturating_add(1))
+        .read_to_end(buf)?;
     let longer = buf.len() > limit;
     buf.truncate(limit);
     Ok(longer)
@@ -359,6 +363,7 @@ pub fn read_process(
         },
         maps,
         fds,
+        exec: stat.exec,
     })
 }
 

@@ -1,0 +1,732 @@
+//! The state's tick against this host and against fixtures.
+
+use procscape_protocol::{Ends, RelationKind};
+
+use super::*;
+
+#[test]
+fn should_see_this_process_and_then_report_only_changes() {
+    let mut state = State::new(2, false);
+    let first = state.tick();
+    let me = std::process::id();
+    let mine = first
+        .added
+        .iter()
+        .find(|p| p.info.id.pid == me)
+        .expect("this process");
+    // Other test threads map memory meanwhile, so a read can tear; a torn read leaves the
+    // map as it was (empty for a newcomer) and the next tick reads it again.
+    assert!(matches!(mine.maps, MapState::Regions(_) | MapState::Empty));
+    assert_eq!((first.base, first.seq), (0, 1));
+    assert!(!first.new_paths.is_empty());
+
+    let second = state.tick();
+    assert_eq!((second.base, second.seq), (1, 2));
+    assert!(
+        second.added.iter().all(|p| p.info.id.pid != me),
+        "a known process is not re-added"
+    );
+    assert!(
+        second.added.len() < first.added.len() / 2,
+        "most processes are already known"
+    );
+    let mapped = (0..10).any(|_| {
+        let found = state
+            .snapshot()
+            .processes
+            .into_iter()
+            .any(|p| p.info.id.pid == me && matches!(p.maps, MapState::Regions(_)));
+        if !found {
+            state.tick();
+        }
+        found
+    });
+    assert!(mapped, "this process's map is read within a few ticks");
+}
+
+#[test]
+fn should_snapshot_every_known_process_with_parents_resolved() {
+    let mut state = State::new(2, false);
+    state.tick();
+    let snap = state.snapshot();
+    assert_eq!(snap.seq, 1);
+    let me = snap
+        .processes
+        .iter()
+        .find(|p| p.info.id.pid == std::process::id())
+        .unwrap();
+    let parent = me.info.parent.expect("the test runner's parent is visible");
+    assert!(snap.processes.iter().any(|p| p.info.id == parent));
+}
+
+const GOOD: &[u8] = b"7f0000001000-7f0000002000 r--p 00000000 00:00 0\n";
+const TORN: &[u8] = b"\
+7f0000002000-7f0000004000 rw-p 00000000 00:00 0
+7f0000001000-7f0000003000 rw-p 00000000 00:00 0
+";
+
+/// A process wholly `reader`'s.
+fn identity(reader: Reader) -> Identity {
+    Identity {
+        uids: [reader.uid; 4],
+        gids: [reader.gid; 4],
+        capabilities: 0,
+        owner: reader.uid,
+        user_ns: reader.user_ns,
+    }
+}
+
+fn observed(raw: &[u8], hash: u64) -> Observed {
+    Observed {
+        info: ProcessInfo {
+            id: ProcessId {
+                pid: 4242,
+                start_ticks: 7,
+            },
+            parent: None,
+            name: "busy".into(),
+            cmdline: Vec::new(),
+            uid: 0,
+            euid: 0,
+        },
+        identity: Some(identity(Reader {
+            uid: 0,
+            gid: 0,
+            user_ns: 1,
+        })),
+        identity_stable: true,
+        ppid: 0,
+        stats: ProcessStats::default(),
+        maps: MapsRead::Changed {
+            hash,
+            raw: raw.to_vec(),
+        },
+        fds: None,
+        exec: [0; 5],
+    }
+}
+
+fn empty_delta() -> Delta {
+    Delta::empty(0, 0)
+}
+
+#[test]
+fn should_keep_the_last_map_through_torn_reads_until_the_tearing_lasts() {
+    let mut state = State::new(1, false);
+    let id = observed(GOOD, 1).info.id;
+    let absorb = |state: &mut State, raw: &[u8], hash: u64| {
+        let mut delta = empty_delta();
+        state.absorb(observed(raw, hash), None, true, &mut delta);
+        delta
+    };
+    let first = absorb(&mut state, GOOD, 1);
+    assert!(matches!(first.added[0].maps, MapState::Regions(_)));
+
+    // Torn reads below the limit change nothing and send nothing.
+    for hash in 2..=u64::from(TORN_LIMIT) {
+        let delta = absorb(&mut state, TORN, hash);
+        assert!(delta.maps.is_empty(), "a torn read sends no change");
+        assert!(matches!(state.entries[&id].maps, MapState::Regions(_)));
+        assert_eq!(
+            state.entries[&id].maps_hash,
+            Some(1),
+            "the good map's hash stays"
+        );
+    }
+    // One more and the map is reported unreadable, with no address in the reason.
+    let delta = absorb(&mut state, TORN, 99);
+    assert_eq!(delta.maps.len(), 1);
+    assert_eq!(
+        state.entries[&id].maps,
+        MapState::Unreadable(TORN_REASON.into())
+    );
+    // A good read, even of the very bytes seen before, brings the map back.
+    let delta = absorb(&mut state, GOOD, 1);
+    assert_eq!(delta.maps.len(), 1);
+    assert!(matches!(state.entries[&id].maps, MapState::Regions(_)));
+    assert_eq!(state.entries[&id].torn_streak, 0);
+}
+
+/// Two regions with a gap between them, so a plain shift and a concealed map differ.
+const GAPPED: &[u8] = b"\
+7f0000001000-7f0000002000 r--p 00000000 00:00 0
+7f0000005000-7f0000006000 rw-p 00000000 00:00 0
+";
+const GAPPED_ABSOLUTE: [(u64, u64); 2] = [
+    (0x7f00_0000_1000, 0x7f00_0000_2000),
+    (0x7f00_0000_5000, 0x7f00_0000_6000),
+];
+const GAPPED_CONCEALED: [(u64, u64); 2] = [(0, 0x1000), (0x2000, 0x3000)];
+
+/// The stored map's region spans; empty without regions.
+fn spans(state: &State, id: ProcessId) -> Vec<(u64, u64)> {
+    match &state.entries[&id].maps {
+        MapState::Regions(Regions(r)) => r.iter().map(|r| (r.start, r.end)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The `GAPPED` process with effective uid `euid`, its identity read stably.
+fn gapped(state: &State, maps: MapsRead, euid: u32) -> Observed {
+    let mut own = identity(state.reader);
+    (own.uids[1], own.owner) = (euid, euid);
+    as_identity(maps, own)
+}
+
+/// The `GAPPED` process running as `identity`, read stably.
+fn as_identity(maps: MapsRead, identity: Identity) -> Observed {
+    let mut o = observed(GAPPED, 1);
+    (o.info.uid, o.info.euid) = (identity.uids[0], identity.uids[1]);
+    (o.identity, o.maps) = (Some(identity), maps);
+    o
+}
+
+fn changed() -> MapsRead {
+    MapsRead::Changed {
+        hash: 1,
+        raw: GAPPED.to_vec(),
+    }
+}
+
+#[test]
+fn should_send_another_users_map_raw_by_default() {
+    let mut state = State::new(1, false);
+    let other = gapped(&state, changed(), state.reader.uid.wrapping_add(1));
+    let id = other.info.id;
+    state.absorb(other, None, true, &mut empty_delta());
+    assert_eq!(spans(&state, id), GAPPED_ABSOLUTE);
+}
+
+#[test]
+fn should_conceal_a_known_map_when_its_process_becomes_another_users() {
+    let mut state = State::new(1, true);
+    let me = state.reader.uid;
+    let first = gapped(&state, changed(), me);
+    let id = first.info.id;
+    state.absorb(first, None, true, &mut empty_delta());
+    assert_eq!(spans(&state, id), GAPPED_ABSOLUTE, "own map is absolute");
+
+    // A setuid exec: same map bytes, a new effective user.
+    let setuid = gapped(&state, MapsRead::Same, me.wrapping_add(1));
+    let mut delta = empty_delta();
+    state.absorb(setuid, None, true, &mut delta);
+    assert_eq!(delta.maps.len(), 1, "the concealed map is sent");
+    assert_eq!(spans(&state, id), GAPPED_CONCEALED);
+}
+
+#[test]
+fn should_read_absolute_addresses_again_when_a_process_returns_to_this_user() {
+    let mut state = State::new(1, true);
+    let me = state.reader.uid;
+    let other = gapped(&state, changed(), me.wrapping_add(1));
+    let id = other.info.id;
+    state.absorb(other, None, true, &mut empty_delta());
+    assert_eq!(spans(&state, id), GAPPED_CONCEALED);
+
+    // Back to this user with unchanged bytes: the stored map stays concealed, and its
+    // hash is forgotten so the next read is parsed again.
+    state.absorb(
+        gapped(&state, MapsRead::Same, me),
+        None,
+        true,
+        &mut empty_delta(),
+    );
+    assert_eq!(spans(&state, id), GAPPED_CONCEALED);
+    assert!(state.entries[&id].concealed);
+    assert_eq!(state.entries[&id].maps_hash, None);
+
+    state.absorb(
+        gapped(&state, changed(), me),
+        None,
+        true,
+        &mut empty_delta(),
+    );
+    assert_eq!(spans(&state, id), GAPPED_ABSOLUTE);
+    assert!(!state.entries[&id].concealed);
+}
+
+#[test]
+fn should_conceal_a_map_read_while_the_process_changed_identity() {
+    let mut state = State::new(1, true);
+    let mut torn_identity = gapped(&state, changed(), state.reader.uid);
+    torn_identity.identity_stable = false;
+    let id = torn_identity.info.id;
+    state.absorb(torn_identity, None, true, &mut empty_delta());
+    assert_eq!(spans(&state, id), GAPPED_CONCEALED);
+}
+
+#[test]
+fn should_conceal_a_same_user_process_the_kernel_shields() {
+    let mut state = State::new(1, true);
+    if state.reader.uid == 0 {
+        eprintln!("skipped: as root, uid 0 stands for another user here");
+        return;
+    }
+    let own = identity(state.reader);
+    let shielded = [
+        (
+            "setgid",
+            Identity {
+                gids: [state.reader.gid, 5, 5, 5],
+                ..own
+            },
+        ),
+        (
+            "a saved uid",
+            Identity {
+                uids: [state.reader.uid, state.reader.uid, 0, state.reader.uid],
+                ..own
+            },
+        ),
+        ("not dumpable", Identity { owner: 0, ..own }),
+        (
+            "holding capabilities",
+            Identity {
+                capabilities: 1 << 35,
+                ..own
+            },
+        ),
+        (
+            "in another user namespace",
+            Identity {
+                user_ns: own.user_ns.wrapping_add(1),
+                ..own
+            },
+        ),
+    ];
+    for (pid, (what, identity)) in (1..).zip(shielded) {
+        let mut o = as_identity(changed(), identity);
+        o.info.id.pid = pid;
+        state.absorb(o, None, true, &mut empty_delta());
+        let id = ProcessId {
+            pid,
+            start_ticks: 7,
+        };
+        assert_eq!(spans(&state, id), GAPPED_CONCEALED, "{what}");
+    }
+    let o = as_identity(changed(), own);
+    let id = o.info.id;
+    state.absorb(o, None, true, &mut empty_delta());
+    assert_eq!(spans(&state, id), GAPPED_ABSOLUTE, "wholly this user's");
+}
+
+#[test]
+fn should_mark_a_process_started_between_scans_not_yet_read() {
+    let mut state = State::new(1, false);
+    let mut delta = empty_delta();
+    state.absorb(observed(GOOD, 1), None, false, &mut delta);
+    let id = observed(GOOD, 1).info.id;
+    assert_eq!(delta.ends, [(id, Ends::not_yet_read())]);
+    assert_eq!(state.snapshot().ends, [(id, Ends::not_yet_read())]);
+
+    // On a scan tick the scan itself reads it; nothing is sent ahead of it.
+    let mut state = State::new(1, false);
+    let mut delta = empty_delta();
+    state.absorb(observed(GOOD, 1), None, true, &mut delta);
+    assert!(delta.ends.is_empty());
+}
+
+#[test]
+fn should_keep_a_skipped_process_for_the_next_scan_and_resume_there() {
+    let me = std::process::id();
+    let mut state = State::new(2, false);
+    // No budget: every process with a descriptor is skipped.
+    state.limits.fds_per_scan = 0;
+    state.tick();
+    let scan = state.report.scan.clone().expect("the first tick scans");
+    assert!(scan.skipped > 0);
+    assert_ne!(state.resume, 0, "the next scan starts at the first skipped");
+    let mine = |state: &State| {
+        state
+            .entries
+            .iter()
+            .find(|(id, _)| id.pid == me)
+            .map(|(_, e)| (e.fds, e.descriptors.is_some()))
+    };
+    assert_eq!(mine(&state), Some((FdState::NotYetRead, false)));
+
+    state.limits = Limits {
+        fds_per_process: 2,
+        ..Limits::default()
+    };
+    state.tick();
+    assert_eq!(mine(&state), Some((FdState::Cut, true)), "cut at 2");
+    assert_eq!(
+        state.resume, 0,
+        "nothing skipped: the next scan starts over"
+    );
+
+    state.limits.fds_per_scan = 0;
+    state.tick();
+    assert_eq!(
+        mine(&state),
+        Some((FdState::Cut, true)),
+        "a skipped process keeps its last descriptors"
+    );
+}
+
+#[test]
+fn should_scan_relations_on_every_kth_tick_only() {
+    let mut state = State::new(2, false).scan_every(3);
+    let scanned: Vec<bool> = (0..4)
+        .map(|_| {
+            state.tick();
+            state.report.scan.is_some()
+        })
+        .collect();
+    assert_eq!(scanned, [true, false, false, true]);
+}
+
+/// Kills its children when dropped, so a failed assertion leaves no `sleep` behind.
+struct Children(Vec<std::process::Child>);
+
+impl Drop for Children {
+    fn drop(&mut self) {
+        for child in &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// `sleep 600 | cat`, with a unix socket pair joining the two as well: sleep's stdin
+/// and cat's stdout. Read unprivileged, the scan finds both relations.
+#[test]
+fn should_find_the_pipe_and_unix_relations_between_two_children() {
+    use std::{
+        os::{fd::OwnedFd, unix::net::UnixStream},
+        process::{Command, Stdio},
+    };
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let mut sleep = Command::new("sleep")
+        .arg("600")
+        .stdin(Stdio::from(OwnedFd::from(ours)))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pipe = sleep.stdout.take().unwrap();
+    let mut children = Children(vec![sleep]);
+    let cat = Command::new("cat")
+        .stdin(Stdio::from(pipe))
+        .stdout(Stdio::from(OwnedFd::from(theirs)))
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let (sleep_pid, cat_pid) = (children.0[0].id(), cat.id());
+    children.0.push(cat);
+
+    let mut state = State::new(2, false);
+    state.tick();
+    let relations = state.relations();
+    let between = |kind| {
+        relations
+            .iter()
+            .find(|r| r.kind == kind && [r.a.pid, r.b.pid].contains(&cat_pid))
+            .copied()
+    };
+    let pipe = between(RelationKind::Pipe).expect("the pipe");
+    assert_eq!(
+        (pipe.a.pid, pipe.b.pid),
+        (sleep_pid, cat_pid),
+        "writer first"
+    );
+    assert_eq!((pipe.count, pipe.candidate), (1, false));
+
+    let scan = state.report.scan.clone().unwrap();
+    if let Some(e) = scan.unix_error {
+        eprintln!("skipped the unix relation: sock_diag unavailable here: {e}");
+        return;
+    }
+    let unix = between(RelationKind::Unix).expect("the socket pair");
+    let mut ends = [unix.a.pid, unix.b.pid];
+    ends.sort_unstable();
+    let mut expected = [sleep_pid, cat_pid];
+    expected.sort_unstable();
+    assert_eq!(ends, expected);
+    assert_eq!(unix.count, 1);
+    assert!(unix.a < unix.b, "the lower identity first");
+}
+
+/// Process `pid` with `sockets`, wholly this user's when `own`, its descriptors read on
+/// this tick when `read`.
+fn holder(state: &State, pid: u32, own: bool, sockets: &[u64], read: bool) -> Observed {
+    let mut identity = identity(state.reader);
+    if !own {
+        identity.uids = [state.reader.uid.wrapping_add(1); 4];
+        identity.owner = identity.uids[0];
+    }
+    let mut o = observed(GOOD, 1);
+    o.info.id = ProcessId {
+        pid,
+        start_ticks: u64::from(pid),
+    };
+    (o.info.uid, o.info.euid) = (identity.uids[0], identity.uids[0]);
+    o.identity = Some(identity);
+    o.maps = MapsRead::Empty;
+    o.fds = read.then(|| {
+        let descriptors = Descriptors {
+            sockets: sockets.to_vec(),
+            netns: Some(1),
+            ..Descriptors::default()
+        };
+        (FdRead::Read(descriptors), crate::fds::FdCounts::default())
+    });
+    o
+}
+
+fn id(pid: u32) -> ProcessId {
+    ProcessId {
+        pid,
+        start_ticks: u64::from(pid),
+    }
+}
+
+/// A unix dump: 10 and 11 connected, 12 and 13 listening.
+fn dump(_: &std::collections::BTreeMap<u64, Vec<u32>>, _: &mut ScanReport) -> Sources {
+    let socket = |inode, peer, listening| crate::sockdiag::UnixSocket {
+        inode,
+        peer,
+        listening,
+    };
+    Sources {
+        unix: vec![
+            socket(10, Some(11), false),
+            socket(11, Some(10), false),
+            socket(12, None, true),
+            socket(13, None, true),
+        ],
+        tables: Vec::new(),
+    }
+}
+
+fn unix_key(a: u32, b: u32) -> procscape_protocol::RelationKey {
+    procscape_protocol::RelationKey {
+        a: id(a),
+        b: id(b),
+        kind: RelationKind::Unix,
+    }
+}
+
+#[test]
+fn should_end_an_exited_processs_relations_in_the_delta_that_reports_the_exit() {
+    let mut state = State::new(1, false);
+    let first = vec![
+        holder(&state, 1, true, &[10], true),
+        holder(&state, 2, true, &[11, 12], true),
+    ];
+    state.advance(first, true, 0.0, dump);
+    assert_eq!(state.relations().len(), 1);
+
+    // Process 2 exits between scans.
+    let delta = state.advance(
+        vec![holder(&state, 1, true, &[10], false)],
+        false,
+        0.0,
+        dump,
+    );
+    assert_eq!(delta.exited, [id(2)]);
+    assert_eq!(delta.relations_ended, [unix_key(1, 2)]);
+    assert!(state.relations().is_empty());
+    assert!(state.snapshot().ends.is_empty(), "its ends went with it");
+}
+
+#[test]
+fn should_withhold_a_process_the_tick_it_stops_being_the_users_own() {
+    let mut state = State::new(1, true);
+    let first = vec![
+        holder(&state, 1, true, &[10], true),
+        holder(&state, 2, true, &[11, 12], true),
+    ];
+    state.advance(first, true, 0.0, dump);
+    assert_eq!(state.relations().len(), 1);
+    assert_eq!(state.ends_of(id(2)).listening.unix, 1);
+
+    // A setuid exec between scans: process 2 is another user's now.
+    let second = vec![
+        holder(&state, 1, true, &[10], false),
+        holder(&state, 2, false, &[11, 12], false),
+    ];
+    let delta = state.advance(second, false, 0.0, dump);
+    assert_eq!(delta.relations_ended, [unix_key(1, 2)]);
+    assert_eq!(delta.ends, [(id(2), Ends::default())]);
+}
+
+#[test]
+fn should_send_nothing_of_another_users_process_from_a_concealed_scan() {
+    let mut state = State::new(1, true);
+    let mut other = holder(&state, 3, false, &[11, 13], true);
+    // Cut, so even its descriptor state would say something if it were sent.
+    if let Some((FdRead::Read(d), _)) = &mut other.fds {
+        d.cut = true;
+    }
+    let delta = state.advance(
+        vec![holder(&state, 1, true, &[10], true), other],
+        true,
+        0.0,
+        dump,
+    );
+    assert!(delta.relations.is_empty(), "{:?}", delta.relations);
+    assert!(
+        delta.ends.iter().all(|(p, _)| *p == id(1)),
+        "{:?}",
+        delta.ends
+    );
+    assert_eq!(
+        state.ends_of(id(1)).unpaired.unix,
+        1,
+        "its peer is held by no process the user may see"
+    );
+
+    // Without --conceal the same scan sends the relation and the other's ends.
+    let mut open = State::new(1, false);
+    let mut other = holder(&open, 3, false, &[11, 13], true);
+    if let Some((FdRead::Read(d), _)) = &mut other.fds {
+        d.cut = true;
+    }
+    let delta = open.advance(
+        vec![holder(&open, 1, true, &[10], true), other],
+        true,
+        0.0,
+        dump,
+    );
+    assert_eq!(delta.relations.len(), 1);
+    assert!(delta.ends.iter().any(|(p, _)| *p == id(3)));
+}
+
+#[test]
+fn should_say_a_process_that_becomes_the_users_own_between_scans_is_not_yet_read() {
+    let mut state = State::new(1, true);
+    state.advance(vec![holder(&state, 2, false, &[12], true)], true, 0.0, dump);
+    assert!(state.ends_of(id(2)).is_empty());
+    let delta = state.advance(
+        vec![holder(&state, 2, true, &[12], false)],
+        false,
+        0.0,
+        dump,
+    );
+    assert_eq!(delta.ends, [(id(2), Ends::not_yet_read())]);
+}
+
+#[test]
+fn should_drop_descriptors_read_before_an_exec() {
+    let mut state = State::new(1, false);
+    state.advance(vec![holder(&state, 1, true, &[10], true)], true, 0.0, dump);
+    assert!(state.entries[&id(1)].descriptors.is_some());
+    let mut execed = holder(&state, 1, true, &[10], false);
+    execed.exec = [1, 2, 3, 4, 5];
+    state.advance(vec![execed], false, 0.0, dump);
+    let entry = &state.entries[&id(1)];
+    assert_eq!(
+        (entry.fds, entry.descriptors.is_some()),
+        (FdState::NotYetRead, false)
+    );
+}
+
+#[test]
+fn should_drop_the_oldest_stored_descriptors_past_the_cap() {
+    let mut state = State::new(1, false);
+    state.limits.stored = 3;
+    state.advance(
+        vec![holder(&state, 1, true, &[20, 21], true)],
+        true,
+        0.0,
+        dump,
+    );
+    // Process 1 is skipped by the next scan's budget; process 2 is read afresh.
+    let mut skipped = holder(&state, 1, true, &[20, 21], true);
+    skipped.fds = Some((FdRead::Skipped, crate::fds::FdCounts::default()));
+    let delta = state.advance(
+        vec![skipped, holder(&state, 2, true, &[22, 23], true)],
+        true,
+        0.0,
+        dump,
+    );
+    assert_eq!(state.report.scan.as_ref().unwrap().dropped, 1);
+    assert_eq!(
+        state.entries[&id(1)].fds,
+        FdState::NotYetRead,
+        "the older set went"
+    );
+    assert!(state.entries[&id(2)].descriptors.is_some());
+    assert!(delta.ends.contains(&(id(1), Ends::not_yet_read())));
+}
+
+/// Every inode in `inodes`, in each form an encoding could carry it, is absent from
+/// `bytes`. The forms are four bytes or more, so a chance match in a few kilobytes is
+/// about one in a million per needle.
+fn assert_no_inode(bytes: &[u8], inodes: &[u64], what: &str) {
+    let varint = |mut n: u64| {
+        let mut out = Vec::new();
+        loop {
+            let byte = u8::try_from(n & 0x7f).unwrap();
+            n >>= 7;
+            if n == 0 {
+                out.push(byte);
+                return out;
+            }
+            out.push(byte | 0x80);
+        }
+    };
+    let low = |n: u64| n & 0xffff_ffff;
+    for &inode in inodes {
+        let mut needles = vec![
+            inode.to_le_bytes().to_vec(),
+            inode.to_be_bytes().to_vec(),
+            u32::try_from(low(inode)).unwrap().to_le_bytes().to_vec(),
+            u32::try_from(low(inode)).unwrap().to_be_bytes().to_vec(),
+        ];
+        needles.extend(
+            [varint(inode), varint(low(inode))]
+                .into_iter()
+                .filter(|v| v.len() >= 3),
+        );
+        for needle in needles {
+            assert!(
+                !bytes.windows(needle.len()).any(|w| w == needle),
+                "{what}: inode {inode} leaked as {needle:?}"
+            );
+        }
+    }
+}
+
+/// Real frames, from a real tick and snapshot, carry none of the inodes of a pipe and a
+/// socket pair this test holds, with and without --conceal. Only the relations and ends
+/// are scanned: a map's regions carry inodes by design (SPEC §3).
+#[test]
+fn should_send_no_inode_of_a_real_scans_objects() {
+    use std::os::unix::net::UnixStream;
+    let (reader, writer) = std::io::pipe().unwrap();
+    let (a, b) = UnixStream::pair().unwrap();
+    let inodes: Vec<u64> = [
+        rustix::fs::fstat(&reader).unwrap().st_ino,
+        rustix::fs::fstat(&a).unwrap().st_ino,
+        rustix::fs::fstat(&b).unwrap().st_ino,
+    ]
+    .into();
+    for conceal in [false, true] {
+        let mut state = State::new(2, conceal);
+        let delta = state.tick();
+        let snapshot = state.snapshot();
+        let frames = [
+            procscape_protocol::ServerFrame::Snapshot(Snapshot {
+                paths: Vec::new(),
+                processes: Vec::new(),
+                ..snapshot
+            }),
+            procscape_protocol::ServerFrame::Delta(Delta {
+                relations: delta.relations,
+                relations_ended: delta.relations_ended,
+                ends: delta.ends,
+                ..Delta::empty(delta.base, delta.captured_at_ms)
+            }),
+        ];
+        for frame in frames {
+            let mut bytes = Vec::new();
+            procscape_protocol::framing::write_frame(&mut bytes, &frame, &mut Vec::new()).unwrap();
+            assert!(bytes.len() > 16, "the frame carries relations or ends");
+            assert_no_inode(&bytes, &inodes, &format!("conceal {conceal}"));
+        }
+    }
+    drop((reader, writer, a, b));
+}

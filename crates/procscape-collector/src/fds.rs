@@ -1,15 +1,20 @@
 //! Reads a process's descriptor table for its sockets and pipe ends (ADR-200 decision 1).
 //!
-//! Each `/proc/PID/fd/N` link is followed by `stat`, which gives the object's type and
-//! identity; the link's text is never parsed and no path is kept. A FIFO's `fdinfo` gives
-//! its access mode, which says whether the end reads or writes.
+//! Each `/proc/PID/fd/N` link is read with `readlink`, which makes no call into the file's
+//! filesystem. The kernel names a socket `socket:[N]` and an anonymous pipe `pipe:[N]`,
+//! and it gives every file with a path an absolute one, starting with `/`; a file named
+//! `socket:[1]` therefore reads as `/its/dir/socket:[1]` and cannot pass for a socket. Only
+//! a link with a path can be a named FIFO, and only it is followed, by `statx` for type and
+//! inode with `AT_STATX_DONT_SYNC` so a network or FUSE filesystem answers from the inode
+//! the kernel holds. A path is never kept. A FIFO's `fdinfo` gives its access mode, which
+//! says whether the end reads or writes.
 //!
-//! The `stat` is a `statx` for type and inode only, with `AT_STATX_DONT_SYNC`: a descriptor
-//! on a network or FUSE filesystem is then answered from the inode the kernel holds, not by
-//! the filesystem. Without it, one process's descriptors on a slow sftp mount took seconds
-//! each to follow, and a hung or hostile FUSE server could stall the scan for good.
+//! Following every link by `stat` waited on the filesystem: on this host one process's
+//! descriptors on an sftp FUSE mount took up to 5 s each, and a hung or hostile mount, or
+//! an NFS, CIFS or 9p one that revalidates anyway, could stall the scan for good.
 
 use std::{
+    ffi::{CStr, CString},
     fs::File,
     io::Read,
     os::unix::fs::MetadataExt,
@@ -17,7 +22,7 @@ use std::{
     time::Instant,
 };
 
-use rustix::fs::{AtFlags, FileType, StatxFlags};
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, StatxFlags};
 
 /// Most descriptors read per process, about twelve times the most seen (ADR-200 decision 6).
 pub const MAX_FDS_PER_PROCESS: usize = 16_384;
@@ -25,6 +30,9 @@ pub const MAX_FDS_PER_PROCESS: usize = 16_384;
 pub const MAX_FDS_PER_SCAN: usize = 262_144;
 /// Most bytes read from one `fdinfo` file; `flags` is on its second line.
 const MAX_FDINFO: u64 = 4096;
+/// The device an anonymous pipe is keyed by, which no named FIFO's device can be: every
+/// anonymous pipe lives on the one pipefs, so its inode alone names it.
+pub const ANON_PIPE_DEV: u64 = u64::MAX;
 
 /// A pipe or FIFO, by device and inode.
 pub type FifoId = (u64, u64);
@@ -53,6 +61,13 @@ pub struct Descriptors {
     pub netns: Option<u64>,
 }
 
+impl Descriptors {
+    /// How many objects it holds, the size it adds to pairing's input.
+    pub fn len(&self) -> usize {
+        self.sockets.len() + self.fifos.len()
+    }
+}
+
 /// The outcome of reading one process's descriptors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FdRead {
@@ -69,10 +84,14 @@ pub enum FdRead {
 /// Figures from one read, for `--dump` and `-v`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FdCounts {
-    /// Descriptors followed.
+    /// Descriptor links read.
     pub descriptors: usize,
+    /// Links with a path followed by `statx`.
+    pub followed: usize,
     /// `fdinfo` files read.
     pub fdinfo: usize,
+    /// Sockets refused for an inode past `u32::MAX`, which the unix dump cannot name.
+    pub refused: usize,
     /// Time spent, nanoseconds.
     pub nanos: u64,
 }
@@ -86,6 +105,11 @@ impl Budget {
         Self(AtomicUsize::new(n))
     }
 
+    /// Descriptors left.
+    pub fn left(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+
     /// Takes `n` descriptors if that many are left. A process refused empties the budget,
     /// so every process after it waits for the next scan as well and the scan stops at
     /// one place.
@@ -97,6 +121,41 @@ impl Budget {
             })
             .unwrap_or(0);
         before >= n
+    }
+}
+
+/// What a descriptor link's text says it is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Link {
+    /// `socket:[N]`.
+    Socket(u64),
+    /// `pipe:[N]`, an anonymous pipe.
+    Pipe(u64),
+    /// An absolute path: a file, a directory, a device or a named FIFO.
+    Path,
+    /// Anything else the kernel names: `anon_inode:...`, `net:[N]` and the like.
+    Other,
+}
+
+/// The number between `prefix[` and `]`, the whole text.
+fn bracketed(text: &[u8], prefix: &[u8]) -> Option<u64> {
+    let digits = text.strip_prefix(prefix)?.strip_suffix(b"]")?;
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(digits).ok()?.parse().ok()
+}
+
+/// Classifies a descriptor link's text without touching any filesystem.
+pub fn classify_link(text: &[u8]) -> Link {
+    if text.first() == Some(&b'/') {
+        Link::Path
+    } else if let Some(inode) = bracketed(text, b"socket:[") {
+        Link::Socket(inode)
+    } else if let Some(inode) = bracketed(text, b"pipe:[") {
+        Link::Pipe(inode)
+    } else {
+        Link::Other
     }
 }
 
@@ -155,15 +214,49 @@ pub fn read_descriptors(
     (read, counts)
 }
 
+fn open_dir(path: &str) -> Option<rustix::fd::OwnedFd> {
+    rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()
+}
+
+/// A FIFO end's access mode from its `fdinfo`, the directory opened on first use.
+fn fifo_access(
+    pid: u32,
+    fdinfo: &std::cell::OnceCell<Option<rustix::fd::OwnedFd>>,
+    name: &CStr,
+    text: &mut Vec<u8>,
+) -> Option<(bool, bool)> {
+    let dir = fdinfo
+        .get_or_init(|| open_dir(&format!("/proc/{pid}/fdinfo")))
+        .as_ref()?;
+    let fd = rustix::fs::openat(dir, name, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()).ok()?;
+    text.clear();
+    File::from(fd).take(MAX_FDINFO).read_to_end(text).ok()?;
+    parse_fdinfo_access(text)
+}
+
 fn read_table(pid: u32, per_process: usize, budget: &Budget, counts: &mut FdCounts) -> FdRead {
-    let dir = format!("/proc/{pid}/fd");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    // Nothing is listed once the scan's budget is spent, and a listing never runs past
+    // what the budget could still grant.
+    let left = budget.left();
+    if left == 0 {
+        return FdRead::Skipped;
+    }
+    let Some(dir) = open_dir(&format!("/proc/{pid}/fd")) else {
         return FdRead::Unreadable;
     };
-    let mut names: Vec<_> = entries
-        .flatten()
-        .map(|e| e.file_name())
-        .take(per_process.saturating_add(1))
+    let Ok(listing) = Dir::read_from(&dir) else {
+        return FdRead::Unreadable;
+    };
+    let mut names: Vec<CString> = listing
+        .map_while(Result::ok)
+        .map(|e| e.file_name().to_owned())
+        .filter(|n| n.as_bytes() != b"." && n.as_bytes() != b"..")
+        .take(per_process.min(left).saturating_add(1))
         .collect();
     let cut = names.len() > per_process;
     names.truncate(per_process);
@@ -172,38 +265,49 @@ fn read_table(pid: u32, per_process: usize, budget: &Budget, counts: &mut FdCoun
     }
     let mut sockets = Vec::new();
     let mut fifos = Vec::new();
-    let mut path = String::new();
+    let fdinfo = std::cell::OnceCell::new();
     let mut text = Vec::new();
+    let mut link = Vec::new();
     for name in &names {
-        let Some(name) = name.to_str() else { continue };
-        path.clear();
-        path.push_str(&dir);
-        path.push('/');
-        path.push_str(name);
-        // Closed since it was listed, or its link not followable: nothing to keep.
-        let Ok(st) = rustix::fs::statx(
-            rustix::fs::CWD,
-            path.as_str(),
-            AtFlags::STATX_DONT_SYNC,
-            StatxFlags::TYPE | StatxFlags::INO,
-        ) else {
+        // Closed since it was listed: nothing to keep.
+        let Ok(target) = rustix::fs::readlinkat(&dir, name.as_c_str(), std::mem::take(&mut link))
+        else {
             continue;
         };
         counts.descriptors += 1;
-        let kind = FileType::from_raw_mode(st.stx_mode.into());
-        if kind == FileType::Socket {
-            sockets.push(st.stx_ino);
-        } else if kind == FileType::Fifo {
-            counts.fdinfo += 1;
-            text.clear();
-            let access = File::open(format!("/proc/{pid}/fdinfo/{name}"))
-                .and_then(|f| f.take(MAX_FDINFO).read_to_end(&mut text))
+        let object = match classify_link(target.as_bytes()) {
+            Link::Socket(inode) if inode > u64::from(u32::MAX) => {
+                counts.refused += 1;
+                None
+            }
+            Link::Socket(inode) => {
+                sockets.push(inode);
+                None
+            }
+            Link::Pipe(inode) => Some((ANON_PIPE_DEV, inode)),
+            Link::Path => {
+                counts.followed += 1;
+                rustix::fs::statx(
+                    &dir,
+                    name.as_c_str(),
+                    AtFlags::STATX_DONT_SYNC,
+                    StatxFlags::TYPE | StatxFlags::INO,
+                )
                 .ok()
-                .and_then(|_| parse_fdinfo_access(&text));
-            if let Some((reads, writes)) = access {
-                let dev = u64::from(st.stx_dev_major) << 32 | u64::from(st.stx_dev_minor);
+                .filter(|st| FileType::from_raw_mode(st.stx_mode.into()) == FileType::Fifo)
+                .map(|st| {
+                    let dev = u64::from(st.stx_dev_major) << 32 | u64::from(st.stx_dev_minor);
+                    (dev, st.stx_ino)
+                })
+            }
+            Link::Other => None,
+        };
+        link = target.into_bytes();
+        if let Some(object) = object {
+            counts.fdinfo += 1;
+            if let Some((reads, writes)) = fifo_access(pid, &fdinfo, name, &mut text) {
                 fifos.push(FifoEnd {
-                    object: (dev, st.stx_ino),
+                    object,
                     reads,
                     writes,
                 });
@@ -268,6 +372,62 @@ mod tests {
     }
 
     #[test]
+    fn should_classify_links_by_the_kernels_own_names_only() {
+        assert_eq!(classify_link(b"socket:[123]"), Link::Socket(123));
+        assert_eq!(classify_link(b"pipe:[77]"), Link::Pipe(77));
+        assert_eq!(classify_link(b"/dev/null"), Link::Path);
+        assert_eq!(
+            classify_link(b"/tmp/socket:[1]"),
+            Link::Path,
+            "a file so named"
+        );
+        assert_eq!(classify_link(b"/memfd:x (deleted)"), Link::Path);
+        for other in [
+            &b"anon_inode:[eventfd]"[..],
+            b"anon_inode:inotify",
+            b"net:[4026531840]",
+            b"socket:[]",
+            b"socket:[12",
+            b"socket:[1]x",
+            b"socket:[-1]",
+            b"socket:[+1]",
+            b"socket:[99999999999999999999999]",
+            b"pipe:[ 1]",
+            b"",
+            b"\xff",
+        ] {
+            assert_eq!(classify_link(other), Link::Other, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn should_not_take_a_file_named_like_a_socket_for_one() {
+        let dir = std::env::temp_dir().join(format!("procscape-forge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let forged = dir.join("socket:[1]");
+        let file = File::create(&forged).unwrap();
+        let link = std::fs::read_link(format!(
+            "/proc/self/fd/{}",
+            std::os::fd::AsRawFd::as_raw_fd(&file)
+        ))
+        .unwrap();
+        assert!(link.as_os_str().as_encoded_bytes().starts_with(b"/"));
+        assert_eq!(
+            classify_link(link.as_os_str().as_encoded_bytes()),
+            Link::Path
+        );
+        let budget = Budget::new(usize::MAX);
+        let (FdRead::Read(d), _) =
+            read_descriptors(std::process::id(), false, MAX_FDS_PER_PROCESS, &budget)
+        else {
+            panic!("readable");
+        };
+        assert!(!d.sockets.contains(&1), "the forged name is no socket");
+        drop(file);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn should_merge_a_processs_descriptors_on_one_pipe() {
         let end = |object, reads, writes| FifoEnd {
             object: (0, object),
@@ -306,10 +466,16 @@ mod tests {
     }
 
     #[test]
-    fn should_skip_a_process_past_the_scan_budget() {
+    fn should_skip_a_process_past_the_scan_budget_without_listing_it() {
         let budget = Budget::new(0);
+        let (read, counts) = read_descriptors(std::process::id(), false, 100, &budget);
+        assert_eq!(read, FdRead::Skipped);
+        assert_eq!(counts.descriptors, 0);
+        // A budget smaller than the table refuses it after listing at most one more.
+        let budget = Budget::new(2);
         let (read, _) = read_descriptors(std::process::id(), false, 100, &budget);
         assert_eq!(read, FdRead::Skipped);
+        assert_eq!(budget.left(), 0);
     }
 
     #[test]
@@ -328,9 +494,43 @@ mod tests {
         let end = d
             .fifos
             .iter()
-            .find(|f| f.object.1 == pipe)
-            .expect("the pipe");
+            .find(|f| f.object == (ANON_PIPE_DEV, pipe))
+            .expect("the pipe, keyed as an anonymous one");
         assert!(end.reads && end.writes, "this process holds both ends");
         drop((reader, writer));
+    }
+
+    #[test]
+    fn should_key_a_named_fifo_by_its_device_and_inode() {
+        let dir = std::env::temp_dir().join(format!("procscape-fifo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fifo");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &path,
+            FileType::Fifo,
+            Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+        // Read and write, so opening it does not wait for a peer.
+        let fifo = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let st =
+            rustix::fs::statx(rustix::fs::CWD, &path, AtFlags::empty(), StatxFlags::INO).unwrap();
+        let dev = u64::from(st.stx_dev_major) << 32 | u64::from(st.stx_dev_minor);
+        let budget = Budget::new(usize::MAX);
+        let (FdRead::Read(d), _) =
+            read_descriptors(std::process::id(), false, MAX_FDS_PER_PROCESS, &budget)
+        else {
+            panic!("readable");
+        };
+        let end = d.fifos.iter().find(|f| f.object == (dev, st.stx_ino));
+        assert!(end.is_some_and(|e| e.reads && e.writes), "{:?}", d.fifos);
+        drop(fifo);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

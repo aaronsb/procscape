@@ -1,0 +1,229 @@
+//! The relations and ends as last sent to viewers (ADR-200 decision 8): what a snapshot
+//! carries, and the base each delta's relation changes are taken from.
+
+use std::collections::HashMap;
+
+use procscape_protocol::{Delta, Ends, ProcessId, Relation, RelationKey};
+
+/// The relations and ends as last sent (ADR-200 decision 8). A scan replaces them; between
+/// scans they change only by removal, so every relation always joins two processes the
+/// viewer holds.
+#[derive(Debug, Default)]
+pub struct Table {
+    relations: HashMap<RelationKey, Relation>,
+    /// Only ends with something to say; any other process's are the default.
+    ends: HashMap<ProcessId, Ends>,
+}
+
+impl Table {
+    /// Ends every relation of a process that is `gone` (exited) or `withheld` (under
+    /// `--conceal`, no longer the user's own), in this tick's delta. A gone process's ends
+    /// go with it unsent; a withheld one's are cleared.
+    pub fn remove(
+        &mut self,
+        gone: impl Fn(ProcessId) -> bool,
+        withheld: impl Fn(ProcessId) -> bool,
+        delta: &mut Delta,
+    ) {
+        let off = |p| gone(p) || withheld(p);
+        self.relations.retain(|key, _| {
+            let ended = off(key.a) || off(key.b);
+            if ended {
+                delta.relations_ended.push(*key);
+            }
+            !ended
+        });
+        self.ends.retain(|&id, _| {
+            if gone(id) {
+                return false;
+            }
+            let cleared = withheld(id);
+            if cleared {
+                delta.ends.push((id, Ends::default()));
+            }
+            !cleared
+        });
+        delta.relations_ended.sort_unstable();
+    }
+
+    /// A process started since the last scan: its descriptors are not yet read.
+    pub fn started(&mut self, id: ProcessId, delta: &mut Delta) {
+        let ends = Ends::not_yet_read();
+        delta.ends.push((id, ends.clone()));
+        self.ends.insert(id, ends);
+    }
+
+    /// Replaces the table with a scan's findings, sending what changed: relations new or
+    /// changed, the keys of those that ended, and each process's ends that differ.
+    pub fn replace(
+        &mut self,
+        relations: HashMap<RelationKey, Relation>,
+        ends: impl IntoIterator<Item = (ProcessId, Ends)>,
+        delta: &mut Delta,
+    ) {
+        for (key, r) in &relations {
+            if self.relations.get(key) != Some(r) {
+                delta.relations.push(*r);
+            }
+        }
+        let ended = self.relations.keys().filter(|k| !relations.contains_key(k));
+        delta.relations_ended.extend(ended);
+        self.relations = relations;
+        for (id, new) in ends {
+            let old = self.ends.get(&id);
+            if old.map_or(!new.is_empty(), |old| *old != new) {
+                delta.ends.push((id, new.clone()));
+            }
+            if new.is_empty() {
+                self.ends.remove(&id);
+            } else {
+                self.ends.insert(id, new);
+            }
+        }
+        delta.relations.sort_unstable_by_key(Relation::key);
+        delta.relations_ended.sort_unstable();
+        delta.ends.sort_unstable_by_key(|(id, _)| *id);
+    }
+
+    /// Every relation, sorted by key.
+    pub fn relations(&self) -> Vec<Relation> {
+        let mut out: Vec<Relation> = self.relations.values().copied().collect();
+        out.sort_unstable_by_key(Relation::key);
+        out
+    }
+
+    /// Every process's ends that say something, sorted by identity.
+    pub fn ends(&self) -> Vec<(ProcessId, Ends)> {
+        let mut out: Vec<(ProcessId, Ends)> =
+            self.ends.iter().map(|(id, e)| (*id, e.clone())).collect();
+        out.sort_unstable_by_key(|(id, _)| *id);
+        out
+    }
+
+    /// The ends sent for `id`.
+    pub fn ends_of(&self, id: ProcessId) -> Ends {
+        self.ends.get(&id).cloned().unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use procscape_protocol::RelationKind;
+
+    use super::*;
+
+    fn id(n: u32) -> ProcessId {
+        ProcessId {
+            pid: n,
+            start_ticks: u64::from(n),
+        }
+    }
+
+    fn relation(a: u32, b: u32, kind: RelationKind, count: u32) -> Relation {
+        Relation {
+            a: id(a),
+            b: id(b),
+            kind,
+            count,
+            candidate: false,
+        }
+    }
+
+    fn table(relations: &[Relation], ends: &[(u32, Ends)]) -> Table {
+        let mut table = Table::default();
+        table.replace(
+            relations.iter().map(|r| (r.key(), *r)).collect(),
+            ends.iter().map(|(n, e)| (id(*n), e.clone())),
+            &mut Delta::empty(0, 0),
+        );
+        table
+    }
+
+    fn listening(n: u32) -> Ends {
+        Ends {
+            listening: procscape_protocol::Listening { unix: n, inet: 0 },
+            ..Ends::default()
+        }
+    }
+
+    #[test]
+    fn should_end_an_exited_processs_relations_in_the_tick_it_exits() {
+        let unix = relation(1, 2, RelationKind::Unix, 1);
+        let pipe = relation(3, 1, RelationKind::Pipe, 1);
+        let kept = relation(3, 4, RelationKind::Pipe, 1);
+        let mut table = table(&[unix, pipe, kept], &[(1, listening(1)), (3, listening(2))]);
+        let mut delta = Delta::empty(0, 0);
+        table.remove(|p| p == id(1), |_| false, &mut delta);
+        assert_eq!(delta.relations_ended, {
+            let mut keys = vec![unix.key(), pipe.key()];
+            keys.sort_unstable();
+            keys
+        });
+        assert!(delta.ends.is_empty(), "an exited process's ends go unsent");
+        assert_eq!(table.relations(), [kept]);
+        assert_eq!(table.ends(), [(id(3), listening(2))]);
+    }
+
+    #[test]
+    fn should_withhold_a_process_that_stops_being_the_users_own_at_once() {
+        let unix = relation(1, 2, RelationKind::Unix, 1);
+        let mut table = table(&[unix], &[(2, listening(1))]);
+        let mut delta = Delta::empty(0, 0);
+        table.remove(|_| false, |p| p == id(2), &mut delta);
+        assert_eq!(delta.relations_ended, [unix.key()]);
+        assert_eq!(
+            delta.ends,
+            [(id(2), Ends::default())],
+            "its ends are cleared"
+        );
+        assert!(table.relations().is_empty() && table.ends().is_empty());
+    }
+
+    #[test]
+    fn should_send_only_what_a_scan_changed() {
+        let same = relation(1, 2, RelationKind::Unix, 1);
+        let growing = relation(1, 3, RelationKind::Unix, 1);
+        let ending = relation(2, 3, RelationKind::Shared, 1);
+        let mut table = table(
+            &[same, growing, ending],
+            &[(1, listening(1)), (2, listening(1))],
+        );
+        let grown = Relation {
+            count: 2,
+            ..growing
+        };
+        let fresh = relation(4, 1, RelationKind::Pipe, 1);
+        let relations = [same, grown, fresh].map(|r| (r.key(), r)).into();
+        let mut delta = Delta::empty(0, 0);
+        table.replace(
+            relations,
+            [
+                (id(1), listening(1)),
+                (id(2), Ends::default()),
+                (id(3), Ends::not_yet_read()),
+            ],
+            &mut delta,
+        );
+        let mut changed = vec![grown, fresh];
+        changed.sort_unstable_by_key(Relation::key);
+        assert_eq!(delta.relations, changed);
+        assert_eq!(delta.relations_ended, [ending.key()]);
+        assert_eq!(
+            delta.ends,
+            [(id(2), Ends::default()), (id(3), Ends::not_yet_read())]
+        );
+        assert_eq!(table.ends().len(), 2, "an empty one is dropped");
+    }
+
+    #[test]
+    fn should_say_a_started_process_is_not_yet_read() {
+        let mut table = Table::default();
+        let mut delta = Delta::empty(0, 0);
+        table.started(id(7), &mut delta);
+        assert_eq!(delta.ends, [(id(7), Ends::not_yet_read())]);
+        assert_eq!(
+            table.ends_of(id(7)).fds,
+            procscape_protocol::FdState::NotYetRead
+        );
+    }
+}

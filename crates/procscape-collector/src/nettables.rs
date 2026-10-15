@@ -192,6 +192,17 @@ pub fn parse_table(proto: PortProto, text: &[u8]) -> Vec<Row> {
         .collect()
 }
 
+/// One network namespace's four tables as a scan read them.
+#[derive(Clone, Debug, Default)]
+pub struct NsTables {
+    /// Inode of the namespace.
+    pub netns: u64,
+    /// Every row parsed.
+    pub rows: Vec<Row>,
+    /// A table was cut at its limit, or left unread when the scan's table bytes ran out.
+    pub cut: bool,
+}
+
 /// The four tables, each with its file name under `/proc/PID/net/`.
 pub const TABLES: [(PortProto, &str); 4] = [
     (PortProto::Tcp, "tcp"),

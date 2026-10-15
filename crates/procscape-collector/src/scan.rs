@@ -2,22 +2,26 @@
 //! scan, where a scan cut short resumes, each network namespace's tables, and the figures
 //! `--dump` and `-v` report.
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    fmt,
-    time::Instant,
-};
+use std::{collections::BTreeMap, fmt, fs::File, time::Instant};
 
-use procscape_protocol::{Delta, Ends, ProcessId, Relation, RelationKey, RelationKind};
+use procscape_protocol::{Ends, Relation, RelationKind};
+use rustix::fs::{AtFlags, Mode, OFlags, StatxFlags};
 
 use crate::{
     fds::{FdCounts, FdRead},
-    nettables::{self, Row},
+    nettables::{self, NsTables},
     procfs,
 };
 
-/// Most bytes read from one `/proc/PID/net` table, as for maps; a longer table is dropped.
+/// Most bytes read from one `/proc/PID/net` table, as for maps; a longer table is read to
+/// its last whole row within the limit and its namespace marked cut.
 pub const MAX_TABLE_BYTES: usize = procfs::MAX_MAPS_BYTES;
+/// Most table bytes a scan reads across every namespace: twice one table's limit, and
+/// about 130 times the 242 KB measured for 18 namespaces with privilege.
+pub const MAX_TABLE_BYTES_PER_SCAN: usize = 2 * MAX_TABLE_BYTES;
+/// Most network namespaces a scan reads tables for: about seven times the 18 measured
+/// with privilege. Each costs about 2 ms; the processes of the rest are unplaced.
+pub const MAX_NAMESPACES: usize = 128;
 
 /// Relations are scanned on every k-th tick: `relations_interval` over `interval`, rounded
 /// up, at least 1. A quotient within a millionth of a whole number counts as that number,
@@ -56,62 +60,123 @@ pub fn resume_from(skipped: impl IntoIterator<Item = u32>, resume: u32) -> u32 {
 /// Figures from reading every namespace's tables.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TableStats {
-    /// Namespaces read.
+    /// Namespaces whose tables were read.
     pub namespaces: usize,
+    /// Of those, namespaces with a table cut at a limit.
+    pub cut: usize,
+    /// Namespaces no process's tables could be read for, or past [`MAX_NAMESPACES`].
+    pub unread: usize,
     /// Tables read.
     pub files: usize,
     /// Bytes read.
     pub bytes: usize,
     /// Rows parsed.
     pub rows: usize,
-    /// Tables that could not be read or were over [`MAX_TABLE_BYTES`].
-    pub failures: usize,
 }
 
-/// Reads the four tables of each network namespace once, from the first of its processes
-/// whose tables can be read. Returns one list of rows per namespace.
-pub fn read_tables(namespaces: &BTreeMap<u64, Vec<u32>>) -> (Vec<Vec<Row>>, TableStats) {
+/// The inode of the network namespace of the process `dir` is the `/proc` directory of.
+fn netns_of(dir: &rustix::fd::OwnedFd) -> Option<u64> {
+    rustix::fs::statx(dir, "ns/net", AtFlags::empty(), StatxFlags::INO)
+        .ok()
+        .map(|st| st.stx_ino)
+}
+
+/// Reads `name` under `dir` into `buf`, at most `limit` bytes; a longer table is cut at
+/// its last whole row. Returns whether it was cut, or `None` if it could not be read.
+fn read_table(
+    dir: &rustix::fd::OwnedFd,
+    name: &str,
+    buf: &mut Vec<u8>,
+    limit: usize,
+) -> Option<bool> {
+    let fd = rustix::fs::openat(
+        dir,
+        format!("net/{name}"),
+        OFlags::RDONLY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let longer = procfs::read_file(File::from(fd), buf, limit).ok()?;
+    if longer {
+        let whole = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        buf.truncate(whole);
+    }
+    Some(longer)
+}
+
+/// Reads the four tables of namespace `netns` from `pid`, through its `/proc` directory,
+/// checking before and after that the directory still belongs to a process of that
+/// namespace: an exited pid fails to open, a reused pid is a new directory.
+fn read_namespace(
+    netns: u64,
+    pid: u32,
+    buf: &mut Vec<u8>,
+    budget: &mut usize,
+    stats: &mut TableStats,
+) -> Option<NsTables> {
+    let dir = rustix::fs::open(
+        format!("/proc/{pid}"),
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    if netns_of(&dir) != Some(netns) {
+        return None;
+    }
+    let mut tables = NsTables {
+        netns,
+        ..NsTables::default()
+    };
+    let (mut files, mut bytes, mut any) = (0, 0, false);
+    for (proto, name) in nettables::TABLES {
+        let limit = MAX_TABLE_BYTES.min(*budget);
+        if limit == 0 {
+            tables.cut = true;
+            break;
+        }
+        let Some(cut) = read_table(&dir, name, buf, limit) else {
+            continue;
+        };
+        any = true;
+        tables.cut |= cut;
+        files += 1;
+        bytes += buf.len();
+        *budget -= buf.len();
+        tables.rows.extend(nettables::parse_table(proto, buf));
+    }
+    if !any || netns_of(&dir) != Some(netns) {
+        return None;
+    }
+    stats.files += files;
+    stats.bytes += bytes;
+    Some(tables)
+}
+
+/// Reads each network namespace's four tables once, from the first of its processes
+/// whose tables can be read: the namespaces with the most processes first, at most
+/// [`MAX_NAMESPACES`] of them and [`MAX_TABLE_BYTES_PER_SCAN`] bytes in all.
+pub fn read_tables(namespaces: &BTreeMap<u64, Vec<u32>>) -> (Vec<NsTables>, TableStats) {
+    let mut order: Vec<(&u64, &Vec<u32>)> = namespaces.iter().collect();
+    order.sort_by_key(|(ns, pids)| (std::cmp::Reverse(pids.len()), **ns));
     let mut stats = TableStats::default();
+    let mut budget = MAX_TABLE_BYTES_PER_SCAN;
     let mut buf = Vec::new();
-    let mut out = Vec::with_capacity(namespaces.len());
-    for pids in namespaces.values() {
-        let mut read = None;
-        for &pid in pids {
-            let mut rows = Vec::new();
-            let mut failures = 0;
-            let mut any = false;
-            for (proto, name) in nettables::TABLES {
-                match procfs::read_into(
-                    &format!("/proc/{pid}/net/{name}"),
-                    &mut buf,
-                    MAX_TABLE_BYTES,
-                ) {
-                    Ok(false) => {
-                        any = true;
-                        stats.files += 1;
-                        stats.bytes += buf.len();
-                        rows.extend(nettables::parse_table(proto, &buf));
-                    }
-                    Ok(true) => {
-                        any = true;
-                        failures += 1;
-                    }
-                    Err(_) => failures += 1,
-                }
-            }
-            if any {
-                stats.failures += failures;
-                read = Some(rows);
-                break;
-            }
-        }
-        if let Some(rows) = read {
-            stats.namespaces += 1;
-            stats.rows += rows.len();
-            out.push(rows);
-        } else {
-            stats.failures += nettables::TABLES.len();
-        }
+    let mut out = Vec::new();
+    for (&netns, pids) in order {
+        let read = (out.len() < MAX_NAMESPACES)
+            .then(|| {
+                pids.iter()
+                    .find_map(|&pid| read_namespace(netns, pid, &mut buf, &mut budget, &mut stats))
+            })
+            .flatten();
+        let Some(tables) = read else {
+            stats.unread += 1;
+            continue;
+        };
+        stats.namespaces += 1;
+        stats.cut += usize::from(tables.cut);
+        stats.rows += tables.rows.len();
+        out.push(tables);
     }
     (out, stats)
 }
@@ -121,116 +186,19 @@ pub fn ms(since: Instant) -> f64 {
     since.elapsed().as_secs_f64() * 1e3
 }
 
-/// The relations and ends as last sent (ADR-200 decision 8). A scan replaces them; between
-/// scans they change only by removal, so every relation always joins two processes the
-/// viewer holds.
-#[derive(Debug, Default)]
-pub struct Table {
-    relations: HashMap<RelationKey, Relation>,
-    /// Only ends with something to say; any other process's are the default.
-    ends: HashMap<ProcessId, Ends>,
-}
-
-impl Table {
-    /// Ends every relation of a process that is `gone` (exited) or `withheld` (under
-    /// `--conceal`, no longer the user's own), in this tick's delta. A gone process's ends
-    /// go with it unsent; a withheld one's are cleared.
-    pub fn remove(
-        &mut self,
-        gone: impl Fn(ProcessId) -> bool,
-        withheld: impl Fn(ProcessId) -> bool,
-        delta: &mut Delta,
-    ) {
-        let off = |p| gone(p) || withheld(p);
-        self.relations.retain(|key, _| {
-            let ended = off(key.a) || off(key.b);
-            if ended {
-                delta.relations_ended.push(*key);
-            }
-            !ended
-        });
-        self.ends.retain(|&id, _| {
-            if gone(id) {
-                return false;
-            }
-            let cleared = withheld(id);
-            if cleared {
-                delta.ends.push((id, Ends::default()));
-            }
-            !cleared
-        });
-        delta.relations_ended.sort_unstable();
-    }
-
-    /// A process started since the last scan: its descriptors are not yet read.
-    pub fn started(&mut self, id: ProcessId, delta: &mut Delta) {
-        let ends = Ends::not_yet_read();
-        delta.ends.push((id, ends.clone()));
-        self.ends.insert(id, ends);
-    }
-
-    /// Replaces the table with a scan's findings, sending what changed: relations new or
-    /// changed, the keys of those that ended, and each process's ends that differ.
-    pub fn replace(
-        &mut self,
-        relations: HashMap<RelationKey, Relation>,
-        ends: impl IntoIterator<Item = (ProcessId, Ends)>,
-        delta: &mut Delta,
-    ) {
-        for (key, r) in &relations {
-            if self.relations.get(key) != Some(r) {
-                delta.relations.push(*r);
-            }
-        }
-        let ended = self.relations.keys().filter(|k| !relations.contains_key(k));
-        delta.relations_ended.extend(ended);
-        self.relations = relations;
-        for (id, new) in ends {
-            let old = self.ends.get(&id);
-            if old.map_or(!new.is_empty(), |old| *old != new) {
-                delta.ends.push((id, new.clone()));
-            }
-            if new.is_empty() {
-                self.ends.remove(&id);
-            } else {
-                self.ends.insert(id, new);
-            }
-        }
-        delta.relations.sort_unstable_by_key(Relation::key);
-        delta.relations_ended.sort_unstable();
-        delta.ends.sort_unstable_by_key(|(id, _)| *id);
-    }
-
-    /// Every relation, sorted by key.
-    pub fn relations(&self) -> Vec<Relation> {
-        let mut out: Vec<Relation> = self.relations.values().copied().collect();
-        out.sort_unstable_by_key(Relation::key);
-        out
-    }
-
-    /// Every process's ends that say something, sorted by identity.
-    pub fn ends(&self) -> Vec<(ProcessId, Ends)> {
-        let mut out: Vec<(ProcessId, Ends)> =
-            self.ends.iter().map(|(id, e)| (*id, e.clone())).collect();
-        out.sort_unstable_by_key(|(id, _)| *id);
-        out
-    }
-
-    /// The ends sent for `id`.
-    pub fn ends_of(&self, id: ProcessId) -> Ends {
-        self.ends.get(&id).cloned().unwrap_or_default()
-    }
-}
-
 /// What a relations scan read and found, for `--dump` and `-v`.
 #[derive(Clone, Debug, Default)]
 pub struct ScanReport {
     /// Reader time spent listing and following descriptors, summed over threads, ms.
     pub fd_ms: f64,
-    /// Descriptors followed.
+    /// Descriptor links read.
     pub descriptors: usize,
+    /// Links with a path followed by `statx`.
+    pub followed: usize,
     /// `fdinfo` files read.
     pub fdinfo: usize,
+    /// Sockets refused for an inode past `u32::MAX`.
+    pub refused: usize,
     /// Processes whose descriptors were read whole.
     pub read: usize,
     /// Processes cut at the per-process limit.
@@ -243,6 +211,9 @@ pub struct ScanReport {
     pub kernel_threads: usize,
     /// Processes read whose network namespace could not be.
     pub netns_unreadable: usize,
+    /// Processes whose stored descriptors were dropped: too old a set past the cap on
+    /// stored descriptors, or read under an identity the process no longer has.
+    pub dropped: usize,
     /// Time for the `sock_diag` dump, ms.
     pub unix_ms: f64,
     /// Unix sockets in the dump.
@@ -257,7 +228,17 @@ pub struct ScanReport {
     pub tables: TableStats,
     /// Time pairing, from the readings to the relation table, ms.
     pub pair_ms: f64,
-    /// Relations by kind, in [`RelationKind::ALL`] order.
+    /// Operations pairing spent.
+    pub pair_ops: u64,
+    /// Pairing ran out of operations; the last scan's relations and ends stand.
+    pub pair_cut: bool,
+    /// The most relations one process had of each kind, before the caps.
+    pub busiest: [usize; 4],
+    /// Relations the caps left out.
+    pub left_out: usize,
+    /// The cap on relations in all was reached.
+    pub relations_cut: bool,
+    /// Relations sent, by kind, in [`RelationKind::ALL`] order.
     pub relations: [usize; 4],
     /// Relations marked candidate.
     pub candidates: usize,
@@ -274,7 +255,9 @@ impl ScanReport {
         let ms = counts.nanos as f64 / 1e6;
         self.fd_ms += ms;
         self.descriptors += counts.descriptors;
+        self.followed += counts.followed;
         self.fdinfo += counts.fdinfo;
+        self.refused += counts.refused;
         match read {
             FdRead::Read(d) => {
                 self.read += usize::from(!d.cut);
@@ -290,12 +273,14 @@ impl ScanReport {
     /// One line for `-v`.
     pub fn summary(&self) -> String {
         format!(
-            "relations scan: {} relations ({} candidate) · {} descriptors · {} unreadable, {} skipped · {:.1} ms",
+            "relations scan: {} relations ({} candidate) · {} descriptors · {} unreadable, {} skipped · {} pairing ops{} · {:.1} ms",
             self.relations.iter().sum::<usize>(),
             self.candidates,
             self.descriptors,
             self.unreadable,
             self.skipped,
+            self.pair_ops,
+            if self.pair_cut { " (cut)" } else { "" },
             self.total_ms()
         )
     }
@@ -320,6 +305,7 @@ impl ScanReport {
             t.unpaired.pipe += e.unpaired.pipe;
             t.unpaired.inet += e.unpaired.inet;
             t.unplaced += e.unplaced;
+            t.relations_left += e.relations_left;
             self.ports += e.ports.len() + e.ports_left as usize;
         }
     }
@@ -337,6 +323,11 @@ impl fmt::Display for ScanReport {
             .zip(self.relations)
             .map(|(k, n)| format!("{} {n}", k.label()))
             .collect();
+        let busiest: Vec<String> = RelationKind::ALL
+            .iter()
+            .zip(self.busiest)
+            .map(|(k, n)| format!("{} {n}", k.label()))
+            .collect();
         let e = &self.ends;
         writeln!(
             f,
@@ -344,6 +335,17 @@ impl fmt::Display for ScanReport {
             self.relations.iter().sum::<usize>(),
             self.candidates,
             kinds.join(" · ")
+        )?;
+        writeln!(
+            f,
+            "  busiest process per kind: {} · left out by the caps {}{}",
+            busiest.join(" · "),
+            self.left_out,
+            if self.relations_cut {
+                " (total cap reached)"
+            } else {
+                ""
+            }
         )?;
         writeln!(
             f,
@@ -359,14 +361,17 @@ impl fmt::Display for ScanReport {
         )?;
         writeln!(
             f,
-            "  descriptors: {} processes read, {} cut, {} unreadable, {} skipped, {} kernel threads · {} followed, {} fdinfo · netns unreadable {}",
+            "  descriptors: {} processes read, {} cut, {} unreadable, {} skipped, {} kernel threads, {} dropped · {} links, {} followed, {} fdinfo, {} refused · netns unreadable {}",
             self.read,
             self.cut,
             self.unreadable,
             self.skipped,
             self.kernel_threads,
+            self.dropped,
             self.descriptors,
+            self.followed,
             self.fdinfo,
+            self.refused,
             self.netns_unreadable
         )?;
         let cut = if self.unix_cut { ", cut" } else { "" };
@@ -376,20 +381,27 @@ impl fmt::Display for ScanReport {
         );
         writeln!(
             f,
-            "  unix dump: {unix} · tables: {} namespaces, {} files, {} KiB, {} rows, {} failures",
+            "  unix dump: {unix} · tables: {} namespaces ({} cut, {} unread), {} files, {} KiB, {} rows",
             self.tables.namespaces,
+            self.tables.cut,
+            self.tables.unread,
             self.tables.files,
             self.tables.bytes >> 10,
-            self.tables.rows,
-            self.tables.failures
+            self.tables.rows
         )?;
         write!(
             f,
-            "  time: descriptors {:.1} ms (reader time) · unix dump {:.1} ms · tables {:.1} ms · pairing {:.1} ms · total {:.1} ms",
+            "  time: descriptors {:.1} ms (reader time) · unix dump {:.1} ms · tables {:.1} ms · pairing {:.1} ms, {} ops{} · total {:.1} ms",
             self.fd_ms,
             self.unix_ms,
             self.tables_ms,
             self.pair_ms,
+            self.pair_ops,
+            if self.pair_cut {
+                " (cut: last relations kept)"
+            } else {
+                ""
+            },
             self.total_ms()
         )
     }
@@ -422,128 +434,45 @@ mod tests {
         assert_eq!(resume_from([], 10), 0, "nothing skipped: start over");
     }
 
-    fn id(n: u32) -> ProcessId {
-        ProcessId {
-            pid: n,
-            start_ticks: u64::from(n),
-        }
-    }
-
-    fn relation(a: u32, b: u32, kind: RelationKind, count: u32) -> Relation {
-        Relation {
-            a: id(a),
-            b: id(b),
-            kind,
-            count,
-            candidate: false,
-        }
-    }
-
-    fn table(relations: &[Relation], ends: &[(u32, Ends)]) -> Table {
-        let mut table = Table::default();
-        table.replace(
-            relations.iter().map(|r| (r.key(), *r)).collect(),
-            ends.iter().map(|(n, e)| (id(*n), e.clone())),
-            &mut Delta::empty(0, 0),
-        );
-        table
-    }
-
-    fn listening(n: u32) -> Ends {
-        Ends {
-            listening: procscape_protocol::Listening { unix: n, inet: 0 },
-            ..Ends::default()
-        }
-    }
-
-    #[test]
-    fn should_end_an_exited_processs_relations_in_the_tick_it_exits() {
-        let unix = relation(1, 2, RelationKind::Unix, 1);
-        let pipe = relation(3, 1, RelationKind::Pipe, 1);
-        let kept = relation(3, 4, RelationKind::Pipe, 1);
-        let mut table = table(&[unix, pipe, kept], &[(1, listening(1)), (3, listening(2))]);
-        let mut delta = Delta::empty(0, 0);
-        table.remove(|p| p == id(1), |_| false, &mut delta);
-        assert_eq!(delta.relations_ended, {
-            let mut keys = vec![unix.key(), pipe.key()];
-            keys.sort_unstable();
-            keys
-        });
-        assert!(delta.ends.is_empty(), "an exited process's ends go unsent");
-        assert_eq!(table.relations(), [kept]);
-        assert_eq!(table.ends(), [(id(3), listening(2))]);
-    }
-
-    #[test]
-    fn should_withhold_a_process_that_stops_being_the_users_own_at_once() {
-        let unix = relation(1, 2, RelationKind::Unix, 1);
-        let mut table = table(&[unix], &[(2, listening(1))]);
-        let mut delta = Delta::empty(0, 0);
-        table.remove(|_| false, |p| p == id(2), &mut delta);
-        assert_eq!(delta.relations_ended, [unix.key()]);
-        assert_eq!(
-            delta.ends,
-            [(id(2), Ends::default())],
-            "its ends are cleared"
-        );
-        assert!(table.relations().is_empty() && table.ends().is_empty());
-    }
-
-    #[test]
-    fn should_send_only_what_a_scan_changed() {
-        let same = relation(1, 2, RelationKind::Unix, 1);
-        let growing = relation(1, 3, RelationKind::Unix, 1);
-        let ending = relation(2, 3, RelationKind::Shared, 1);
-        let mut table = table(
-            &[same, growing, ending],
-            &[(1, listening(1)), (2, listening(1))],
-        );
-        let grown = Relation {
-            count: 2,
-            ..growing
-        };
-        let fresh = relation(4, 1, RelationKind::Pipe, 1);
-        let relations = [same, grown, fresh].map(|r| (r.key(), r)).into();
-        let mut delta = Delta::empty(0, 0);
-        table.replace(
-            relations,
-            [
-                (id(1), listening(1)),
-                (id(2), Ends::default()),
-                (id(3), Ends::not_yet_read()),
-            ],
-            &mut delta,
-        );
-        let mut changed = vec![grown, fresh];
-        changed.sort_unstable_by_key(Relation::key);
-        assert_eq!(delta.relations, changed);
-        assert_eq!(delta.relations_ended, [ending.key()]);
-        assert_eq!(
-            delta.ends,
-            [(id(2), Ends::default()), (id(3), Ends::not_yet_read())]
-        );
-        assert_eq!(table.ends().len(), 2, "an empty one is dropped");
-    }
-
-    #[test]
-    fn should_say_a_started_process_is_not_yet_read() {
-        let mut table = Table::default();
-        let mut delta = Delta::empty(0, 0);
-        table.started(id(7), &mut delta);
-        assert_eq!(delta.ends, [(id(7), Ends::not_yet_read())]);
-        assert_eq!(
-            table.ends_of(id(7)).fds,
-            procscape_protocol::FdState::NotYetRead
-        );
+    fn my_netns() -> u64 {
+        crate::fds::read_netns(std::process::id()).unwrap()
     }
 
     #[test]
     fn should_read_this_namespaces_tables_once() {
         let me = std::process::id();
-        let namespaces = BTreeMap::from([(1, vec![u32::MAX, me])]);
+        let namespaces = BTreeMap::from([(my_netns(), vec![u32::MAX, me])]);
         let (tables, stats) = read_tables(&namespaces);
         assert_eq!(tables.len(), 1);
         assert_eq!(stats.namespaces, 1);
         assert!(stats.files >= 1, "the first pid is gone; the second reads");
+        assert!(!tables[0].cut);
+    }
+
+    #[test]
+    fn should_not_read_a_namespace_through_a_process_of_another() {
+        let namespaces = BTreeMap::from([(my_netns() ^ 1, vec![std::process::id()])]);
+        let (tables, stats) = read_tables(&namespaces);
+        assert!(tables.is_empty(), "this process is in another namespace");
+        assert_eq!(stats.unread, 1);
+    }
+
+    #[test]
+    fn should_cut_a_table_at_its_last_whole_row() {
+        let me = std::process::id();
+        let dir = rustix::fs::open(
+            format!("/proc/{me}"),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .unwrap();
+        let mut buf = Vec::new();
+        let whole = read_table(&dir, "tcp", &mut buf, usize::MAX).unwrap();
+        assert!(!whole);
+        let full = buf.clone();
+        let first_row = full.iter().position(|&b| b == b'\n').unwrap() + 1;
+        let cut = read_table(&dir, "tcp", &mut buf, first_row + 5).unwrap();
+        assert!(cut, "longer than the limit");
+        assert_eq!(buf, full[..first_row], "only whole rows are kept");
     }
 }
