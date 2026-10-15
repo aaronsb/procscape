@@ -2,8 +2,9 @@
 //! logical pixels with y down, as pure geometry.
 //!
 //! A floating panel stands [`GAP_PX`] beside its object's outline on screen, on the side
-//! with the most room for it, and keeps that side while the side still holds it, so orbiting
-//! moves the panel with its object without flipping it from side to side. It stays
+//! with the most room for it, and keeps that side while the side still passes the test that
+//! chose it, so orbiting moves the panel with its object without flipping it from side to
+//! side. It stays
 //! [`EDGE_PX`] inside the window and off its object, or where the object fills the view, off
 //! its anchor. A docked panel stands at the window's top right. An
 //! anchor off the window, or behind the camera, is replaced by the point on the window's edge
@@ -137,27 +138,34 @@ fn room(object: Rect, size: Vec2, inner: Rect, on: Side) -> f32 {
     }
 }
 
-/// Where a floating panel of `size` stands for `spot` in `view`, and on which side: `held`,
-/// the side it stood on last, while that side still keeps it off the object; otherwise the
-/// side with the most room that does. Always inside the window; where no side keeps it off
-/// the object, as when the object fills the view, it keeps off the anchor.
+/// Where a floating panel of `size` stands for `spot` in `view`, and on which side. A side
+/// must keep the panel off the object; where no side does, as when the object fills the
+/// view, off the anchor; where none does even that, any side will do. `held`, the side it
+/// stood on last, is kept while it passes that same test, so a close object nudged a few
+/// pixels does not swing the panel across it; otherwise the side with the most room that
+/// passes is taken. Always inside the window.
 #[must_use]
 pub fn place(spot: Spot, size: Vec2, view: Rect, land: f32, held: Option<Side>) -> (Rect, Side) {
     let inner = view.inflate(-EDGE_PX);
     let at = |side: Side| inside(beside(spot, size, side, land), inner);
     let clear = |rect: Rect, of: Rect| rect.intersect(of.inflate(CLEAR_PX)).is_empty();
     let anchor = Rect::from_center_size(spot.anchor, Vec2::ZERO);
+    // What a side must keep off: the object if any side can, else the anchor if any can.
+    let keep = [spot.object, anchor]
+        .into_iter()
+        .find(|&keep| Side::ALL.into_iter().any(|side| clear(at(side), keep)));
+    let passes = |side: Side| keep.is_none_or(|keep| clear(at(side), keep));
     if let Some(side) = held
-        && clear(at(side), spot.object)
+        && passes(side)
     {
         return (at(side), side);
     }
     let mut sides = Side::ALL;
     let space = |side: &Side| room(spot.object, size, inner, *side);
     sides.sort_by(|a, b| space(b).total_cmp(&space(a)));
-    let first = |keep: Rect| sides.into_iter().find(|&side| clear(at(side), keep));
-    let chosen = first(spot.object)
-        .or_else(|| first(anchor))
+    let chosen = sides
+        .into_iter()
+        .find(|&side| passes(side))
         .unwrap_or(sides[0]);
     (at(chosen), chosen)
 }

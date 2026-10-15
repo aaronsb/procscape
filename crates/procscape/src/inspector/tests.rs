@@ -224,6 +224,34 @@ fn should_place_the_panel_beside_its_object_inside_the_window_and_off_it() {
 }
 
 #[test]
+fn should_hold_its_side_when_a_close_object_is_nudged() {
+    // A tower close up, wider and taller than the window, its lid at the window's centre: no
+    // side keeps the panel off it, so the panel keeps off the anchor.
+    let close = |dx: f32| Spot {
+        anchor: Vec2::new(800.0 + dx, 450.0),
+        object: Rect::new(-100.0 + dx, -400.0, 1700.0 + dx, 1300.0),
+    };
+    // Nudged 5 px right, the left has 10 px more room than the right; 5 px left, the right
+    // has. Unheld, each nudge picks the other side, 1,256 px across.
+    assert_eq!(
+        place(close(5.0), PANEL, VIEW, LAND, None),
+        (Rect::new(12.0, 436.0, 332.0, 676.0), Side::Left)
+    );
+    assert_eq!(
+        place(close(-5.0), PANEL, VIEW, LAND, None),
+        (Rect::new(1268.0, 436.0, 1588.0, 676.0), Side::Right)
+    );
+    // Held, the side that first kept off the anchor stays through every nudge.
+    let mut held = None;
+    for dx in [-5.0, 5.0, -5.0, 5.0, -3.0, 3.0] {
+        let (rect, side) = place(close(dx), PANEL, VIEW, LAND, held);
+        assert_eq!(side, Side::Right, "nudged {dx}");
+        assert_eq!(rect, Rect::new(1268.0, 436.0, 1588.0, 676.0), "nudged {dx}");
+        held = Some(side);
+    }
+}
+
+#[test]
 fn should_keep_a_panel_larger_than_the_window_at_its_top_left() {
     let huge = Vec2::new(2000.0, 300.0);
     assert_eq!(
