@@ -48,7 +48,7 @@ pub struct Fill;
 const SUN_AT: (f32, f32) = (-std::f32::consts::FRAC_PI_4, 0.85);
 /// The sun's illuminance: Bevy's default for a directional light.
 const SUN_LUX: f32 = 10_000.0;
-/// The fill comes from opposite the sun and lower, so every side face takes some light.
+/// The fill comes from opposite the sun and lower, so every side face of a tower takes some light.
 const FILL_ELEVATION: f32 = 0.5;
 const FILL_LUX: f32 = 3_500.0;
 
