@@ -11,7 +11,7 @@ use crate::{cards::Mark, faceted::Pattern};
 /// Scene background (SPEC §13).
 pub const BACKGROUND: Color = Color::srgb_u8(0x03, 0x09, 0x0e);
 
-/// Floor surface albedo; lit by the key light it lands just above the background.
+/// Floor surface albedo; lit by the sun it lands just above the background.
 pub const FLOOR: Color = Color::srgb_u8(0x02, 0x06, 0x09);
 
 /// Grid lines on the floor.

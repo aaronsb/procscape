@@ -56,8 +56,8 @@ const ONE_BUS: [u32; 3] = [1; 3];
 #[derive(Resource)]
 pub(super) struct TerminalAssets {
     ball: Handle<Mesh>,
-    /// The ball's material: matte, so a facet facing the key light (which follows the
-    /// camera) shows no flat white highlight.
+    /// The ball's material: matte, so a facet facing the sun or the fill shows no flat
+    /// white highlight.
     matte: Handle<FacetedMaterial>,
     cloud: Handle<FacetedMaterial>,
     dashes: Handle<GizmoAsset>,

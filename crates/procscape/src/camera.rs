@@ -7,7 +7,8 @@
 //! level or upward, comes back tilted down to the orbit's lowest pitch. A layout's first
 //! camera fit that arrives while flying is replaced by the orbit taken on landing.
 //!
-//! The key light follows the camera so faces toward the viewer are lit (SPEC §13).
+//! No light follows the camera: the sun and the fill stand fixed in the world (SPEC §13), so
+//! shading and shadows hold still while the view orbits, pans or flies.
 
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
@@ -71,7 +72,6 @@ impl Plugin for OrbitCameraPlugin {
                     orbit_input.run_if(not_flying),
                     fly_input,
                     apply_orbit.run_if(not_flying),
-                    follow_key_light,
                 )
                     .chain()
                     .in_set(CameraControl),
@@ -363,30 +363,6 @@ fn orbit_input(
 pub fn apply_orbit(mut cameras: Query<(&OrbitCamera, &mut Transform), Changed<OrbitCamera>>) {
     for (orbit, mut transform) in &mut cameras {
         *transform = orbit.transform();
-    }
-}
-
-/// Points the key light along the view, raised and swung to one side so shading reads. It
-/// follows the camera's own facing, so it serves orbit and fly mode alike.
-fn follow_key_light(
-    cameras: Query<&Transform, (With<OrbitCamera>, Changed<Transform>)>,
-    mut lights: Query<&mut Transform, (With<scene::KeyLight>, Without<OrbitCamera>)>,
-) {
-    let Ok(camera) = cameras.single() else {
-        return;
-    };
-    // The direction from what the camera looks at back to the camera: the orbit's yaw and
-    // pitch in orbit mode.
-    let back = camera.rotation * Vec3::Z;
-    let (yaw, pitch) = (back.x.atan2(back.z), back.y.clamp(-1.0, 1.0).asin());
-    let rotation = Quat::from_euler(
-        EulerRot::YXZ,
-        yaw + 0.5,
-        -(pitch.max(0.0) + 0.35).min(1.4),
-        0.0,
-    );
-    for mut light in &mut lights {
-        *light = Transform::from_translation(rotation * Vec3::Z).looking_at(Vec3::ZERO, Vec3::Y);
     }
 }
 
