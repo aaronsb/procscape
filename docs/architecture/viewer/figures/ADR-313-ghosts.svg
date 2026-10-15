@@ -10,7 +10,7 @@
 <pattern id="p-diagonal-a3aec1-0_4" width="0.4" height="0.4" patternUnits="userSpaceOnUse"><path d="M-0.8,-0.4 L0.4,0.8 M-0.4,-0.4 L0.8,0.8 M0,-0.4 L1.2,0.8" stroke="#a3aec1" stroke-width="0.0905"/></pattern>
 </defs>
 <rect width="1000" height="1576" fill="#03090e"/>
-<text x="24" y="36" font-size="22" fill="#d8dee6" font-weight="bold">ADR-313: stable identity and ghosts (proposed)</text>
+<text x="24" y="36" font-size="22" fill="#d8dee6" font-weight="bold">ADR-313: stable identity and ghosts (accepted)</text>
 <text x="24" y="60" font-size="13" fill="#8a9aa8">Every drawn object has an identity built from what it is, not from a pid or an address. An object that goes turns ghost,</text>
 <text x="24" y="78" font-size="13" fill="#8a9aa8">keeps its place, and is revived in place when the same identity returns, or expires after its ghost life.</text>
 <text x="24" y="96" font-size="13" fill="#8a9aa8">Proposed, not built. Every value here is the record's. Anything that lives and dies between two scans is never seen: the</text>

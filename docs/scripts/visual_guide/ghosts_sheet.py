@@ -261,7 +261,7 @@ def looks_frame(svg, top):
 
 def sheet_ghosts():
     svg = Svg(1000, 1800)
-    header(svg, "ADR-313: stable identity and ghosts (proposed)", [
+    header(svg, "ADR-313: stable identity and ghosts (accepted)", [
         "Every drawn object has an identity built from what it is, not from a pid or an address. An object "
         "that goes turns ghost, keeps its place, and is revived in place when the same identity returns, or "
         "expires after its ghost life.",
