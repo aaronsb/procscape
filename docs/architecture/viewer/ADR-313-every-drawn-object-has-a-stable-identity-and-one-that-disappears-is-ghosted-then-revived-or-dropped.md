@@ -84,7 +84,10 @@ considered:
     said: "Yes, R clears ghosts"
     via: "session question on whether pressing R (Rearrange) clears every ghost (the rearrange probe); rejected option: 'No, ghosts survive R'; option labels were agent-written; relayed by the coordinating session"
     covers: [rearrange]
-status: proposed
+  - operator: aaronsb
+    said: "I agree with the adr. let's accept it"
+    via: "session message after reading ADR-313 on branch adr/identity-ghosts (draft PR #92)"
+status: accepted
 date: 2026-10-15
 deciders:
   - aaronsb
