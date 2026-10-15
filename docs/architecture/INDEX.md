@@ -32,7 +32,7 @@ _Layout, rendering, interaction_
 | [ADR-303](./viewer/ADR-303-sockets-without-a-peer-end-in-terminals-shaped-by-their-class.md) | Sockets without a peer end in terminals shaped by their class | accepted |
 | [ADR-308](./viewer/ADR-308-the-strata-frame-marks-each-stratum-s-level-empty-until-its-objects-are-drawn.md) | The strata frame marks each stratum's level, empty until its objects are drawn | proposed |
 | [ADR-309](./viewer/ADR-309-a-selected-object-s-panel-follows-it-tied-to-its-geometry-by-a-hairline.md) | A selected object's panel follows it, tied to its geometry by a hairline | proposed |
-| [ADR-311](./viewer/ADR-311-a-nested-object-opens-a-second-panel-tied-by-hairlines-to-its-geometry-and-to-its-parent-s-panel.md) | A nested object opens a second panel, tied by hairlines to its geometry and to its parent's panel | proposed |
+| [ADR-311](./viewer/ADR-311-inspector-panels-hold-a-slot-per-kind-a-part-s-panel-ties-to-its-parent-s-an-independent-object-s-stands-alone.md) | Inspector panels hold a slot per kind: a part's panel ties to its parent's, an independent object's stands alone | proposed |
 
 ## Security
 _Privilege, exposure of other users' data, the local socket_
@@ -41,3 +41,4 @@ _Privilege, exposure of other users' data, the local socket_
 |-----|-------|--------|
 | [ADR-400](./security/ADR-400-other-users-maps-are-sent-raw-by-default-and-fully-concealed-on-request.md) | Other users' maps are sent raw by default and fully concealed on request | accepted |
 | [ADR-401](./security/ADR-401-another-user-s-process-is-one-this-user-could-not-read-without-privilege.md) | Another user's process is one this user could not read without privilege | accepted |
+| [ADR-402](./security/ADR-402-the-collector-reads-a-slice-s-memory-on-demand-only-with-the-privilege-it-was-started-with-for-the-user-s-own-processes.md) | The collector reads a slice's memory on demand, only with the privilege it was started with, for the user's own processes | proposed |
