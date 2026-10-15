@@ -592,13 +592,12 @@ fn measure(
     pairs.dedup_by_key(|p| (p.0, p.1));
     let climbing = pairs.iter().filter(|p| p.2).count();
     format!(
-        "| {} | {} | {} | {length:.0} | {trays} | {ink:.0} | {} | {} ({climbing} at a riser) | {} | {fastest:.1} |",
+        "| {} | {} | {} | {length:.0} | {trays} | {ink:.0} | {} | {} ({climbing} at a riser) | {fastest:.1} |",
         if bundling { "on" } else { "off" },
         routing.strands.len(),
         routing.bundled,
         routing.crossings,
         pairs.len(),
-        routing.stuck_risers,
     )
 }
 
@@ -624,61 +623,12 @@ fn should_print_routing_measures() {
             relations.len()
         );
         eprintln!(
-            "| bundling | strands | bundled | length | trays | tray length | humps | overlapping pairs | stuck risers | ms |"
+            "| bundling | strands | bundled | length | trays | tray length | humps | overlapping pairs | ms |"
         );
-        eprintln!("|---|---|---|---|---|---|---|---|---|---|");
+        eprintln!("|---|---|---|---|---|---|---|---|---|");
         for bundling in [false, true] {
             eprintln!("{}", measure(&ends, &relations, bundling));
         }
     }
 }
 
-/// Endpoints for routing tests: towers of nominal size at `(x, z)` on their floors.
-fn towers_at(spots: &[(u32, f32, f32, u32)]) -> HashMap<ProcessId, Endpoint> {
-    spots
-        .iter()
-        .map(|&(p, x, z, floor)| {
-            (
-                pid(p),
-                Endpoint {
-                    at: Vec3::new(x, 0.0, z),
-                    floor,
-                    half: 1.4,
-                    top: 8.3,
-                    category: 0,
-                },
-            )
-        })
-        .collect()
-}
-
-fn unix(a: u32, b: u32) -> Relation {
-    Relation {
-        a: pid(a),
-        b: pid(b),
-        kind: Kind::Unix,
-        candidate: false,
-    }
-}
-
-#[test]
-fn should_keep_a_riser_clear_of_a_run_on_the_floor_it_climbs_to() {
-    // 1 on the ground climbs to 2 a floor up, beside 2's column at x 24 (#72). On that
-    // floor, 3's bus runs along 4's column at x 23.2, right where the riser comes up.
-    let towers = towers_at(&[
-        (1, 0.0, 0.0, 0),
-        (2, 28.8, 39.0, 1),
-        (3, 0.0, -20.0, 1),
-        (4, 28.0, 30.0, 1),
-    ]);
-    for bundling in [false, true] {
-        let routing = routes::route(&towers, &[unix(1, 2), unix(3, 4)], TRUNK_AT, bundling);
-        let hits = collisions(&probes(&routing));
-        assert!(
-            hits.is_empty(),
-            "bundling {bundling}: {} overlaps, first at {:?}",
-            hits.len(),
-            hits.first().map(|(p, q)| (p.at, q.at))
-        );
-    }
-}

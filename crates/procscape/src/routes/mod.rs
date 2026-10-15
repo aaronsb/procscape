@@ -21,14 +21,12 @@ mod bundle;
 mod hops;
 mod lanes;
 mod ports;
-mod risers;
 mod trunks;
 mod turns;
 
 use hops::hump;
 use lanes::{Lanes, Line, MERGE_ROUNDS, Stretch, assign, colliding, span};
 use ports::place_ports;
-use risers::clear_risers;
 use trunks::count_shared;
 pub use turns::TURN_RADIUS;
 use turns::nest;
@@ -159,8 +157,6 @@ pub struct Routing {
     pub bundled: usize,
     /// How many times a band humps over another: crossings on a floor's plane.
     pub crossings: usize,
-    /// How many risers found no spot clear of every other band and climb where they meet one.
-    pub stuck_risers: usize,
 }
 
 /// Whether long buses route over the tray graph along desire paths by default
@@ -609,7 +605,6 @@ pub fn route(
     let mut strands: Vec<Strand> = (0..plan.routes.len()).map(|i| plan.strand(i)).collect();
     let rails = plan.rails(&strands);
     count_shared(&mut strands);
-    let stuck_risers = clear_risers(&mut strands);
     // Radii first, so hops know how far a nearby bend swings; again after, as hops add
     // points (but no corners on the floor).
     nest(&mut strands);
@@ -620,7 +615,6 @@ pub fn route(
         rails,
         bundled: plan.bundled,
         crossings,
-        stuck_risers,
     }
 }
 
