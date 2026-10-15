@@ -75,6 +75,15 @@ observable:
 agent:
   name: claude-code
   model: claude-opus-5-5
+considered:
+  - operator: aaronsb
+    said: "10 s is about right"
+    via: "session question on how long a ghost lasts before it expires (the lifetime probe); rejected options: 'Longer (e.g. 30 s)' and 'Shorter (e.g. 3-5 s)'; option labels were agent-written; relayed by the coordinating session"
+    covers: [lifetime]
+  - operator: aaronsb
+    said: "Yes, R clears ghosts"
+    via: "session question on whether pressing R (Rearrange) clears every ghost (the rearrange probe); rejected option: 'No, ghosts survive R'; option labels were agent-written; relayed by the coordinating session"
+    covers: [rearrange]
 status: proposed
 date: 2026-10-15
 deciders:
