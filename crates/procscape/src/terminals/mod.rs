@@ -37,6 +37,7 @@ pub use class::{Class, Terminal, terminals};
 use class::{Shape, scale};
 pub use draw::{CLOUD_GREY, TerminalStats};
 use draw::{Clearance, Drawn, follow, setup};
+pub use linger::LINGER_SECONDS;
 use linger::Lingering;
 
 /// Every process's ends that have something to say; the feed sets them.
@@ -61,22 +62,44 @@ impl OffHost {
     }
 }
 
-/// A terminal's label, for [`crate::labels`].
+/// A terminal as drawn, for its label ([`crate::labels`]), for picking ([`crate::select`]) and
+/// for its inspector ([`crate::inspector`]).
 #[derive(Clone, Debug, PartialEq)]
-pub struct TerminalLabel {
-    /// The text.
-    pub text: String,
-    /// Where it stands: over its end-piece.
-    pub anchor: Vec3,
-    /// The process's category, which colours it.
-    pub category: usize,
+pub struct DrawnTerminal {
     /// The process.
     pub id: ProcessId,
+    /// Its class.
+    pub class: Class,
+    /// The count it is drawn at: the last scan's, or the count it holds while its class empties.
+    pub count: u32,
+    /// Its label's text.
+    pub text: String,
+    /// The process's category, which colours it.
+    pub category: usize,
+    /// Its end-piece's base centre.
+    pub base: Vec3,
+    /// Its end-piece's width, height and depth.
+    pub size: Vec3,
 }
 
-/// Every drawn terminal's label.
+impl DrawnTerminal {
+    /// The centre of its end-piece's top: where its label and its inspector's hairline meet it.
+    #[must_use]
+    pub fn top(&self) -> Vec3 {
+        self.base + Vec3::Y * self.size.y
+    }
+
+    /// Its end-piece's box, from its lowest corner to its highest.
+    #[must_use]
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        let half = Vec3::new(self.size.x, 0.0, self.size.z) * 0.5;
+        (self.base - half, self.top() + half)
+    }
+}
+
+/// Every drawn terminal, by process and in row order.
 #[derive(Resource, Default, Debug)]
-pub struct TerminalLabels(pub Vec<TerminalLabel>);
+pub struct DrawnTerminals(pub Vec<DrawnTerminal>);
 
 /// Builds the terminals from the ends and draws them.
 pub struct TerminalPlugin;
@@ -86,7 +109,7 @@ impl Plugin for TerminalPlugin {
         app.init_resource::<SocketEnds>()
             .init_resource::<OffHost>()
             .init_resource::<Lingering>()
-            .init_resource::<TerminalLabels>()
+            .init_resource::<DrawnTerminals>()
             .init_resource::<TerminalStats>()
             .init_resource::<Clearance>()
             .init_resource::<Drawn>()

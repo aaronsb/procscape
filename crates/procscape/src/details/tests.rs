@@ -1,6 +1,7 @@
 //! Tests of [`super`].
 
 use super::*;
+use crate::select::SelectRequest;
 use procscape_protocol::{Perms, ProcessInfo, ProcessStats, Region, Regions};
 
 fn region(start: u64, len: u64, perms: u8, path: u32) -> Region {
@@ -136,7 +137,10 @@ fn should_spell_out_the_state() {
 
 #[test]
 fn should_tell_the_link_each_time_the_selection_changes() {
-    use crate::{link::LinkStatus, select::Selection};
+    use crate::{
+        link::LinkStatus,
+        select::{Focus, Selection},
+    };
     use std::sync::mpsc;
     let (tx, rx) = mpsc::channel();
     let mut app = App::new();
@@ -155,7 +159,11 @@ fn should_tell_the_link_each_time_the_selection_changes() {
         start_ticks: 5,
     };
     let root = app.world_mut().spawn_empty().id();
-    app.world_mut().resource_mut::<Selected>().0 = Some(Selection { id: pid, root });
+    app.world_mut().resource_mut::<Selected>().0 = Some(Selection {
+        id: pid,
+        root,
+        focus: Focus::Process,
+    });
     app.update();
     app.update();
     let sent: Vec<LinkCommand> = rx.try_iter().collect();

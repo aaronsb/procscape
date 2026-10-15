@@ -11,7 +11,8 @@
 //! terminals'. Otherwise process and hull labels are placed before terminal labels, and the
 //! strata frame's after every other, so the frame never displaces a label; among each, nearer
 //! labels win: a label that would overlap one already placed is skipped, and the same text is
-//! drawn at most once per 120 pixels.
+//! drawn at most once per 120 pixels. The inspector's panel is placed before every label and
+//! no label is drawn over it, the selected tower's included (ADR-309).
 //!
 //! Text is laid out without a color, so egui's layout cache keeps each galley across frames
 //! while the fade changes; the color and fade are applied when painting.
@@ -27,11 +28,12 @@ use bevy_egui::{EguiContexts, EguiPostUpdateSet, EguiPrimaryContextPass, egui};
 use crate::{
     camera::OrbitCamera,
     hulls::HullLabels,
+    inspector::{InspectorPass, Reserved},
     palette,
     scene::FloorBounds,
     select::Selected,
     strata::{self, HeldHorizon},
-    terminals::TerminalLabels,
+    terminals::{DrawnTerminal, DrawnTerminals},
     towers::{Extent, Tower},
 };
 
@@ -52,6 +54,8 @@ const MARGIN_PX: f32 = 2.0;
 const CULL_PX: f32 = 200.0;
 /// Height of a label's anchor over the lid.
 const LIFT: f32 = 0.6;
+/// Height of a terminal label's anchor over its end-piece.
+const TERMINAL_LIFT: f32 = 0.3;
 const TOWER_FONT: f32 = 12.0;
 const HULL_FONT: f32 = 14.0;
 const TERMINAL_FONT: f32 = 11.0;
@@ -72,7 +76,7 @@ impl Plugin for LabelPlugin {
                 .after(TransformSystems::Propagate)
                 .after(CameraUpdateSystems),
         )
-        .add_systems(EguiPrimaryContextPass, draw);
+        .add_systems(EguiPrimaryContextPass, draw.after(InspectorPass));
     }
 }
 
@@ -127,15 +131,19 @@ impl Slot {
     }
 }
 
-/// Which slots to draw, in [`Depth`] order: each one that overlaps no label already placed
-/// and repeats no placed text within [`REPEAT_PX`]. `order` and `placed` are reused buffers.
-fn place(slots: &[Slot], order: &mut Vec<usize>, placed: &mut Vec<usize>) {
+/// Which slots to draw, in [`Depth`] order: each one clear of the `reserved` rectangle, which
+/// the inspector's panel holds, that overlaps no label already placed and repeats no placed
+/// text within [`REPEAT_PX`]. `order` and `placed` are reused buffers.
+fn place(slots: &[Slot], reserved: Option<Rect>, order: &mut Vec<usize>, placed: &mut Vec<usize>) {
     order.clear();
     order.extend(0..slots.len());
     order.sort_by(|&a, &b| slots[a].depth.order(slots[b].depth));
     placed.clear();
     for &i in order.iter() {
         let c = &slots[i];
+        if reserved.is_some_and(|r| !c.rect.intersect(r).is_empty()) {
+            continue;
+        }
         let clear = placed.iter().all(|&j| {
             let p = &slots[j];
             c.rect.intersect(p.rect).is_empty()
@@ -170,20 +178,21 @@ fn tower_label(distance: f32, selected: bool, hulled: bool) -> Option<(Depth, f3
     (alpha > 0.0 && (distance < MEMBER_REACH || !hulled)).then_some((depth, alpha))
 }
 
-/// A terminal label's placement depth at `distance`, or `None` when it is not drawn: the
-/// selected process's are placed right after its tower's label, at any distance; others
-/// within [`TERMINAL_REACH`], after every process and hull label.
-fn terminal_label(distance: f32, selected: bool) -> Option<Depth> {
-    if selected {
-        return Some(Depth {
-            tier: Tier::SelectedTerminals,
-            distance,
-        });
-    }
-    (distance < TERMINAL_REACH).then_some(Depth {
-        tier: Tier::Terminals,
-        distance,
-    })
+/// A terminal label's anchor, over its end-piece, and its placement depth seen from `eye`,
+/// or `None` when it is not drawn: the selected process's are placed right after its tower's
+/// label, at any distance; others within [`TERMINAL_REACH`], after every process and hull
+/// label.
+fn terminal_label(terminal: &DrawnTerminal, eye: Vec3, selected: bool) -> Option<(Vec3, Depth)> {
+    let anchor = terminal.top() + Vec3::Y * TERMINAL_LIFT;
+    let distance = eye.distance(anchor);
+    let tier = if selected {
+        Tier::SelectedTerminals
+    } else if distance < TERMINAL_REACH {
+        Tier::Terminals
+    } else {
+        return None;
+    };
+    Some((anchor, Depth { tier, distance }))
 }
 
 /// Where a stratum label's anchor, its bottom centre, may stand for a label of `size` to
@@ -229,8 +238,9 @@ fn draw(
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
     towers: Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
     hulls: Res<HullLabels>,
-    terminals: Res<TerminalLabels>,
+    terminals: Res<DrawnTerminals>,
     selected: Res<Selected>,
+    reserved: Res<Reserved>,
     bounds: Res<FloorBounds>,
     horizon: Res<HeldHorizon>,
     frame_labels: Local<strata::Labels>,
@@ -315,12 +325,11 @@ fn draw(
             consider(text, anchor, depth, color, alpha, HULL_FONT);
         }
     }
-
     for l in &terminals.0 {
         let chosen = selected.0.is_some_and(|s| s.id == l.id);
-        if let Some(depth) = terminal_label(eye.distance(l.anchor), chosen) {
+        if let Some((anchor, depth)) = terminal_label(l, eye, chosen) {
             let color = palette::CATEGORIES[l.category];
-            consider(&l.text, l.anchor, depth, color, 1.0, TERMINAL_FONT);
+            consider(&l.text, anchor, depth, color, 1.0, TERMINAL_FONT);
         }
     }
     let project = |p: Vec3| camera.world_to_viewport(view, p).ok();
@@ -334,7 +343,7 @@ fn draw(
         consider(text, anchor, depth, palette::STEEL, 1.0, STRATUM_FONT);
     }
 
-    place(slots, order, placed);
+    place(slots, reserved.0, order, placed);
     paint(
         &ctx.layer_painter(egui::LayerId::background()),
         zoom,
@@ -367,167 +376,4 @@ fn paint<'a>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn slot(text: &str, x: f32, distance: f32) -> Slot {
-        tiered(text, x, Tier::Landscape, distance)
-    }
-
-    fn tiered(text: &str, x: f32, tier: Tier, distance: f32) -> Slot {
-        Slot::new(
-            Vec2::new(x, 100.0),
-            Vec2::new(40.0, 14.0),
-            Depth { tier, distance },
-            text_hash(text),
-        )
-    }
-
-    fn placed(slots: &[Slot]) -> Vec<usize> {
-        let (mut order, mut placed) = (Vec::new(), Vec::new());
-        place(slots, &mut order, &mut placed);
-        placed
-    }
-
-    #[test]
-    fn should_keep_the_nearer_of_two_overlapping_labels() {
-        assert_eq!(
-            placed(&[slot("far", 10.0, 80.0), slot("near", 30.0, 20.0)]),
-            [1]
-        );
-    }
-
-    #[test]
-    fn should_draw_a_tower_label_a_nearer_stratum_label_overlaps() {
-        let text = "machine · cores, memory, device nodes · not yet drawn";
-        let stratum = tiered(text, 20.0, Tier::Frame, 5.0);
-        let tower = slot("zsh", 30.0, 80.0);
-        let terminal = tiered(":443", 400.0, Tier::Terminals, 90.0);
-        assert_eq!(
-            placed(&[stratum, tower, terminal]),
-            [1, 2],
-            "the frame gives way"
-        );
-        let clear = tiered(text, 700.0, Tier::Frame, 5.0);
-        assert_eq!(
-            placed(&[clear, tower, terminal]),
-            [1, 2, 0],
-            "and is drawn last"
-        );
-    }
-
-    #[test]
-    fn should_stand_a_stratum_label_whole_inside_the_view_or_not_at_all() {
-        let view = Rect::new(0.0, 0.0, 1600.0, 900.0);
-        let label = Vec2::new(400.0, 17.0);
-        let edge = STRATUM_EDGE_PX;
-        assert_eq!(
-            stratum_sight(view, label),
-            Some(Rect::new(
-                200.0 + edge,
-                17.0 + edge,
-                1400.0 - edge,
-                900.0 - edge
-            ))
-        );
-        // At twice the zoom the label is twice the size, and stands further in.
-        assert_eq!(
-            stratum_sight(view, label * 2.0),
-            Some(Rect::new(
-                400.0 + edge,
-                34.0 + edge,
-                1200.0 - edge,
-                900.0 - edge
-            ))
-        );
-        // A view narrower than the label, or too short for it, has no room for it.
-        assert_eq!(
-            stratum_sight(Rect::new(0.0, 0.0, 410.0, 900.0), label),
-            None
-        );
-        assert_eq!(
-            stratum_sight(Rect::new(0.0, 0.0, 1600.0, 30.0), label),
-            None
-        );
-    }
-
-    #[test]
-    fn should_draw_the_same_text_once_per_repeat_distance() {
-        let s = [
-            slot("kworker", 0.0, 10.0),
-            slot("kworker", 60.0, 11.0),
-            slot("kworker", 200.0, 12.0),
-            slot("zsh", 60.0 + 50.0, 13.0),
-        ];
-        assert_eq!(placed(&s), [0, 2, 3]);
-    }
-
-    #[test]
-    fn should_fade_between_its_distances() {
-        assert!((fade(80.0, TOWER_FADE) - 1.0).abs() < 1e-6);
-        assert!((fade(115.0, TOWER_FADE) - 0.5).abs() < 1e-6);
-        assert!(fade(150.0, TOWER_FADE).abs() < 1e-6);
-    }
-
-    #[test]
-    fn should_label_terminals_within_reach_after_others_and_the_selected_ones_anywhere() {
-        assert_eq!(
-            terminal_label(44.0, false),
-            Some(Depth {
-                tier: Tier::Terminals,
-                distance: 44.0
-            })
-        );
-        assert_eq!(terminal_label(46.0, false), None);
-        assert_eq!(
-            terminal_label(500.0, true),
-            Some(Depth {
-                tier: Tier::SelectedTerminals,
-                distance: 500.0
-            }),
-            "the selected process's, anywhere"
-        );
-    }
-
-    #[test]
-    fn should_draw_the_selected_label_in_full_first_at_any_distance() {
-        assert_eq!(
-            tower_label(1_000.0, true, true),
-            Some((
-                Depth {
-                    tier: Tier::SelectedTower,
-                    distance: 1_000.0
-                },
-                1.0
-            ))
-        );
-        assert_eq!(tower_label(1_000.0, false, false), None);
-        assert_eq!(tower_label(60.0, false, true), None, "a hull names it");
-        assert_eq!(
-            tower_label(60.0, false, false),
-            Some((
-                Depth {
-                    tier: Tier::Landscape,
-                    distance: 60.0
-                },
-                1.0
-            ))
-        );
-    }
-
-    #[test]
-    fn should_place_by_tier_before_distance() {
-        // Four overlapping labels: the far selected tower's wins, then its terminal's, then
-        // the landscape's, then another terminal's, however near.
-        let s = [
-            tiered("terminal", 0.0, Tier::Terminals, 1.0),
-            tiered("process", 2.0, Tier::Landscape, 30.0),
-            tiered("selected terminal", 4.0, Tier::SelectedTerminals, 900.0),
-            tiered("selected", 6.0, Tier::SelectedTower, 1_000.0),
-        ];
-        let (mut order, mut placed) = (Vec::new(), Vec::new());
-        place(&s, &mut order, &mut placed);
-        assert_eq!(order, [3, 2, 1, 0]);
-        assert_eq!(placed, [3], "they overlap, so only the first stands");
-    }
-}
+mod tests;

@@ -181,15 +181,15 @@ fn should_count_off_host_connections_for_the_legend() {
     assert_eq!(OffHost::of(&ends), OffHost { connections: 18 });
 }
 
-/// Each drawn terminal label's anchor, in the order the labels are kept.
+/// Each drawn terminal's end-piece top, in the order they are kept.
 fn anchors(frames: &Frames) -> Vec<Vec3> {
     frames
         .app
         .world()
-        .resource::<TerminalLabels>()
+        .resource::<DrawnTerminals>()
         .0
         .iter()
-        .map(|l| l.anchor)
+        .map(DrawnTerminal::top)
         .collect()
 }
 
@@ -201,7 +201,7 @@ fn should_move_a_towers_terminals_with_it() {
         FeedEvent::Ends(vec![(id(1), busy())]),
     ]);
     let before = anchors(&frames);
-    assert_eq!(before.len(), 3, "one label per class");
+    assert_eq!(before.len(), 3, "one per class");
     frames.run(vec![FeedEvent::Upsert(vec![tower_of(
         id(1),
         2,

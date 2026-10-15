@@ -16,7 +16,7 @@
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
 //! | `fly <x> <y> <z> <yaw> <pitch>`, `fly on` or `fly off` | enters fly mode at that pose or from the current view (as `F` does), or returns to orbit; fly pitch is look elevation, negative looking down (the opposite sense to `orbit`'s) |
 //! | `look <pid> [<distance>]` | points the camera at that process's tower, from 40 away by default |
-//! | `select <pid>` or `select none` | selects that process's tower, or clears the selection; an error when no tower has that pid |
+//! | `select <pid> [listening\|unpaired\|unplaced]` or `select none` | selects that process's tower, or its terminal of that class, opening its inspector (ADR-309); or clears the selection; an error when no tower has that pid or no such terminal is drawn |
 //! | `click <x> <y>` | picks at that viewport point, in logical pixels, as a click there would, without a real click's egui and fly-mode checks |
 //! | `rearrange` | asks the collector link for a fresh layout |
 //! | `quit` | exits the viewer |
@@ -50,7 +50,7 @@ use crate::{
     camera::{FLY_PITCH_LIMIT, FlyCamera, FlyRequest, OrbitCamera, apply_orbit},
     link::{Link, LinkCommand, LinkStatus},
     select::{SelectRequest, Selected},
-    terminals::TerminalStats,
+    terminals::{Class, DrawnTerminals, TerminalStats},
     towers::Tower,
 };
 
@@ -370,12 +370,20 @@ fn parse_fly(args: &str) -> Result<FlyRequest, String> {
 /// A `select` or `click` request as a [`SelectRequest`].
 fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
     if verb == "select" {
-        return match args {
-            "none" => Ok(SelectRequest::Clear),
-            pid => pid
-                .parse()
-                .map(SelectRequest::Pid)
-                .map_err(|_| "usage: select <pid> | select none".to_owned()),
+        let usage = || "usage: select <pid> [listening|unpaired|unplaced] | select none".to_owned();
+        let words: Vec<&str> = args.split_whitespace().collect();
+        let pid = |w: &str| w.parse::<u32>().map_err(|_| usage());
+        return match words[..] {
+            ["none"] => Ok(SelectRequest::Clear),
+            [p] => pid(p).map(SelectRequest::Pid),
+            [p, class] => {
+                let class = Class::ALL
+                    .into_iter()
+                    .find(|c| format!("{c:?}").eq_ignore_ascii_case(class))
+                    .ok_or_else(usage)?;
+                Ok(SelectRequest::Terminal(pid(p)?, class))
+            }
+            _ => Err(usage()),
         };
     }
     let usage = || "usage: click <x> <y>".to_owned();
@@ -387,6 +395,25 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
     match xy[..] {
         [x, y] if x.is_finite() && y.is_finite() => Ok(SelectRequest::At(Vec2::new(x, y))),
         _ => Err(usage()),
+    }
+}
+
+/// `request` when what it names stands: a tower for its pid, or the terminal it asks for.
+fn present(
+    request: SelectRequest,
+    towers: &Query<(&Tower, &Transform)>,
+    drawn: &DrawnTerminals,
+) -> Result<SelectRequest, String> {
+    match request {
+        SelectRequest::Pid(pid) if !towers.iter().any(|(t, _)| t.id.pid == pid) => {
+            Err(format!("no tower for pid {pid}"))
+        }
+        SelectRequest::Terminal(pid, class)
+            if !drawn.0.iter().any(|t| t.id.pid == pid && t.class == class) =>
+        {
+            Err(format!("no {} terminal drawn for pid {pid}", class.label()))
+        }
+        _ => Ok(request),
     }
 }
 
@@ -417,7 +444,7 @@ fn handle_requests(
     mut select: MessageWriter<SelectRequest>,
     selected: Res<Selected>,
     mut buses: ResMut<BusStyle>,
-    (routing, terminals): (Res<RouteStats>, Res<TerminalStats>),
+    (routing, terminals, drawn): (Res<RouteStats>, Res<TerminalStats>, Res<DrawnTerminals>),
 ) {
     let Ok(rx) = requests.0.lock() else { return };
     while let Ok(Request { line, reply }) = rx.try_recv() {
@@ -494,16 +521,15 @@ fn handle_requests(
                 }
                 Err(e) => error_reply(&e),
             }),
-            ("select" | "click", args) => Some(match parse_select(verb, args) {
-                Ok(SelectRequest::Pid(pid)) if !towers.iter().any(|(t, _)| t.id.pid == pid) => {
-                    error_reply(&format!("no tower for pid {pid}"))
-                }
-                Ok(request) => {
-                    select.write(request);
-                    ok_reply()
-                }
-                Err(e) => error_reply(&e),
-            }),
+            ("select" | "click", args) => Some(
+                match parse_select(verb, args).and_then(|r| present(r, &towers, &drawn)) {
+                    Ok(request) => {
+                        select.write(request);
+                        ok_reply()
+                    }
+                    Err(e) => error_reply(&e),
+                },
+            ),
             ("rearrange", "") => Some(if link.commands.send(LinkCommand::Rearrange).is_ok() {
                 ok_reply()
             } else {
@@ -559,101 +585,4 @@ pub fn client(request: &str) -> AppExit {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        FlyRequest, OrbitCamera, SelectRequest, json_string, parse_fly, parse_orbit, parse_select,
-    };
-    use bevy::math::{Vec2, Vec3};
-
-    const ORBIT: OrbitCamera = OrbitCamera {
-        target: Vec3::ZERO,
-        yaw: 0.0,
-        pitch: 0.5,
-        distance: 100.0,
-    };
-
-    #[test]
-    fn should_escape_quotes_backslashes_and_controls() {
-        assert_eq!(json_string(r#"a"b\c"#), r#""a\"b\\c""#);
-        assert_eq!(json_string("line\nbreak"), r#""line\u000abreak""#);
-    }
-
-    #[test]
-    fn should_pass_plain_text_through() {
-        assert_eq!(json_string("/tmp/shot.png"), r#""/tmp/shot.png""#);
-    }
-
-    #[test]
-    fn should_set_orbit_with_and_without_target() {
-        let o = parse_orbit("1 0.7 160", ORBIT).unwrap();
-        assert_eq!(
-            (o.yaw, o.pitch, o.distance, o.target),
-            (1.0, 0.7, 160.0, Vec3::ZERO)
-        );
-        let o = parse_orbit("1 0.7 160 -60 0 40", ORBIT).unwrap();
-        assert_eq!(o.target, Vec3::new(-60.0, 0.0, 40.0));
-    }
-
-    #[test]
-    fn should_refuse_non_finite_or_out_of_range_orbit() {
-        for bad in [
-            "NaN 0.5 100",
-            "0 inf 100",
-            "0 0.5 -1",
-            "0 3 100",
-            "0 0.5 100 1 2",
-            "a b c",
-            "",
-        ] {
-            assert!(
-                parse_orbit(bad, ORBIT).is_err(),
-                "{bad:?} should be refused"
-            );
-        }
-    }
-
-    #[test]
-    fn should_parse_a_fly_pose_or_off_and_refuse_the_rest() {
-        assert_eq!(parse_fly("off"), Ok(FlyRequest::Exit));
-        assert_eq!(parse_fly("on"), Ok(FlyRequest::Enter(None)));
-        assert!(matches!(
-            parse_fly("1 2 3 0.5 -0.3"),
-            Ok(FlyRequest::Enter(Some(_)))
-        ));
-        for bad in [
-            "",
-            "1 2 3",
-            "1 2 3 0 2",
-            "1 2 NaN 0 0",
-            "a b c d e",
-            "1 2 3 4 5 6",
-        ] {
-            assert!(parse_fly(bad).is_err(), "{bad:?} should be refused");
-        }
-    }
-
-    #[test]
-    fn should_parse_select_and_click_and_refuse_the_rest() {
-        assert_eq!(parse_select("select", "42"), Ok(SelectRequest::Pid(42)));
-        assert_eq!(parse_select("select", "none"), Ok(SelectRequest::Clear));
-        assert_eq!(
-            parse_select("click", "800 450.5"),
-            Ok(SelectRequest::At(Vec2::new(800.0, 450.5)))
-        );
-        for (verb, bad) in [
-            ("select", ""),
-            ("select", "-1"),
-            ("select", "1 2"),
-            ("click", ""),
-            ("click", "1"),
-            ("click", "1 2 3"),
-            ("click", "NaN 2"),
-            ("click", "a b"),
-        ] {
-            assert!(
-                parse_select(verb, bad).is_err(),
-                "{verb} {bad:?} should be refused"
-            );
-        }
-    }
-}
+mod tests;
