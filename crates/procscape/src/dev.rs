@@ -438,7 +438,7 @@ fn handle_requests(
     link: Res<Link>,
     mut cameras: Query<(&mut OrbitCamera, &Transform, Option<&FlyCamera>)>,
     towers: Query<(&Tower, &Transform)>,
-    entities: Query<()>,
+    (entities, point_lights): (Query<()>, Query<(), With<PointLight>>),
     mut exit: MessageWriter<AppExit>,
     mut fly: MessageWriter<FlyRequest>,
     mut select: MessageWriter<SelectRequest>,
@@ -466,11 +466,12 @@ fn handle_requests(
                     .0
                     .map_or_else(|| "null".to_owned(), |s| s.id.pid.to_string());
                 Some(format!(
-                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},{drawing}}}"#,
+                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"point_lights":{},"link":{link},"camera":{camera},"selected":{selected},{drawing}}}"#,
                     std::process::id(),
                     frame.0,
                     towers.iter().count(),
                     entities.iter().count(),
+                    point_lights.iter().count(),
                 ))
             }
             ("wait", n) => match n.parse::<u32>() {

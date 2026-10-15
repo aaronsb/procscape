@@ -12,6 +12,7 @@ mod details;
 #[cfg(feature = "dev")]
 mod dev;
 mod faceted;
+mod fill;
 mod hulls;
 mod inspector;
 mod labels;
@@ -115,7 +116,11 @@ fn main() -> AppExit {
                     ..default()
                 })
                 .disable::<WinitPlugin>(),
-            ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(1.0 / 60.0)),
+            ScheduleRunnerPlugin::run_loop(if std::env::var_os("PROCSCAPE_UNCAPPED").is_some() {
+                Duration::ZERO
+            } else {
+                Duration::from_secs_f64(1.0 / 60.0)
+            }),
         ));
         let image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
         let handle = app.world_mut().resource_mut::<Assets<Image>>().add(image);
@@ -148,6 +153,7 @@ fn main() -> AppExit {
             buses::BusPlugin,
             terminals::TerminalPlugin,
             hulls::HullPlugin,
+            fill::TowerFillPlugin,
             bevy_egui::EguiPlugin::default(),
             legend::LegendPlugin,
             labels::LabelPlugin,

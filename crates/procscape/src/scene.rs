@@ -22,20 +22,99 @@ pub struct ScenePlugin;
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(ClearColor(palette::BACKGROUND))
-            .insert_resource(GlobalAmbientLight {
-                color: Color::srgb(0.55, 0.65, 0.8),
-                brightness: 250.0,
-                ..default()
-            })
             .init_resource::<FloorBounds>()
-            .add_systems(Startup, (spawn_floor, spawn_key_light))
+            .insert_resource(Fill::from_env())
+            .add_systems(Startup, (spawn_floor, spawn_lights))
             .add_systems(Update, fit_floor);
     }
 }
 
-/// Marks the camera-following key light (SPEC §13).
+/// Marks the sun: the world-fixed light that casts every shadow (SPEC §13).
 #[derive(Component)]
-pub struct KeyLight;
+pub struct Sun;
+
+/// Prototype fill settings, from `PROCSCAPE_FILL` (`key=value,...`) and `PROCSCAPE_SUN`
+/// (`azimuth elevation lux`, radians).
+#[allow(missing_docs)]
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct Fill {
+    pub sun: (f32, f32, f32),
+    pub ambient: f32,
+    /// Illuminance of a world-fixed fill opposite the sun; 0 for none.
+    pub sky: f32,
+    /// Elevation of that fill.
+    pub sky_elevation: f32,
+    /// Illuminance a tower's own light lays on its near faces; 0 for none.
+    pub towers: f32,
+    /// As `towers`, only for towers in no hull.
+    pub singles: f32,
+    /// Illuminance a cluster's light lays at half its range; 0 for none.
+    pub clusters: f32,
+    /// How far a cluster light leans to its family's category colour, 0..1.
+    pub tint: f32,
+    /// Range of a tower light.
+    pub tower_range: f32,
+}
+
+impl Fill {
+    fn from_env() -> Self {
+        let mut f = Self {
+            sun: (1.9, 0.85, 10_000.0),
+            ambient: 250.0,
+            sky: 0.0,
+            sky_elevation: 0.45,
+            towers: 0.0,
+            singles: 0.0,
+            clusters: 0.0,
+            tint: 0.0,
+            tower_range: 12.0,
+        };
+        if let Ok(v) = std::env::var("PROCSCAPE_SUN") {
+            let n: Vec<f32> = v
+                .split_whitespace()
+                .filter_map(|w| w.parse().ok())
+                .collect();
+            if let [a, e, l] = n[..] {
+                f.sun = (a, e, l);
+            }
+        }
+        if let Ok(v) = std::env::var("PROCSCAPE_FILL") {
+            for kv in v.split(',') {
+                let Some((k, v)) = kv.split_once('=') else {
+                    continue;
+                };
+                let Ok(v) = v.parse::<f32>() else { continue };
+                match k {
+                    "ambient" => f.ambient = v,
+                    "sky" => f.sky = v,
+                    "skyel" => f.sky_elevation = v,
+                    "towers" => f.towers = v,
+                    "singles" => f.singles = v,
+                    "clusters" => f.clusters = v,
+                    "tint" => f.tint = v,
+                    "range" => f.tower_range = v,
+                    _ => {}
+                }
+            }
+        }
+        info!("lighting: {f:?}");
+        f
+    }
+
+    /// Unit vector toward the sun.
+    pub fn sun_dir(&self) -> Vec3 {
+        sky_dir(self.sun.0, self.sun.1)
+    }
+}
+
+/// Unit vector toward a light at this azimuth (measured as the orbit's yaw) and elevation.
+pub fn sky_dir(azimuth: f32, elevation: f32) -> Vec3 {
+    Vec3::new(
+        azimuth.sin() * elevation.cos(),
+        elevation.sin(),
+        azimuth.cos() * elevation.cos(),
+    )
+}
 
 /// The floor plan's extent in Bevy `(x, z)`; the floor and grid follow it.
 #[derive(Resource, Clone, Copy, PartialEq)]
@@ -151,10 +230,16 @@ fn grid_mesh(half: Vec2, cell: f32) -> Mesh {
         .with_inserted_indices(Indices::U32((0..count).collect()))
 }
 
-fn spawn_key_light(mut commands: Commands) {
+fn spawn_lights(mut commands: Commands, fill: Res<Fill>) {
+    commands.insert_resource(GlobalAmbientLight {
+        color: Color::srgb(0.55, 0.65, 0.8),
+        brightness: fill.ambient,
+        ..default()
+    });
     commands.spawn((
-        KeyLight,
+        Sun,
         DirectionalLight {
+            illuminance: fill.sun.2,
             shadow_maps_enabled: true,
             ..default()
         },
@@ -164,6 +249,20 @@ fn spawn_key_light(mut commands: Commands) {
             ..default()
         }
         .build(),
-        Transform::from_xyz(0.0, 1.0, 0.0).looking_at(Vec3::new(-0.4, 0.0, -0.6), Vec3::Y),
+        Transform::from_translation(fill.sun_dir()).looking_at(Vec3::ZERO, Vec3::Y),
     ));
+    if fill.sky > 0.0 {
+        commands.spawn((
+            DirectionalLight {
+                illuminance: fill.sky,
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            Transform::from_translation(sky_dir(
+                fill.sun.0 + std::f32::consts::PI,
+                fill.sky_elevation,
+            ))
+            .looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+    }
 }

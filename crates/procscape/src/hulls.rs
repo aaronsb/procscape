@@ -24,6 +24,7 @@ use procscape_protocol::ProcessId;
 
 use crate::{
     palette,
+    scene::Fill,
     towers::{FeedApplied, Tower},
 };
 
@@ -297,11 +298,41 @@ fn prisms(families: &[Family], towers: &HashMap<ProcessId, Member>) -> Vec<Shape
     out
 }
 
+/// Marks a family cluster's own fill light: it belongs to the cluster, not its hull mesh.
+#[derive(Component)]
+pub struct ClusterLight;
+
+/// A shadowless light at the cluster's middle, ranged to reach its members.
+#[allow(clippy::cast_precision_loss)]
+fn cluster_light(shape: &Shape, fill: &Fill) -> impl Bundle {
+    let outline = &shape.prism.outline;
+    let (lo, hi) = outline.iter().fold(
+        (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)),
+        |(lo, hi), &p| (lo.min(p), hi.max(p)),
+    );
+    let centre = (lo + hi) * 0.5;
+    let half_height = (shape.prism.top - shape.prism.bottom) * 0.5;
+    let reach = ((hi - lo) * 0.5).length().hypot(half_height);
+    let range = reach + 4.0;
+    let color = Color::WHITE.mix(&palette::CATEGORIES[shape.category], fill.tint);
+    (
+        ClusterLight,
+        PointLight {
+            color,
+            intensity: crate::fill::lumens(fill.clusters, range * 0.5),
+            range,
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        Transform::from_xyz(centre.x, shape.prism.bottom + half_height, centre.y),
+    )
+}
+
 /// The hulls standing now.
 #[derive(Default)]
 struct Drawn {
-    /// Each hull and its fill and edge entities.
-    hulls: Vec<(Shape, [Entity; 2])>,
+    /// Each hull and its fill and edge entities, and its cluster's light.
+    hulls: Vec<(Shape, Vec<Entity>)>,
     /// Every tower in a family, hulled or not: a stray that moves may join a cluster.
     family_members: HashSet<ProcessId>,
 }
@@ -332,6 +363,7 @@ fn follow_families(
     towers: Query<&Tower>,
     mut drawn: Local<Drawn>,
     mut published: ResMut<HullLabels>,
+    fill: Option<Res<Fill>>,
 ) {
     let left = removed.read().count() > 0;
     if families.is_changed() {
@@ -383,6 +415,12 @@ fn follow_families(
                 ))
                 .id()
         });
+        let mut entities = entities.to_vec();
+        if let Some(fill) = fill.as_deref()
+            && fill.clusters > 0.0
+        {
+            entities.push(commands.spawn(cluster_light(&shape, fill)).id());
+        }
         drawn.hulls.push((shape, entities));
     }
     for (_, entities) in old {
