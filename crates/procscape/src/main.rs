@@ -13,6 +13,7 @@ mod details;
 mod dev;
 mod faceted;
 mod hulls;
+mod inspector;
 mod labels;
 mod legend;
 mod link;
@@ -150,8 +151,11 @@ fn main() -> AppExit {
             bevy_egui::EguiPlugin::default(),
             legend::LegendPlugin,
             labels::LabelPlugin,
-            select::SelectPlugin,
-            details::DetailsPlugin,
+            (
+                select::SelectPlugin,
+                details::DetailsPlugin,
+                inspector::InspectorPlugin,
+            ),
         ));
     if !cli.demo {
         app.add_systems(Update, (link::show_status, link::rearrange_on_key));

@@ -1,5 +1,5 @@
 //! Drawing terminals (ADR-303 decisions 2 to 4): each process's row placed against the
-//! routed bands and rails, its end-pieces and stubs, and their labels, kept up to date in
+//! routed bands and rails, its end-pieces and stubs, and where each stands, kept up to date in
 //! place (SPEC §4).
 //!
 //! The routed bands and rails are bucketed once per routing pass ([`Clearance`]). A row is
@@ -24,7 +24,7 @@ use procscape_layout::FLOOR_HEIGHT;
 use procscape_protocol::ProcessId;
 
 use super::{
-    Class, Lingering, Shape, Terminal, TerminalLabel, TerminalLabels,
+    Class, DrawnTerminal, DrawnTerminals, Lingering, Shape, Terminal,
     ball::ball_mesh,
     class::CLOUD,
     place::{Face, Obstacles, Placed, place},
@@ -49,8 +49,6 @@ pub const CLOUD_GREY: [u8; 3] = [0x8a, 0x95, 0xa0];
 pub const UNPLACED_STUB: [u8; 3] = [0x5d, 0x68, 0x73];
 /// How opaque the cloud is.
 const CLOUD_ALPHA: f32 = 0.3;
-/// A label's anchor over its end-piece.
-const LABEL_LIFT: f32 = 0.3;
 /// One bus per segment of a stub's centreline, which has at most four points.
 const ONE_BUS: [u32; 3] = [1; 3];
 
@@ -184,7 +182,7 @@ pub(super) fn follow(
     boxes: Query<(Entity, Has<Gizmo>), With<DashedBoxes>>,
     mut clearance: ResMut<Clearance>,
     mut drawn: ResMut<Drawn>,
-    mut labels: ResMut<TerminalLabels>,
+    mut drawn_terminals: ResMut<DrawnTerminals>,
     mut stats: ResMut<TerminalStats>,
 ) {
     let rerouted = routed.is_changed();
@@ -227,7 +225,7 @@ pub(super) fn follow(
     if changes.boxes {
         sync_dashes(&mut commands, &assets, &mut gizmo_assets, &boxes, rows);
     }
-    labels.0 = row_labels(rows);
+    drawn_terminals.0 = as_drawn(rows);
     stats.runs += 1;
     stats.rows += changes.placed;
     stats.ms = started.elapsed().as_secs_f32() * 1000.0;
@@ -504,17 +502,20 @@ fn sync_dashes(
     }
 }
 
-/// Every drawn terminal's label, over its end-piece, by process and in row order.
-fn row_labels(rows: &BTreeMap<ProcessId, Row>) -> Vec<TerminalLabel> {
+/// Every terminal as drawn, by process and in row order.
+fn as_drawn(rows: &BTreeMap<ProcessId, Row>) -> Vec<DrawnTerminal> {
     rows.iter()
         .flat_map(|(&id, row)| {
             row.terminals
                 .iter()
-                .map(move |(terminal, placed)| TerminalLabel {
-                    text: terminal.label.clone(),
-                    anchor: placed.base + Vec3::Y * (placed.size.y + LABEL_LIFT),
-                    category: row.category,
+                .map(move |(terminal, placed)| DrawnTerminal {
                     id,
+                    class: terminal.class,
+                    count: terminal.count,
+                    text: terminal.label.clone(),
+                    category: row.category,
+                    base: placed.base,
+                    size: placed.size,
                 })
         })
         .collect()

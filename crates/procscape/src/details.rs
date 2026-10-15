@@ -1,9 +1,10 @@
-//! The details panel (SPEC §15): what is known about the selected process.
+//! The details panel (SPEC §15): what is known about the selected process, shown in its
+//! inspector (ADR-309).
 //!
 //! [`Details`] is plain data, built on the link thread (or the demo's) from the mirrored
 //! record of the one selected process and rewritten in a shared slot after each frame it
-//! applies; the main thread only draws it. Until the slot holds the selected process, the
-//! panel says it is reading, or that the collector is unavailable.
+//! applies; the main thread only draws it, through [`contents`]. Until the slot holds the
+//! selected process, the panel says it is reading, or that the collector is unavailable.
 //!
 //! The memory section shows the totals by role as one stacked bar with a legend. Each role's
 //! figure is its virtual size; in the bar a guard region counts as one page, as it does in the
@@ -17,7 +18,7 @@ use std::{
 };
 
 use bevy::prelude::*;
-use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
+use bevy_egui::egui;
 use procscape_protocol::{
     MapState, PathId, ProcessId, ProcessRecord,
     classify::{Role, classify},
@@ -29,11 +30,12 @@ use crate::{
     legend,
     link::{Link, LinkCommand, LinkStatus},
     palette,
-    select::{SelectRequest, Selected},
+    select::Selected,
+    terminals::Class,
 };
 
 /// Width of the panel's contents, in points.
-const PANEL_WIDTH: f32 = 300.0;
+pub(crate) const PANEL_WIDTH: f32 = 300.0;
 /// Height of the role bar, in points.
 const BAR_HEIGHT: f32 = 14.0;
 /// Tallest the command line grows before it scrolls, in points.
@@ -308,62 +310,47 @@ fn state(code: u8) -> String {
     format!("{} ({meaning})", char::from(code))
 }
 
-/// Draws the panel for the selected process.
+/// Keeps the link reading the selected process's details.
 pub struct DetailsPlugin;
 
 impl Plugin for DetailsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, follow.run_if(resource_changed::<Selected>))
-            .add_systems(EguiPrimaryContextPass, panel);
+        app.add_systems(Update, follow.run_if(resource_changed::<Selected>));
     }
 }
 
-/// Tells the link which process the panel shows.
+/// Tells the link which process the inspector shows.
 fn follow(selected: Res<Selected>, link: Res<Link>) {
     let _ = link
         .commands
         .send(LinkCommand::Select(selected.0.map(|s| s.id)));
 }
 
-fn panel(
-    mut contexts: EguiContexts,
-    selected: Res<Selected>,
-    link: Res<Link>,
-    names: Query<&Name>,
-    mut requests: MessageWriter<SelectRequest>,
-) -> Result {
-    let Some(selection) = selected.0 else {
-        return Ok(());
-    };
-    let ctx = contexts.ctx_mut()?;
+/// What the inspector's panel holds for process `id`: its facts, or with `terminal` that
+/// terminal's section, given by its class and the count it is drawn at. Until `id`'s details
+/// arrive it says they are being read, or that the collector is unavailable.
+pub(crate) fn contents(
+    ui: &mut egui::Ui,
+    link: &Link,
+    id: ProcessId,
+    terminal: Option<(Class, u32)>,
+) {
     // The status lock is taken and released before the slot's, so the panel never holds both.
     let unavailable = match &*link.status.lock().unwrap_or_else(PoisonError::into_inner) {
         LinkStatus::Down(reason) => Some(format!("Collector unavailable: {reason}")),
         _ => None,
     };
     let slot = link.details.lock();
-    let details = shown(slot.as_ref(), selection.id);
-    let name = names.get(selection.root).map_or("", Name::as_str);
-    let mut open = true;
-    egui::Window::new(format!("{name} · {}", selection.id.pid))
-        .id(egui::Id::new("details"))
-        .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 12.0))
-        .resizable(false)
-        .collapsible(false)
-        .open(&mut open)
-        .show(ctx, |ui| {
-            ui.set_width(PANEL_WIDTH);
-            match details {
-                Some(details) => facts(ui, details),
-                None => {
-                    ui.weak(unavailable.as_deref().unwrap_or("Reading…"));
-                }
-            }
-        });
-    if !open {
-        requests.write(SelectRequest::Clear);
+    ui.set_width(PANEL_WIDTH);
+    match (shown(slot.as_ref(), id), terminal) {
+        (Some(details), None) => facts(ui, details),
+        (Some(details), Some((class, drawn))) => {
+            sockets::terminal(ui, &details.sockets, class, drawn);
+        }
+        (None, _) => {
+            ui.weak(unavailable.as_deref().unwrap_or("Reading…"));
+        }
     }
-    Ok(())
 }
 
 /// The process facts, its command line and its memory.
