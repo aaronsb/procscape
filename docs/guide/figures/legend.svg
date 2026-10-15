@@ -12,12 +12,12 @@
 </defs>
 <rect width="1000" height="2479.6" fill="#03090e"/>
 <text x="24" y="36" font-size="22" fill="#d8dee6" font-weight="bold">The legend</text>
-<text x="24" y="60" font-size="13" fill="#8a9aa8">A small translucent panel at the bottom left of the window names the categories, memory roles, marks, bus kinds, direction</text>
-<text x="24" y="78" font-size="13" fill="#8a9aa8">marks and terminals, in two columns: processes on the left, the rest on the right.</text>
+<text x="24" y="60" font-size="13" fill="#8a9aa8">A small translucent panel at the bottom left of the window names the categories, the strata, memory roles, marks, bus</text>
+<text x="24" y="78" font-size="13" fill="#8a9aa8">kinds, direction marks and terminals, in two columns: processes and the strata on the left, the rest on the right.</text>
 <rect x="16" y="102" width="968" height="769.6" rx="6" fill="#06121a" stroke="#1c3c4c"/>
 <text x="30" y="124" font-size="14" fill="#d8dee6" font-weight="bold">The panel</text>
 <text x="30" y="143" font-size="12" fill="#8a9aa8">Drawn here at 1.6 times its size; in the window its swatches are 10 points and its text 11 points.</text>
-<rect x="250" y="160" width="416" height="689.6" rx="6.4" fill="#03090e" fill-opacity="0.78" stroke="#1c3c4c" stroke-width="1.6"/>
+<rect x="250" y="160" width="472" height="689.6" rx="6.4" fill="#03090e" fill-opacity="0.78" stroke="#1c3c4c" stroke-width="1.6"/>
 <text x="262.8" y="188.8" font-size="17.6" fill="#d8dee6" font-weight="bold">Processes</text>
 <rect x="262.8" y="199.2" width="16" height="16" rx="3.2" fill="#ff5fa8" stroke="#5a5a5a" stroke-width="1.6"/>
 <text x="291.6" y="213.6" font-size="17.6" fill="#d8dee6">graphics</text>
@@ -45,150 +45,169 @@
 <text x="291.6" y="477.6" font-size="17.6" fill="#d8dee6">apps</text>
 <rect x="262.8" y="487.2" width="16" height="16" rx="3.2" fill="#bef6e8" stroke="#5a5a5a" stroke-width="1.6"/>
 <text x="291.6" y="501.6" font-size="17.6" fill="#d8dee6">other</text>
-<text x="435.6" y="188.8" font-size="17.6" fill="#d8dee6" font-weight="bold">Memory</text>
-<rect x="435.6" y="199.2" width="16" height="16" rx="3.2" fill="#0f1d26" stroke="#5a5a5a" stroke-width="1.6"/>
-<text x="464.4" y="213.6" font-size="17.6" fill="#d8dee6">guard</text>
-<rect x="435.6" y="223.2" width="16" height="16" rx="3.2" fill="#7a8696" stroke="#5a5a5a" stroke-width="1.6"/>
-<text x="464.4" y="237.6" font-size="17.6" fill="#d8dee6">kernel</text>
-<rect x="435.6" y="247.2" width="16" height="16" rx="3.2" fill="#ab8add" stroke="#5a5a5a" stroke-width="1.6"/>
-<text x="464.4" y="261.6" font-size="17.6" fill="#d8dee6">stack</text>
-<rect x="435.6" y="271.2" width="16" height="16" rx="3.2" fill="#6cda92" stroke="#5a5a5a" stroke-width="1.6"/>
-<text x="464.4" y="285.6" font-size="17.6" fill="#d8dee6">heap</text>
-<rect x="435.6" y="295.2" width="16" height="16" rx="3.2" fill="#e8a65a" stroke="#5a5a5a" stroke-width="1.6"/>
-<text x="464.4" y="309.6" font-size="17.6" fill="#d8dee6">shared</text>
-<rect x="435.6" y="319.2" width="16" height="16" rx="3.2" fill="#5ddad4" stroke="#5a5a5a" stroke-width="1.6"/>
-<text x="464.4" y="333.6" font-size="17.6" fill="#d8dee6">code</text>
-<rect x="435.6" y="343.2" width="16" height="16" rx="3.2" fill="#347d91" stroke="#5a5a5a" stroke-width="1.6"/>
-<text x="464.4" y="357.6" font-size="17.6" fill="#d8dee6">writable</text>
-<rect x="435.6" y="367.2" width="16" height="16" rx="3.2" fill="#244b5e" stroke="#5a5a5a" stroke-width="1.6"/>
-<text x="464.4" y="381.6" font-size="17.6" fill="#d8dee6">read-only</text>
-<text x="435.6" y="411.2" font-size="17.6" fill="#d8dee6" font-weight="bold">Marked</text>
-<rect x="435.6" y="421.6" width="16" height="16" fill="#3a444e"/>
-<line x1="435.6" y1="421.6" x2="435.6" y2="421.6" stroke="#ffb020" stroke-width="1.92"/>
-<line x1="435.6" y1="428" x2="442" y2="421.6" stroke="#ffb020" stroke-width="1.92"/>
-<line x1="435.6" y1="434.4" x2="448.4" y2="421.6" stroke="#ffb020" stroke-width="1.92"/>
-<line x1="438.8" y1="437.6" x2="451.6" y2="424.8" stroke="#ffb020" stroke-width="1.92"/>
-<line x1="445.2" y1="437.6" x2="451.6" y2="431.2" stroke="#ffb020" stroke-width="1.92"/>
-<rect x="436.4" y="422.4" width="14.4" height="14.4" fill="none" stroke="#5a5a5a" stroke-width="1.6"/>
-<text x="464.4" y="436" font-size="17.6" fill="#d8dee6">write + exec</text>
-<rect x="435.6" y="445.6" width="16" height="16" fill="#3a444e"/>
-<line x1="435.6" y1="445.6" x2="435.6" y2="445.6" stroke="#ff4060" stroke-width="1.28"/>
-<line x1="435.6" y1="452" x2="442" y2="445.6" stroke="#ff4060" stroke-width="1.28"/>
-<line x1="435.6" y1="458.4" x2="448.4" y2="445.6" stroke="#ff4060" stroke-width="1.28"/>
-<line x1="438.8" y1="461.6" x2="451.6" y2="448.8" stroke="#ff4060" stroke-width="1.28"/>
-<line x1="445.2" y1="461.6" x2="451.6" y2="455.2" stroke="#ff4060" stroke-width="1.28"/>
-<line x1="435.6" y1="461.6" x2="435.6" y2="461.6" stroke="#ff4060" stroke-width="1.28"/>
-<line x1="435.6" y1="455.2" x2="442" y2="461.6" stroke="#ff4060" stroke-width="1.28"/>
-<line x1="435.6" y1="448.8" x2="448.4" y2="461.6" stroke="#ff4060" stroke-width="1.28"/>
-<line x1="438.8" y1="445.6" x2="451.6" y2="458.4" stroke="#ff4060" stroke-width="1.28"/>
-<line x1="445.2" y1="445.6" x2="451.6" y2="452" stroke="#ff4060" stroke-width="1.28"/>
-<rect x="436.4" y="446.4" width="14.4" height="14.4" fill="none" stroke="#5a5a5a" stroke-width="1.6"/>
-<text x="464.4" y="460" font-size="17.6" fill="#d8dee6">deleted file</text>
-<rect x="435.6" y="469.6" width="16" height="16" fill="#3a444e"/>
-<circle cx="438.8" cy="472.8" r="1.44" fill="#f2f2f2"/>
-<circle cx="445.2" cy="472.8" r="1.44" fill="#f2f2f2"/>
-<circle cx="451.6" cy="472.8" r="1.44" fill="#f2f2f2"/>
-<circle cx="438.8" cy="479.2" r="1.44" fill="#f2f2f2"/>
-<circle cx="445.2" cy="479.2" r="1.44" fill="#f2f2f2"/>
-<circle cx="451.6" cy="479.2" r="1.44" fill="#f2f2f2"/>
-<circle cx="438.8" cy="485.6" r="1.44" fill="#f2f2f2"/>
-<circle cx="445.2" cy="485.6" r="1.44" fill="#f2f2f2"/>
-<circle cx="451.6" cy="485.6" r="1.44" fill="#f2f2f2"/>
-<rect x="436.4" y="470.4" width="14.4" height="14.4" fill="none" stroke="#5a5a5a" stroke-width="1.6"/>
-<text x="464.4" y="484" font-size="17.6" fill="#d8dee6">shared</text>
-<rect x="435.6" y="493.6" width="16" height="16" fill="#3a444e"/>
-<line x1="438.8" y1="493.6" x2="438.8" y2="509.6" stroke="#9fe8ff" stroke-width="1.92"/>
-<line x1="445.2" y1="493.6" x2="445.2" y2="509.6" stroke="#9fe8ff" stroke-width="1.92"/>
-<line x1="451.6" y1="493.6" x2="451.6" y2="509.6" stroke="#9fe8ff" stroke-width="1.92"/>
-<rect x="436.4" y="494.4" width="14.4" height="14.4" fill="none" stroke="#5a5a5a" stroke-width="1.6"/>
-<text x="464.4" y="508" font-size="17.6" fill="#d8dee6">address cage</text>
-<text x="435.6" y="537.6" font-size="17.6" fill="#d8dee6" font-weight="bold">Buses</text>
-<rect x="435.6" y="548" width="16" height="16" rx="3.2" fill="#3a444e" stroke="#5a5a5a" stroke-width="1.6"/>
-<text x="464.4" y="562.4" font-size="17.6" fill="#d8dee6">unix socket</text>
-<rect x="435.6" y="572" width="16" height="16" fill="#3a444e"/>
-<line x1="435.6" y1="572" x2="435.6" y2="572" stroke="#a5a7aa" stroke-width="1.92"/>
-<line x1="435.6" y1="578.4" x2="442" y2="572" stroke="#a5a7aa" stroke-width="1.92"/>
-<line x1="435.6" y1="584.8" x2="448.4" y2="572" stroke="#a5a7aa" stroke-width="1.92"/>
-<line x1="438.8" y1="588" x2="451.6" y2="575.2" stroke="#a5a7aa" stroke-width="1.92"/>
-<line x1="445.2" y1="588" x2="451.6" y2="581.6" stroke="#a5a7aa" stroke-width="1.92"/>
-<rect x="436.4" y="572.8" width="14.4" height="14.4" fill="none" stroke="#5a5a5a" stroke-width="1.6"/>
-<text x="464.4" y="586.4" font-size="17.6" fill="#d8dee6">pipe</text>
-<rect x="435.6" y="596" width="16" height="16" fill="#3a444e"/>
-<circle cx="438.8" cy="599.2" r="1.44" fill="#a5a7aa"/>
-<circle cx="445.2" cy="599.2" r="1.44" fill="#a5a7aa"/>
-<circle cx="451.6" cy="599.2" r="1.44" fill="#a5a7aa"/>
-<circle cx="438.8" cy="605.6" r="1.44" fill="#a5a7aa"/>
-<circle cx="445.2" cy="605.6" r="1.44" fill="#a5a7aa"/>
-<circle cx="451.6" cy="605.6" r="1.44" fill="#a5a7aa"/>
-<rect x="436.4" y="596.8" width="14.4" height="14.4" fill="none" stroke="#5a5a5a" stroke-width="1.6"/>
-<text x="464.4" y="610.4" font-size="17.6" fill="#d8dee6">network socket</text>
-<rect x="435.6" y="620" width="16" height="16" fill="#3a444e"/>
-<line x1="435.6" y1="620" x2="435.6" y2="620" stroke="#a5a7aa" stroke-width="1.28"/>
-<line x1="435.6" y1="626.4" x2="442" y2="620" stroke="#a5a7aa" stroke-width="1.28"/>
-<line x1="435.6" y1="632.8" x2="448.4" y2="620" stroke="#a5a7aa" stroke-width="1.28"/>
-<line x1="438.8" y1="636" x2="451.6" y2="623.2" stroke="#a5a7aa" stroke-width="1.28"/>
-<line x1="445.2" y1="636" x2="451.6" y2="629.6" stroke="#a5a7aa" stroke-width="1.28"/>
-<line x1="435.6" y1="636" x2="435.6" y2="636" stroke="#a5a7aa" stroke-width="1.28"/>
-<line x1="435.6" y1="629.6" x2="442" y2="636" stroke="#a5a7aa" stroke-width="1.28"/>
-<line x1="435.6" y1="623.2" x2="448.4" y2="636" stroke="#a5a7aa" stroke-width="1.28"/>
-<line x1="438.8" y1="620" x2="451.6" y2="632.8" stroke="#a5a7aa" stroke-width="1.28"/>
-<line x1="445.2" y1="620" x2="451.6" y2="626.4" stroke="#a5a7aa" stroke-width="1.28"/>
-<rect x="436.4" y="620.8" width="14.4" height="14.4" fill="none" stroke="#5a5a5a" stroke-width="1.6"/>
-<text x="464.4" y="634.4" font-size="17.6" fill="#d8dee6">shared resource</text>
-<rect x="435.6" y="644" width="16" height="16" fill="#3a444e"/>
-<polygon points="448.4,652 438.8,646.88 438.8,657.12" fill="#e8e8e8"/>
-<text x="464.4" y="658.4" font-size="17.6" fill="#d8dee6">pipe: one way</text>
-<rect x="435.6" y="668" width="16" height="16" fill="#3a444e"/>
-<polygon points="450.8,676 445.2,670.88 445.2,681.12" fill="#e8e8e8"/>
-<polygon points="436.4,676 442,670.88 442,681.12" fill="#e8e8e8"/>
-<text x="464.4" y="682.4" font-size="17.6" fill="#d8dee6">socket: both ways</text>
-<rect x="435.6" y="692" width="16" height="16" fill="#3a444e"/>
-<circle cx="438.8" cy="695.2" r="1.44" fill="#a5a7aa"/>
-<circle cx="445.2" cy="695.2" r="1.44" fill="#a5a7aa"/>
-<circle cx="451.6" cy="695.2" r="1.44" fill="#a5a7aa"/>
-<circle cx="438.8" cy="701.6" r="1.44" fill="#a5a7aa"/>
-<circle cx="445.2" cy="701.6" r="1.44" fill="#a5a7aa"/>
-<circle cx="451.6" cy="701.6" r="1.44" fill="#a5a7aa"/>
-<rect x="436.4" y="692.8" width="14.4" height="14.4" fill="none" stroke="#5a5a5a" stroke-width="1.6"/>
-<text x="464.4" y="706.4" font-size="17.6" fill="#d8dee6">inferred: no marks</text>
-<text x="435.6" y="736" font-size="17.6" fill="#d8dee6" font-weight="bold">Terminals</text>
-<line x1="435.6" y1="754.4" x2="443.6" y2="754.4" stroke="#3a444e" stroke-width="4.8"/><circle cx="445.2" cy="754.4" r="6.4" fill="#c8d0d8"/>
-<text x="464.4" y="760.8" font-size="17.6" fill="#d8dee6">listening port</text>
-<rect x="437.2" y="772" width="12.8" height="12.8" fill="none" stroke="#a5a7aa" stroke-width="2.24" stroke-dasharray="4.8 3.2"/>
-<text x="464.4" y="784.8" font-size="17.6" fill="#d8dee6">peer unseen</text>
-<circle cx="440.4" cy="804" r="5.12" fill="#8a95a0" fill-opacity="0.67"/>
-<circle cx="447.12" cy="803.2" r="5.44" fill="#8a95a0" fill-opacity="0.67"/>
-<circle cx="443.6" cy="800" r="4.8" fill="#8a95a0" fill-opacity="0.67"/>
-<text x="464.4" y="808.8" font-size="17.6" fill="#d8dee6">unplaced socket</text>
-<text x="464.4" y="832.8" font-size="17.6" fill="#d8dee6">off host ×37</text>
+<text x="491.6" y="188.8" font-size="17.6" fill="#d8dee6" font-weight="bold">Memory</text>
+<rect x="491.6" y="199.2" width="16" height="16" rx="3.2" fill="#0f1d26" stroke="#5a5a5a" stroke-width="1.6"/>
+<text x="520.4" y="213.6" font-size="17.6" fill="#d8dee6">guard</text>
+<rect x="491.6" y="223.2" width="16" height="16" rx="3.2" fill="#7a8696" stroke="#5a5a5a" stroke-width="1.6"/>
+<text x="520.4" y="237.6" font-size="17.6" fill="#d8dee6">kernel</text>
+<rect x="491.6" y="247.2" width="16" height="16" rx="3.2" fill="#ab8add" stroke="#5a5a5a" stroke-width="1.6"/>
+<text x="520.4" y="261.6" font-size="17.6" fill="#d8dee6">stack</text>
+<rect x="491.6" y="271.2" width="16" height="16" rx="3.2" fill="#6cda92" stroke="#5a5a5a" stroke-width="1.6"/>
+<text x="520.4" y="285.6" font-size="17.6" fill="#d8dee6">heap</text>
+<rect x="491.6" y="295.2" width="16" height="16" rx="3.2" fill="#e8a65a" stroke="#5a5a5a" stroke-width="1.6"/>
+<text x="520.4" y="309.6" font-size="17.6" fill="#d8dee6">shared</text>
+<rect x="491.6" y="319.2" width="16" height="16" rx="3.2" fill="#5ddad4" stroke="#5a5a5a" stroke-width="1.6"/>
+<text x="520.4" y="333.6" font-size="17.6" fill="#d8dee6">code</text>
+<rect x="491.6" y="343.2" width="16" height="16" rx="3.2" fill="#347d91" stroke="#5a5a5a" stroke-width="1.6"/>
+<text x="520.4" y="357.6" font-size="17.6" fill="#d8dee6">writable</text>
+<rect x="491.6" y="367.2" width="16" height="16" rx="3.2" fill="#244b5e" stroke="#5a5a5a" stroke-width="1.6"/>
+<text x="520.4" y="381.6" font-size="17.6" fill="#d8dee6">read-only</text>
+<text x="491.6" y="411.2" font-size="17.6" fill="#d8dee6" font-weight="bold">Marked</text>
+<rect x="491.6" y="421.6" width="16" height="16" fill="#3a444e"/>
+<line x1="491.6" y1="421.6" x2="491.6" y2="421.6" stroke="#ffb020" stroke-width="1.92"/>
+<line x1="491.6" y1="428" x2="498" y2="421.6" stroke="#ffb020" stroke-width="1.92"/>
+<line x1="491.6" y1="434.4" x2="504.4" y2="421.6" stroke="#ffb020" stroke-width="1.92"/>
+<line x1="494.8" y1="437.6" x2="507.6" y2="424.8" stroke="#ffb020" stroke-width="1.92"/>
+<line x1="501.2" y1="437.6" x2="507.6" y2="431.2" stroke="#ffb020" stroke-width="1.92"/>
+<rect x="492.4" y="422.4" width="14.4" height="14.4" fill="none" stroke="#5a5a5a" stroke-width="1.6"/>
+<text x="520.4" y="436" font-size="17.6" fill="#d8dee6">write + exec</text>
+<rect x="491.6" y="445.6" width="16" height="16" fill="#3a444e"/>
+<line x1="491.6" y1="445.6" x2="491.6" y2="445.6" stroke="#ff4060" stroke-width="1.28"/>
+<line x1="491.6" y1="452" x2="498" y2="445.6" stroke="#ff4060" stroke-width="1.28"/>
+<line x1="491.6" y1="458.4" x2="504.4" y2="445.6" stroke="#ff4060" stroke-width="1.28"/>
+<line x1="494.8" y1="461.6" x2="507.6" y2="448.8" stroke="#ff4060" stroke-width="1.28"/>
+<line x1="501.2" y1="461.6" x2="507.6" y2="455.2" stroke="#ff4060" stroke-width="1.28"/>
+<line x1="491.6" y1="461.6" x2="491.6" y2="461.6" stroke="#ff4060" stroke-width="1.28"/>
+<line x1="491.6" y1="455.2" x2="498" y2="461.6" stroke="#ff4060" stroke-width="1.28"/>
+<line x1="491.6" y1="448.8" x2="504.4" y2="461.6" stroke="#ff4060" stroke-width="1.28"/>
+<line x1="494.8" y1="445.6" x2="507.6" y2="458.4" stroke="#ff4060" stroke-width="1.28"/>
+<line x1="501.2" y1="445.6" x2="507.6" y2="452" stroke="#ff4060" stroke-width="1.28"/>
+<rect x="492.4" y="446.4" width="14.4" height="14.4" fill="none" stroke="#5a5a5a" stroke-width="1.6"/>
+<text x="520.4" y="460" font-size="17.6" fill="#d8dee6">deleted file</text>
+<rect x="491.6" y="469.6" width="16" height="16" fill="#3a444e"/>
+<circle cx="494.8" cy="472.8" r="1.44" fill="#f2f2f2"/>
+<circle cx="501.2" cy="472.8" r="1.44" fill="#f2f2f2"/>
+<circle cx="507.6" cy="472.8" r="1.44" fill="#f2f2f2"/>
+<circle cx="494.8" cy="479.2" r="1.44" fill="#f2f2f2"/>
+<circle cx="501.2" cy="479.2" r="1.44" fill="#f2f2f2"/>
+<circle cx="507.6" cy="479.2" r="1.44" fill="#f2f2f2"/>
+<circle cx="494.8" cy="485.6" r="1.44" fill="#f2f2f2"/>
+<circle cx="501.2" cy="485.6" r="1.44" fill="#f2f2f2"/>
+<circle cx="507.6" cy="485.6" r="1.44" fill="#f2f2f2"/>
+<rect x="492.4" y="470.4" width="14.4" height="14.4" fill="none" stroke="#5a5a5a" stroke-width="1.6"/>
+<text x="520.4" y="484" font-size="17.6" fill="#d8dee6">shared</text>
+<rect x="491.6" y="493.6" width="16" height="16" fill="#3a444e"/>
+<line x1="494.8" y1="493.6" x2="494.8" y2="509.6" stroke="#9fe8ff" stroke-width="1.92"/>
+<line x1="501.2" y1="493.6" x2="501.2" y2="509.6" stroke="#9fe8ff" stroke-width="1.92"/>
+<line x1="507.6" y1="493.6" x2="507.6" y2="509.6" stroke="#9fe8ff" stroke-width="1.92"/>
+<rect x="492.4" y="494.4" width="14.4" height="14.4" fill="none" stroke="#5a5a5a" stroke-width="1.6"/>
+<text x="520.4" y="508" font-size="17.6" fill="#d8dee6">address cage</text>
+<text x="491.6" y="537.6" font-size="17.6" fill="#d8dee6" font-weight="bold">Buses</text>
+<rect x="491.6" y="548" width="16" height="16" rx="3.2" fill="#3a444e" stroke="#5a5a5a" stroke-width="1.6"/>
+<text x="520.4" y="562.4" font-size="17.6" fill="#d8dee6">unix socket</text>
+<rect x="491.6" y="572" width="16" height="16" fill="#3a444e"/>
+<line x1="491.6" y1="572" x2="491.6" y2="572" stroke="#a5a7aa" stroke-width="1.92"/>
+<line x1="491.6" y1="578.4" x2="498" y2="572" stroke="#a5a7aa" stroke-width="1.92"/>
+<line x1="491.6" y1="584.8" x2="504.4" y2="572" stroke="#a5a7aa" stroke-width="1.92"/>
+<line x1="494.8" y1="588" x2="507.6" y2="575.2" stroke="#a5a7aa" stroke-width="1.92"/>
+<line x1="501.2" y1="588" x2="507.6" y2="581.6" stroke="#a5a7aa" stroke-width="1.92"/>
+<rect x="492.4" y="572.8" width="14.4" height="14.4" fill="none" stroke="#5a5a5a" stroke-width="1.6"/>
+<text x="520.4" y="586.4" font-size="17.6" fill="#d8dee6">pipe</text>
+<rect x="491.6" y="596" width="16" height="16" fill="#3a444e"/>
+<circle cx="494.8" cy="599.2" r="1.44" fill="#a5a7aa"/>
+<circle cx="501.2" cy="599.2" r="1.44" fill="#a5a7aa"/>
+<circle cx="507.6" cy="599.2" r="1.44" fill="#a5a7aa"/>
+<circle cx="494.8" cy="605.6" r="1.44" fill="#a5a7aa"/>
+<circle cx="501.2" cy="605.6" r="1.44" fill="#a5a7aa"/>
+<circle cx="507.6" cy="605.6" r="1.44" fill="#a5a7aa"/>
+<rect x="492.4" y="596.8" width="14.4" height="14.4" fill="none" stroke="#5a5a5a" stroke-width="1.6"/>
+<text x="520.4" y="610.4" font-size="17.6" fill="#d8dee6">network socket</text>
+<rect x="491.6" y="620" width="16" height="16" fill="#3a444e"/>
+<line x1="491.6" y1="620" x2="491.6" y2="620" stroke="#a5a7aa" stroke-width="1.28"/>
+<line x1="491.6" y1="626.4" x2="498" y2="620" stroke="#a5a7aa" stroke-width="1.28"/>
+<line x1="491.6" y1="632.8" x2="504.4" y2="620" stroke="#a5a7aa" stroke-width="1.28"/>
+<line x1="494.8" y1="636" x2="507.6" y2="623.2" stroke="#a5a7aa" stroke-width="1.28"/>
+<line x1="501.2" y1="636" x2="507.6" y2="629.6" stroke="#a5a7aa" stroke-width="1.28"/>
+<line x1="491.6" y1="636" x2="491.6" y2="636" stroke="#a5a7aa" stroke-width="1.28"/>
+<line x1="491.6" y1="629.6" x2="498" y2="636" stroke="#a5a7aa" stroke-width="1.28"/>
+<line x1="491.6" y1="623.2" x2="504.4" y2="636" stroke="#a5a7aa" stroke-width="1.28"/>
+<line x1="494.8" y1="620" x2="507.6" y2="632.8" stroke="#a5a7aa" stroke-width="1.28"/>
+<line x1="501.2" y1="620" x2="507.6" y2="626.4" stroke="#a5a7aa" stroke-width="1.28"/>
+<rect x="492.4" y="620.8" width="14.4" height="14.4" fill="none" stroke="#5a5a5a" stroke-width="1.6"/>
+<text x="520.4" y="634.4" font-size="17.6" fill="#d8dee6">shared resource</text>
+<rect x="491.6" y="644" width="16" height="16" fill="#3a444e"/>
+<polygon points="504.4,652 494.8,646.88 494.8,657.12" fill="#e8e8e8"/>
+<text x="520.4" y="658.4" font-size="17.6" fill="#d8dee6">pipe: one way</text>
+<rect x="491.6" y="668" width="16" height="16" fill="#3a444e"/>
+<polygon points="506.8,676 501.2,670.88 501.2,681.12" fill="#e8e8e8"/>
+<polygon points="492.4,676 498,670.88 498,681.12" fill="#e8e8e8"/>
+<text x="520.4" y="682.4" font-size="17.6" fill="#d8dee6">socket: both ways</text>
+<rect x="491.6" y="692" width="16" height="16" fill="#3a444e"/>
+<circle cx="494.8" cy="695.2" r="1.44" fill="#a5a7aa"/>
+<circle cx="501.2" cy="695.2" r="1.44" fill="#a5a7aa"/>
+<circle cx="507.6" cy="695.2" r="1.44" fill="#a5a7aa"/>
+<circle cx="494.8" cy="701.6" r="1.44" fill="#a5a7aa"/>
+<circle cx="501.2" cy="701.6" r="1.44" fill="#a5a7aa"/>
+<circle cx="507.6" cy="701.6" r="1.44" fill="#a5a7aa"/>
+<rect x="492.4" y="692.8" width="14.4" height="14.4" fill="none" stroke="#5a5a5a" stroke-width="1.6"/>
+<text x="520.4" y="706.4" font-size="17.6" fill="#d8dee6">inferred: no marks</text>
+<text x="491.6" y="736" font-size="17.6" fill="#d8dee6" font-weight="bold">Terminals</text>
+<line x1="491.6" y1="754.4" x2="499.6" y2="754.4" stroke="#3a444e" stroke-width="4.8"/><circle cx="501.2" cy="754.4" r="6.4" fill="#c8d0d8"/>
+<text x="520.4" y="760.8" font-size="17.6" fill="#d8dee6">listening port</text>
+<rect x="493.2" y="772" width="12.8" height="12.8" fill="none" stroke="#a5a7aa" stroke-width="2.24" stroke-dasharray="4.8 3.2"/>
+<text x="520.4" y="784.8" font-size="17.6" fill="#d8dee6">peer unseen</text>
+<circle cx="496.4" cy="804" r="5.12" fill="#8a95a0" fill-opacity="0.67"/>
+<circle cx="503.12" cy="803.2" r="5.44" fill="#8a95a0" fill-opacity="0.67"/>
+<circle cx="499.6" cy="800" r="4.8" fill="#8a95a0" fill-opacity="0.67"/>
+<text x="520.4" y="808.8" font-size="17.6" fill="#d8dee6">unplaced socket</text>
+<text x="520.4" y="832.8" font-size="17.6" fill="#d8dee6">off host ×37</text>
+<text x="262.8" y="531.2" font-size="17.6" fill="#d8dee6" font-weight="bold">Strata</text>
+<rect x="263.6" y="542.4" width="14.4" height="14.4" fill="none" stroke="#1c3c4c" stroke-width="1.6"/>
+<text x="291.6" y="556" font-size="17.6" fill="#666666">sky</text>
+<rect x="263.6" y="566.4" width="14.4" height="14.4" fill="none" stroke="#1c3c4c" stroke-width="1.6"/>
+<text x="291.6" y="580" font-size="17.6" fill="#666666">horizon</text>
+<rect x="263.6" y="590.4" width="14.4" height="14.4" fill="#020609" stroke="#1c3c4c" stroke-width="1.6"/>
+<text x="291.6" y="604" font-size="17.6" fill="#d8dee6">ground</text>
+<rect x="263.6" y="614.4" width="14.4" height="14.4" fill="none" stroke="#1c3c4c" stroke-width="1.6"/>
+<text x="291.6" y="628" font-size="17.6" fill="#666666">machine</text>
+<rect x="263.6" y="638.4" width="14.4" height="14.4" fill="none" stroke="#1c3c4c" stroke-width="1.6"/>
+<text x="291.6" y="652" font-size="17.6" fill="#666666">storage</text>
+<rect x="263.6" y="662.4" width="14.4" height="14.4" fill="none" stroke="#1c3c4c" stroke-width="1.6"/>
+<text x="291.6" y="676" font-size="17.6" fill="#666666">bedrock</text>
+<text x="262.8" y="698.4" font-size="16.0" fill="#666666" font-style="italic">dimmed: not yet drawn</text>
 <line x1="258.8" y1="340.8" x2="230" y2="325.8" stroke="#5f7584" stroke-width="1"/>
 <circle cx="258.8" cy="340.8" r="2.2" fill="#5f7584"/>
 <text x="226" y="330" font-size="12" fill="#d8dee6" text-anchor="end">Processes: the 13</text>
 <text x="226" y="345.6" font-size="12" fill="#d8dee6" text-anchor="end">categories, colouring</text>
 <text x="226" y="361.2" font-size="12" fill="#d8dee6" text-anchor="end">towers, lids, labels,</text>
 <text x="226" y="376.8" font-size="12" fill="#d8dee6" text-anchor="end">hulls and buses</text>
-<line x1="653.2" y1="280.8" x2="696" y2="295.8" stroke="#5f7584" stroke-width="1"/>
-<circle cx="653.2" cy="280.8" r="2.2" fill="#5f7584"/>
-<text x="700" y="300" font-size="12" fill="#d8dee6">Memory: the 8 region roles</text>
-<text x="700" y="315.6" font-size="12" fill="#d8dee6">that colour card stripes</text>
-<line x1="653.2" y1="455.2" x2="696" y2="425.8" stroke="#5f7584" stroke-width="1"/>
-<circle cx="653.2" cy="455.2" r="2.2" fill="#5f7584"/>
-<text x="700" y="430" font-size="12" fill="#d8dee6">Marked: the 4 patterns</text>
-<text x="700" y="445.6" font-size="12" fill="#d8dee6">that single out memory, on</text>
-<text x="700" y="461.2" font-size="12" fill="#d8dee6">a neutral ground</text>
-<line x1="653.2" y1="617.6" x2="696" y2="555.8" stroke="#5f7584" stroke-width="1"/>
-<circle cx="653.2" cy="617.6" r="2.2" fill="#5f7584"/>
-<text x="700" y="560" font-size="12" fill="#d8dee6">Buses: the 4 relation</text>
-<text x="700" y="575.6" font-size="12" fill="#d8dee6">kinds by pattern, then the</text>
-<text x="700" y="591.2" font-size="12" fill="#d8dee6">two direction marks and an</text>
-<text x="700" y="606.8" font-size="12" fill="#d8dee6">inferred relation, which</text>
-<text x="700" y="622.4" font-size="12" fill="#d8dee6">carries none</text>
-<line x1="653.2" y1="780" x2="696" y2="695.8" stroke="#5f7584" stroke-width="1"/>
-<circle cx="653.2" cy="780" r="2.2" fill="#5f7584"/>
-<text x="700" y="700" font-size="12" fill="#d8dee6">Terminals: each class's</text>
-<text x="700" y="715.6" font-size="12" fill="#d8dee6">end-piece, then the</text>
-<text x="700" y="731.2" font-size="12" fill="#d8dee6">landscape's connections</text>
-<text x="700" y="746.8" font-size="12" fill="#d8dee6">off the host</text>
+<line x1="709.2" y1="280.8" x2="736" y2="295.8" stroke="#5f7584" stroke-width="1"/>
+<circle cx="709.2" cy="280.8" r="2.2" fill="#5f7584"/>
+<text x="740" y="300" font-size="12" fill="#d8dee6">Memory: the 8 region roles</text>
+<text x="740" y="315.6" font-size="12" fill="#d8dee6">that colour card stripes</text>
+<line x1="709.2" y1="455.2" x2="736" y2="425.8" stroke="#5f7584" stroke-width="1"/>
+<circle cx="709.2" cy="455.2" r="2.2" fill="#5f7584"/>
+<text x="740" y="430" font-size="12" fill="#d8dee6">Marked: the 4 patterns</text>
+<text x="740" y="445.6" font-size="12" fill="#d8dee6">that single out memory, on</text>
+<text x="740" y="461.2" font-size="12" fill="#d8dee6">a neutral ground</text>
+<line x1="709.2" y1="617.6" x2="736" y2="555.8" stroke="#5f7584" stroke-width="1"/>
+<circle cx="709.2" cy="617.6" r="2.2" fill="#5f7584"/>
+<text x="740" y="560" font-size="12" fill="#d8dee6">Buses: the 4 relation</text>
+<text x="740" y="575.6" font-size="12" fill="#d8dee6">kinds by pattern, then the</text>
+<text x="740" y="591.2" font-size="12" fill="#d8dee6">two direction marks and an</text>
+<text x="740" y="606.8" font-size="12" fill="#d8dee6">inferred relation, which</text>
+<text x="740" y="622.4" font-size="12" fill="#d8dee6">carries none</text>
+<line x1="709.2" y1="780" x2="736" y2="695.8" stroke="#5f7584" stroke-width="1"/>
+<circle cx="709.2" cy="780" r="2.2" fill="#5f7584"/>
+<text x="740" y="700" font-size="12" fill="#d8dee6">Terminals: each class's</text>
+<text x="740" y="715.6" font-size="12" fill="#d8dee6">end-piece, then the</text>
+<text x="740" y="731.2" font-size="12" fill="#d8dee6">landscape's connections</text>
+<text x="740" y="746.8" font-size="12" fill="#d8dee6">off the host</text>
+<line x1="258.8" y1="611.2" x2="230" y2="595.8" stroke="#5f7584" stroke-width="1"/>
+<circle cx="258.8" cy="611.2" r="2.2" fill="#5f7584"/>
+<text x="226" y="600" font-size="12" fill="#d8dee6" text-anchor="end">Strata: the 6 levels from</text>
+<text x="226" y="615.6" font-size="12" fill="#d8dee6" text-anchor="end">sky to bedrock (ADR-308),</text>
+<text x="226" y="631.2" font-size="12" fill="#d8dee6" text-anchor="end">dimmed where not yet drawn</text>
 <rect x="16" y="883.6" width="968" height="246" rx="6" fill="#06121a" stroke="#1c3c4c"/>
 <text x="30" y="905.6" font-size="14" fill="#d8dee6" font-weight="bold">Processes</text>
 <text x="30" y="924.6" font-size="12" fill="#8a9aa8">A process's category colours its tower's lid and label in full, and tints its cards.</text>
@@ -2315,7 +2334,7 @@
 <path d="M553,2335.1L553,2334 M547.2,2338.5L547.2,2337.4 M553,2335.1L547.2,2338.5 M547.2,2337.4L553,2334" stroke="#6c752a"/>
 <path d="M541.4,2335.1L541.4,2334 M547.2,2338.5L547.2,2337.4 M541.4,2335.1L547.2,2338.5 M547.2,2337.4L541.4,2334" stroke="#818b33"/>
 </g>
-<rect x="305" y="2262.5" width="109.2" height="181" rx="1.7" fill="#03090e" fill-opacity="0.78" stroke="#1c3c4c" stroke-width="0.42"/>
+<rect x="305" y="2262.5" width="123.9" height="181" rx="1.7" fill="#03090e" fill-opacity="0.78" stroke="#1c3c4c" stroke-width="0.42"/>
 <text x="308.4" y="2270.1" font-size="4.6" fill="#d8dee6" font-weight="bold">Processes</text>
 <rect x="308.4" y="2272.8" width="4.2" height="4.2" rx="0.8" fill="#ff5fa8" stroke="#5a5a5a" stroke-width="0.42"/>
 <text x="316" y="2276.6" font-size="4.6" fill="#d8dee6">graphics</text>
@@ -2343,116 +2362,130 @@
 <text x="316" y="2345.9" font-size="4.6" fill="#d8dee6">apps</text>
 <rect x="308.4" y="2348.4" width="4.2" height="4.2" rx="0.8" fill="#bef6e8" stroke="#5a5a5a" stroke-width="0.42"/>
 <text x="316" y="2352.2" font-size="4.6" fill="#d8dee6">other</text>
-<text x="353.8" y="2270.1" font-size="4.6" fill="#d8dee6" font-weight="bold">Memory</text>
-<rect x="353.8" y="2272.8" width="4.2" height="4.2" rx="0.8" fill="#0f1d26" stroke="#5a5a5a" stroke-width="0.42"/>
-<text x="361.3" y="2276.6" font-size="4.6" fill="#d8dee6">guard</text>
-<rect x="353.8" y="2279.1" width="4.2" height="4.2" rx="0.8" fill="#7a8696" stroke="#5a5a5a" stroke-width="0.42"/>
-<text x="361.3" y="2282.9" font-size="4.6" fill="#d8dee6">kernel</text>
-<rect x="353.8" y="2285.4" width="4.2" height="4.2" rx="0.8" fill="#ab8add" stroke="#5a5a5a" stroke-width="0.42"/>
-<text x="361.3" y="2289.2" font-size="4.6" fill="#d8dee6">stack</text>
-<rect x="353.8" y="2291.7" width="4.2" height="4.2" rx="0.8" fill="#6cda92" stroke="#5a5a5a" stroke-width="0.42"/>
-<text x="361.3" y="2295.5" font-size="4.6" fill="#d8dee6">heap</text>
-<rect x="353.8" y="2298" width="4.2" height="4.2" rx="0.8" fill="#e8a65a" stroke="#5a5a5a" stroke-width="0.42"/>
-<text x="361.3" y="2301.8" font-size="4.6" fill="#d8dee6">shared</text>
-<rect x="353.8" y="2304.3" width="4.2" height="4.2" rx="0.8" fill="#5ddad4" stroke="#5a5a5a" stroke-width="0.42"/>
-<text x="361.3" y="2308.1" font-size="4.6" fill="#d8dee6">code</text>
-<rect x="353.8" y="2310.6" width="4.2" height="4.2" rx="0.8" fill="#347d91" stroke="#5a5a5a" stroke-width="0.42"/>
-<text x="361.3" y="2314.4" font-size="4.6" fill="#d8dee6">writable</text>
-<rect x="353.8" y="2316.9" width="4.2" height="4.2" rx="0.8" fill="#244b5e" stroke="#5a5a5a" stroke-width="0.42"/>
-<text x="361.3" y="2320.7" font-size="4.6" fill="#d8dee6">read-only</text>
-<text x="353.8" y="2328.5" font-size="4.6" fill="#d8dee6" font-weight="bold">Marked</text>
-<rect x="353.8" y="2331.2" width="4.2" height="4.2" fill="#3a444e"/>
-<line x1="353.76" y1="2331.21" x2="353.76" y2="2331.21" stroke="#ffb020" stroke-width="0.5"/>
-<line x1="353.76" y1="2332.89" x2="355.44" y2="2331.21" stroke="#ffb020" stroke-width="0.5"/>
-<line x1="353.76" y1="2334.57" x2="357.12" y2="2331.21" stroke="#ffb020" stroke-width="0.5"/>
-<line x1="354.6" y1="2335.41" x2="357.96" y2="2332.05" stroke="#ffb020" stroke-width="0.5"/>
-<line x1="356.28" y1="2335.41" x2="357.96" y2="2333.73" stroke="#ffb020" stroke-width="0.5"/>
-<line x1="357.96" y1="2335.41" x2="357.96" y2="2335.41" stroke="#ffb020" stroke-width="0.5"/>
-<rect x="353.97" y="2331.42" width="3.78" height="3.78" fill="none" stroke="#5a5a5a" stroke-width="0.42"/>
-<text x="361.3" y="2335" font-size="4.6" fill="#d8dee6">write + exec</text>
-<rect x="353.8" y="2337.5" width="4.2" height="4.2" fill="#3a444e"/>
-<line x1="353.76" y1="2337.51" x2="353.76" y2="2337.51" stroke="#ff4060" stroke-width="0.34"/>
-<line x1="353.76" y1="2339.19" x2="355.44" y2="2337.51" stroke="#ff4060" stroke-width="0.34"/>
-<line x1="353.76" y1="2340.87" x2="357.12" y2="2337.51" stroke="#ff4060" stroke-width="0.34"/>
-<line x1="354.6" y1="2341.71" x2="357.96" y2="2338.35" stroke="#ff4060" stroke-width="0.34"/>
-<line x1="356.28" y1="2341.71" x2="357.96" y2="2340.03" stroke="#ff4060" stroke-width="0.34"/>
-<line x1="357.96" y1="2341.71" x2="357.96" y2="2341.71" stroke="#ff4060" stroke-width="0.34"/>
-<line x1="353.76" y1="2341.71" x2="353.76" y2="2341.71" stroke="#ff4060" stroke-width="0.34"/>
-<line x1="353.76" y1="2340.03" x2="355.44" y2="2341.71" stroke="#ff4060" stroke-width="0.34"/>
-<line x1="353.76" y1="2338.35" x2="357.12" y2="2341.71" stroke="#ff4060" stroke-width="0.34"/>
-<line x1="354.6" y1="2337.51" x2="357.96" y2="2340.87" stroke="#ff4060" stroke-width="0.34"/>
-<line x1="356.28" y1="2337.51" x2="357.96" y2="2339.19" stroke="#ff4060" stroke-width="0.34"/>
-<line x1="357.96" y1="2337.51" x2="357.96" y2="2337.51" stroke="#ff4060" stroke-width="0.34"/>
-<rect x="353.97" y="2337.72" width="3.78" height="3.78" fill="none" stroke="#5a5a5a" stroke-width="0.42"/>
-<text x="361.3" y="2341.3" font-size="4.6" fill="#d8dee6">deleted file</text>
-<rect x="353.8" y="2343.8" width="4.2" height="4.2" fill="#3a444e"/>
-<circle cx="354.6" cy="2344.7" r="0.38" fill="#f2f2f2"/>
-<circle cx="356.3" cy="2344.7" r="0.38" fill="#f2f2f2"/>
-<circle cx="354.6" cy="2346.3" r="0.38" fill="#f2f2f2"/>
-<circle cx="356.3" cy="2346.3" r="0.38" fill="#f2f2f2"/>
-<rect x="353.97" y="2344.02" width="3.78" height="3.78" fill="none" stroke="#5a5a5a" stroke-width="0.42"/>
-<text x="361.3" y="2347.6" font-size="4.6" fill="#d8dee6">shared</text>
-<rect x="353.8" y="2350.1" width="4.2" height="4.2" fill="#3a444e"/>
-<line x1="354.6" y1="2350.11" x2="354.6" y2="2354.31" stroke="#9fe8ff" stroke-width="0.5"/>
-<line x1="356.28" y1="2350.11" x2="356.28" y2="2354.31" stroke="#9fe8ff" stroke-width="0.5"/>
-<rect x="353.97" y="2350.32" width="3.78" height="3.78" fill="none" stroke="#5a5a5a" stroke-width="0.42"/>
-<text x="361.3" y="2353.9" font-size="4.6" fill="#d8dee6">address cage</text>
-<text x="353.8" y="2361.7" font-size="4.6" fill="#d8dee6" font-weight="bold">Buses</text>
-<rect x="353.8" y="2364.4" width="4.2" height="4.2" rx="0.8" fill="#3a444e" stroke="#5a5a5a" stroke-width="0.42"/>
-<text x="361.3" y="2368.2" font-size="4.6" fill="#d8dee6">unix socket</text>
-<rect x="353.8" y="2370.7" width="4.2" height="4.2" fill="#3a444e"/>
-<line x1="353.76" y1="2370.69" x2="353.76" y2="2370.69" stroke="#a5a7aa" stroke-width="0.5"/>
-<line x1="353.76" y1="2372.37" x2="355.44" y2="2370.69" stroke="#a5a7aa" stroke-width="0.5"/>
-<line x1="353.76" y1="2374.05" x2="357.12" y2="2370.69" stroke="#a5a7aa" stroke-width="0.5"/>
-<line x1="354.6" y1="2374.89" x2="357.96" y2="2371.53" stroke="#a5a7aa" stroke-width="0.5"/>
-<line x1="356.28" y1="2374.89" x2="357.96" y2="2373.21" stroke="#a5a7aa" stroke-width="0.5"/>
-<line x1="357.96" y1="2374.89" x2="357.96" y2="2374.89" stroke="#a5a7aa" stroke-width="0.5"/>
-<rect x="353.97" y="2370.9" width="3.78" height="3.78" fill="none" stroke="#5a5a5a" stroke-width="0.42"/>
-<text x="361.3" y="2374.5" font-size="4.6" fill="#d8dee6">pipe</text>
-<rect x="353.8" y="2377" width="4.2" height="4.2" fill="#3a444e"/>
-<circle cx="354.6" cy="2377.8" r="0.38" fill="#a5a7aa"/>
-<circle cx="356.3" cy="2377.8" r="0.38" fill="#a5a7aa"/>
-<circle cx="354.6" cy="2379.5" r="0.38" fill="#a5a7aa"/>
-<circle cx="356.3" cy="2379.5" r="0.38" fill="#a5a7aa"/>
-<rect x="353.97" y="2377.2" width="3.78" height="3.78" fill="none" stroke="#5a5a5a" stroke-width="0.42"/>
-<text x="361.3" y="2380.8" font-size="4.6" fill="#d8dee6">network socket</text>
-<rect x="353.8" y="2383.3" width="4.2" height="4.2" fill="#3a444e"/>
-<line x1="353.76" y1="2383.29" x2="353.76" y2="2383.29" stroke="#a5a7aa" stroke-width="0.34"/>
-<line x1="353.76" y1="2384.97" x2="355.44" y2="2383.29" stroke="#a5a7aa" stroke-width="0.34"/>
-<line x1="353.76" y1="2386.65" x2="357.12" y2="2383.29" stroke="#a5a7aa" stroke-width="0.34"/>
-<line x1="354.6" y1="2387.49" x2="357.96" y2="2384.13" stroke="#a5a7aa" stroke-width="0.34"/>
-<line x1="356.28" y1="2387.49" x2="357.96" y2="2385.81" stroke="#a5a7aa" stroke-width="0.34"/>
-<line x1="357.96" y1="2387.49" x2="357.96" y2="2387.49" stroke="#a5a7aa" stroke-width="0.34"/>
-<line x1="353.76" y1="2387.49" x2="353.76" y2="2387.49" stroke="#a5a7aa" stroke-width="0.34"/>
-<line x1="353.76" y1="2385.81" x2="355.44" y2="2387.49" stroke="#a5a7aa" stroke-width="0.34"/>
-<line x1="353.76" y1="2384.13" x2="357.12" y2="2387.49" stroke="#a5a7aa" stroke-width="0.34"/>
-<line x1="354.6" y1="2383.29" x2="357.96" y2="2386.65" stroke="#a5a7aa" stroke-width="0.34"/>
-<line x1="356.28" y1="2383.29" x2="357.96" y2="2384.97" stroke="#a5a7aa" stroke-width="0.34"/>
-<line x1="357.96" y1="2383.29" x2="357.96" y2="2383.29" stroke="#a5a7aa" stroke-width="0.34"/>
-<rect x="353.97" y="2383.5" width="3.78" height="3.78" fill="none" stroke="#5a5a5a" stroke-width="0.42"/>
-<text x="361.3" y="2387.1" font-size="4.6" fill="#d8dee6">shared resource</text>
-<rect x="353.8" y="2389.6" width="4.2" height="4.2" fill="#3a444e"/>
-<polygon points="357.12,2391.69 354.6,2390.35 354.6,2393.03" fill="#e8e8e8"/>
-<text x="361.3" y="2393.4" font-size="4.6" fill="#d8dee6">pipe: one way</text>
-<rect x="353.8" y="2395.9" width="4.2" height="4.2" fill="#3a444e"/>
-<polygon points="357.75,2397.99 356.28,2396.65 356.28,2399.33" fill="#e8e8e8"/>
-<polygon points="353.97,2397.99 355.44,2396.65 355.44,2399.33" fill="#e8e8e8"/>
-<text x="361.3" y="2399.7" font-size="4.6" fill="#d8dee6">socket: both ways</text>
-<rect x="353.8" y="2402.2" width="4.2" height="4.2" fill="#3a444e"/>
-<circle cx="354.6" cy="2403" r="0.38" fill="#a5a7aa"/>
-<circle cx="356.3" cy="2403" r="0.38" fill="#a5a7aa"/>
-<circle cx="354.6" cy="2404.7" r="0.38" fill="#a5a7aa"/>
-<circle cx="356.3" cy="2404.7" r="0.38" fill="#a5a7aa"/>
-<rect x="353.97" y="2402.4" width="3.78" height="3.78" fill="none" stroke="#5a5a5a" stroke-width="0.42"/>
-<text x="361.3" y="2406" font-size="4.6" fill="#d8dee6">inferred: no marks</text>
-<text x="353.8" y="2413.7" font-size="4.6" fill="#d8dee6" font-weight="bold">Terminals</text>
-<line x1="353.76" y1="2418.57" x2="355.86" y2="2418.57" stroke="#3a444e" stroke-width="1.26"/><circle cx="356.28" cy="2418.57" r="1.68" fill="#c8d0d8"/>
-<text x="361.3" y="2420.3" font-size="4.6" fill="#d8dee6">listening port</text>
-<rect x="354.18" y="2423.19" width="3.36" height="3.36" fill="none" stroke="#a5a7aa" stroke-width="0.59" stroke-dasharray="1.26 0.84"/>
-<text x="361.3" y="2426.6" font-size="4.6" fill="#d8dee6">peer unseen</text>
-<circle cx="355.02" cy="2431.59" r="1.34" fill="#8a95a0" fill-opacity="0.67"/>
-<circle cx="356.78" cy="2431.38" r="1.43" fill="#8a95a0" fill-opacity="0.67"/>
-<circle cx="355.86" cy="2430.54" r="1.26" fill="#8a95a0" fill-opacity="0.67"/>
-<text x="361.3" y="2432.9" font-size="4.6" fill="#d8dee6">unplaced socket</text>
-<text x="361.3" y="2439.2" font-size="4.6" fill="#d8dee6">off host ×37</text>
+<text x="368.5" y="2270.1" font-size="4.6" fill="#d8dee6" font-weight="bold">Memory</text>
+<rect x="368.5" y="2272.8" width="4.2" height="4.2" rx="0.8" fill="#0f1d26" stroke="#5a5a5a" stroke-width="0.42"/>
+<text x="376" y="2276.6" font-size="4.6" fill="#d8dee6">guard</text>
+<rect x="368.5" y="2279.1" width="4.2" height="4.2" rx="0.8" fill="#7a8696" stroke="#5a5a5a" stroke-width="0.42"/>
+<text x="376" y="2282.9" font-size="4.6" fill="#d8dee6">kernel</text>
+<rect x="368.5" y="2285.4" width="4.2" height="4.2" rx="0.8" fill="#ab8add" stroke="#5a5a5a" stroke-width="0.42"/>
+<text x="376" y="2289.2" font-size="4.6" fill="#d8dee6">stack</text>
+<rect x="368.5" y="2291.7" width="4.2" height="4.2" rx="0.8" fill="#6cda92" stroke="#5a5a5a" stroke-width="0.42"/>
+<text x="376" y="2295.5" font-size="4.6" fill="#d8dee6">heap</text>
+<rect x="368.5" y="2298" width="4.2" height="4.2" rx="0.8" fill="#e8a65a" stroke="#5a5a5a" stroke-width="0.42"/>
+<text x="376" y="2301.8" font-size="4.6" fill="#d8dee6">shared</text>
+<rect x="368.5" y="2304.3" width="4.2" height="4.2" rx="0.8" fill="#5ddad4" stroke="#5a5a5a" stroke-width="0.42"/>
+<text x="376" y="2308.1" font-size="4.6" fill="#d8dee6">code</text>
+<rect x="368.5" y="2310.6" width="4.2" height="4.2" rx="0.8" fill="#347d91" stroke="#5a5a5a" stroke-width="0.42"/>
+<text x="376" y="2314.4" font-size="4.6" fill="#d8dee6">writable</text>
+<rect x="368.5" y="2316.9" width="4.2" height="4.2" rx="0.8" fill="#244b5e" stroke="#5a5a5a" stroke-width="0.42"/>
+<text x="376" y="2320.7" font-size="4.6" fill="#d8dee6">read-only</text>
+<text x="368.5" y="2328.5" font-size="4.6" fill="#d8dee6" font-weight="bold">Marked</text>
+<rect x="368.5" y="2331.2" width="4.2" height="4.2" fill="#3a444e"/>
+<line x1="368.46" y1="2331.21" x2="368.46" y2="2331.21" stroke="#ffb020" stroke-width="0.5"/>
+<line x1="368.46" y1="2332.89" x2="370.14" y2="2331.21" stroke="#ffb020" stroke-width="0.5"/>
+<line x1="368.46" y1="2334.57" x2="371.82" y2="2331.21" stroke="#ffb020" stroke-width="0.5"/>
+<line x1="369.3" y1="2335.41" x2="372.66" y2="2332.05" stroke="#ffb020" stroke-width="0.5"/>
+<line x1="370.98" y1="2335.41" x2="372.66" y2="2333.73" stroke="#ffb020" stroke-width="0.5"/>
+<line x1="372.66" y1="2335.41" x2="372.66" y2="2335.41" stroke="#ffb020" stroke-width="0.5"/>
+<rect x="368.67" y="2331.42" width="3.78" height="3.78" fill="none" stroke="#5a5a5a" stroke-width="0.42"/>
+<text x="376" y="2335" font-size="4.6" fill="#d8dee6">write + exec</text>
+<rect x="368.5" y="2337.5" width="4.2" height="4.2" fill="#3a444e"/>
+<line x1="368.46" y1="2337.51" x2="368.46" y2="2337.51" stroke="#ff4060" stroke-width="0.34"/>
+<line x1="368.46" y1="2339.19" x2="370.14" y2="2337.51" stroke="#ff4060" stroke-width="0.34"/>
+<line x1="368.46" y1="2340.87" x2="371.82" y2="2337.51" stroke="#ff4060" stroke-width="0.34"/>
+<line x1="369.3" y1="2341.71" x2="372.66" y2="2338.35" stroke="#ff4060" stroke-width="0.34"/>
+<line x1="370.98" y1="2341.71" x2="372.66" y2="2340.03" stroke="#ff4060" stroke-width="0.34"/>
+<line x1="372.66" y1="2341.71" x2="372.66" y2="2341.71" stroke="#ff4060" stroke-width="0.34"/>
+<line x1="368.46" y1="2341.71" x2="368.46" y2="2341.71" stroke="#ff4060" stroke-width="0.34"/>
+<line x1="368.46" y1="2340.03" x2="370.14" y2="2341.71" stroke="#ff4060" stroke-width="0.34"/>
+<line x1="368.46" y1="2338.35" x2="371.82" y2="2341.71" stroke="#ff4060" stroke-width="0.34"/>
+<line x1="369.3" y1="2337.51" x2="372.66" y2="2340.87" stroke="#ff4060" stroke-width="0.34"/>
+<line x1="370.98" y1="2337.51" x2="372.66" y2="2339.19" stroke="#ff4060" stroke-width="0.34"/>
+<line x1="372.66" y1="2337.51" x2="372.66" y2="2337.51" stroke="#ff4060" stroke-width="0.34"/>
+<rect x="368.67" y="2337.72" width="3.78" height="3.78" fill="none" stroke="#5a5a5a" stroke-width="0.42"/>
+<text x="376" y="2341.3" font-size="4.6" fill="#d8dee6">deleted file</text>
+<rect x="368.5" y="2343.8" width="4.2" height="4.2" fill="#3a444e"/>
+<circle cx="369.3" cy="2344.7" r="0.38" fill="#f2f2f2"/>
+<circle cx="371" cy="2344.7" r="0.38" fill="#f2f2f2"/>
+<circle cx="369.3" cy="2346.3" r="0.38" fill="#f2f2f2"/>
+<circle cx="371" cy="2346.3" r="0.38" fill="#f2f2f2"/>
+<rect x="368.67" y="2344.02" width="3.78" height="3.78" fill="none" stroke="#5a5a5a" stroke-width="0.42"/>
+<text x="376" y="2347.6" font-size="4.6" fill="#d8dee6">shared</text>
+<rect x="368.5" y="2350.1" width="4.2" height="4.2" fill="#3a444e"/>
+<line x1="369.3" y1="2350.11" x2="369.3" y2="2354.31" stroke="#9fe8ff" stroke-width="0.5"/>
+<line x1="370.98" y1="2350.11" x2="370.98" y2="2354.31" stroke="#9fe8ff" stroke-width="0.5"/>
+<rect x="368.67" y="2350.32" width="3.78" height="3.78" fill="none" stroke="#5a5a5a" stroke-width="0.42"/>
+<text x="376" y="2353.9" font-size="4.6" fill="#d8dee6">address cage</text>
+<text x="368.5" y="2361.7" font-size="4.6" fill="#d8dee6" font-weight="bold">Buses</text>
+<rect x="368.5" y="2364.4" width="4.2" height="4.2" rx="0.8" fill="#3a444e" stroke="#5a5a5a" stroke-width="0.42"/>
+<text x="376" y="2368.2" font-size="4.6" fill="#d8dee6">unix socket</text>
+<rect x="368.5" y="2370.7" width="4.2" height="4.2" fill="#3a444e"/>
+<line x1="368.46" y1="2370.69" x2="368.46" y2="2370.69" stroke="#a5a7aa" stroke-width="0.5"/>
+<line x1="368.46" y1="2372.37" x2="370.14" y2="2370.69" stroke="#a5a7aa" stroke-width="0.5"/>
+<line x1="368.46" y1="2374.05" x2="371.82" y2="2370.69" stroke="#a5a7aa" stroke-width="0.5"/>
+<line x1="369.3" y1="2374.89" x2="372.66" y2="2371.53" stroke="#a5a7aa" stroke-width="0.5"/>
+<line x1="370.98" y1="2374.89" x2="372.66" y2="2373.21" stroke="#a5a7aa" stroke-width="0.5"/>
+<line x1="372.66" y1="2374.89" x2="372.66" y2="2374.89" stroke="#a5a7aa" stroke-width="0.5"/>
+<rect x="368.67" y="2370.9" width="3.78" height="3.78" fill="none" stroke="#5a5a5a" stroke-width="0.42"/>
+<text x="376" y="2374.5" font-size="4.6" fill="#d8dee6">pipe</text>
+<rect x="368.5" y="2377" width="4.2" height="4.2" fill="#3a444e"/>
+<circle cx="369.3" cy="2377.8" r="0.38" fill="#a5a7aa"/>
+<circle cx="371" cy="2377.8" r="0.38" fill="#a5a7aa"/>
+<circle cx="369.3" cy="2379.5" r="0.38" fill="#a5a7aa"/>
+<circle cx="371" cy="2379.5" r="0.38" fill="#a5a7aa"/>
+<rect x="368.67" y="2377.2" width="3.78" height="3.78" fill="none" stroke="#5a5a5a" stroke-width="0.42"/>
+<text x="376" y="2380.8" font-size="4.6" fill="#d8dee6">network socket</text>
+<rect x="368.5" y="2383.3" width="4.2" height="4.2" fill="#3a444e"/>
+<line x1="368.46" y1="2383.29" x2="368.46" y2="2383.29" stroke="#a5a7aa" stroke-width="0.34"/>
+<line x1="368.46" y1="2384.97" x2="370.14" y2="2383.29" stroke="#a5a7aa" stroke-width="0.34"/>
+<line x1="368.46" y1="2386.65" x2="371.82" y2="2383.29" stroke="#a5a7aa" stroke-width="0.34"/>
+<line x1="369.3" y1="2387.49" x2="372.66" y2="2384.13" stroke="#a5a7aa" stroke-width="0.34"/>
+<line x1="370.98" y1="2387.49" x2="372.66" y2="2385.81" stroke="#a5a7aa" stroke-width="0.34"/>
+<line x1="372.66" y1="2387.49" x2="372.66" y2="2387.49" stroke="#a5a7aa" stroke-width="0.34"/>
+<line x1="368.46" y1="2387.49" x2="368.46" y2="2387.49" stroke="#a5a7aa" stroke-width="0.34"/>
+<line x1="368.46" y1="2385.81" x2="370.14" y2="2387.49" stroke="#a5a7aa" stroke-width="0.34"/>
+<line x1="368.46" y1="2384.13" x2="371.82" y2="2387.49" stroke="#a5a7aa" stroke-width="0.34"/>
+<line x1="369.3" y1="2383.29" x2="372.66" y2="2386.65" stroke="#a5a7aa" stroke-width="0.34"/>
+<line x1="370.98" y1="2383.29" x2="372.66" y2="2384.97" stroke="#a5a7aa" stroke-width="0.34"/>
+<line x1="372.66" y1="2383.29" x2="372.66" y2="2383.29" stroke="#a5a7aa" stroke-width="0.34"/>
+<rect x="368.67" y="2383.5" width="3.78" height="3.78" fill="none" stroke="#5a5a5a" stroke-width="0.42"/>
+<text x="376" y="2387.1" font-size="4.6" fill="#d8dee6">shared resource</text>
+<rect x="368.5" y="2389.6" width="4.2" height="4.2" fill="#3a444e"/>
+<polygon points="371.82,2391.69 369.3,2390.35 369.3,2393.03" fill="#e8e8e8"/>
+<text x="376" y="2393.4" font-size="4.6" fill="#d8dee6">pipe: one way</text>
+<rect x="368.5" y="2395.9" width="4.2" height="4.2" fill="#3a444e"/>
+<polygon points="372.45,2397.99 370.98,2396.65 370.98,2399.33" fill="#e8e8e8"/>
+<polygon points="368.67,2397.99 370.14,2396.65 370.14,2399.33" fill="#e8e8e8"/>
+<text x="376" y="2399.7" font-size="4.6" fill="#d8dee6">socket: both ways</text>
+<rect x="368.5" y="2402.2" width="4.2" height="4.2" fill="#3a444e"/>
+<circle cx="369.3" cy="2403" r="0.38" fill="#a5a7aa"/>
+<circle cx="371" cy="2403" r="0.38" fill="#a5a7aa"/>
+<circle cx="369.3" cy="2404.7" r="0.38" fill="#a5a7aa"/>
+<circle cx="371" cy="2404.7" r="0.38" fill="#a5a7aa"/>
+<rect x="368.67" y="2402.4" width="3.78" height="3.78" fill="none" stroke="#5a5a5a" stroke-width="0.42"/>
+<text x="376" y="2406" font-size="4.6" fill="#d8dee6">inferred: no marks</text>
+<text x="368.5" y="2413.7" font-size="4.6" fill="#d8dee6" font-weight="bold">Terminals</text>
+<line x1="368.46" y1="2418.57" x2="370.56" y2="2418.57" stroke="#3a444e" stroke-width="1.26"/><circle cx="370.98" cy="2418.57" r="1.68" fill="#c8d0d8"/>
+<text x="376" y="2420.3" font-size="4.6" fill="#d8dee6">listening port</text>
+<rect x="368.88" y="2423.19" width="3.36" height="3.36" fill="none" stroke="#a5a7aa" stroke-width="0.59" stroke-dasharray="1.26 0.84"/>
+<text x="376" y="2426.6" font-size="4.6" fill="#d8dee6">peer unseen</text>
+<circle cx="369.72" cy="2431.59" r="1.34" fill="#8a95a0" fill-opacity="0.67"/>
+<circle cx="371.48" cy="2431.38" r="1.43" fill="#8a95a0" fill-opacity="0.67"/>
+<circle cx="370.56" cy="2430.54" r="1.26" fill="#8a95a0" fill-opacity="0.67"/>
+<text x="376" y="2432.9" font-size="4.6" fill="#d8dee6">unplaced socket</text>
+<text x="376" y="2439.2" font-size="4.6" fill="#d8dee6">off host ×37</text>
+<text x="308.4" y="2360" font-size="4.6" fill="#d8dee6" font-weight="bold">Strata</text>
+<rect x="308.61" y="2362.92" width="3.78" height="3.78" fill="none" stroke="#1c3c4c" stroke-width="0.42"/>
+<text x="316" y="2366.5" font-size="4.6" fill="#666666">sky</text>
+<rect x="308.61" y="2369.22" width="3.78" height="3.78" fill="none" stroke="#1c3c4c" stroke-width="0.42"/>
+<text x="316" y="2372.8" font-size="4.6" fill="#666666">horizon</text>
+<rect x="308.61" y="2375.52" width="3.78" height="3.78" fill="#020609" stroke="#1c3c4c" stroke-width="0.42"/>
+<text x="316" y="2379.1" font-size="4.6" fill="#d8dee6">ground</text>
+<rect x="308.61" y="2381.82" width="3.78" height="3.78" fill="none" stroke="#1c3c4c" stroke-width="0.42"/>
+<text x="316" y="2385.4" font-size="4.6" fill="#666666">machine</text>
+<rect x="308.61" y="2388.12" width="3.78" height="3.78" fill="none" stroke="#1c3c4c" stroke-width="0.42"/>
+<text x="316" y="2391.7" font-size="4.6" fill="#666666">storage</text>
+<rect x="308.61" y="2394.42" width="3.78" height="3.78" fill="none" stroke="#1c3c4c" stroke-width="0.42"/>
+<text x="316" y="2398" font-size="4.6" fill="#666666">bedrock</text>
+<text x="308.4" y="2403.9" font-size="4.2" fill="#666666" font-style="italic">dimmed: not yet drawn</text>
 </svg>

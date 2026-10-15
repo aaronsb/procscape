@@ -4,7 +4,7 @@
 Usage:
     docs/scripts/visual-guide [--check] [SHEET...]
 
-Sheets: towers, marks, buses, trunks, direction, legend, terminals, and
+Sheets: towers, marks, buses, trunks, direction, legend, terminals, strata, and
 adr-303.
 
 With no SHEET it writes every guide sheet to docs/guide/figures/SHEET.svg.

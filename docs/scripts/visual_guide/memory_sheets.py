@@ -7,7 +7,7 @@ from .values import (
     LEGEND_MARGIN, LEGEND_SWATCH, LID_HEIGHT, LID_OVERHANG, LIFT, MARK, MARKS, MARK_GROUND,
     MAX_CARDS, MAX_WIDTH, MIB, MIN_CARD_HEIGHT, MIN_WIDTH, NOMINAL_HEIGHT, OUTLINE_LIFT,
     OUTLINE_MARGIN, PAGE, PANEL_EDGE, PATTERN_NAMES, RESERVATION_BYTES, ROLE, ROLES, SOLID_HEIGHT,
-    TEXT, TOWER_CAP,
+    NOT_DRAWN, STRATUM_NAMES, TEXT, TOWER_CAP,
 )
 from .colour import bus_colour, card_colour
 from .svg import Svg, View, callout, frac, frame, g, header, pct, size_text, wrap
@@ -320,9 +320,9 @@ def sheet_marks():
 def sheet_legend():
     svg = Svg(1000, 2300)
     header(svg, "The legend", [
-        "A small translucent panel at the bottom left of the window names the categories, memory roles, "
-        "marks, bus kinds, direction marks and terminals, in two columns: processes on the left, the rest "
-        "on the right."])
+        "A small translucent panel at the bottom left of the window names the categories, the strata, memory "
+        "roles, marks, bus kinds, direction marks and terminals, in two columns: processes and the strata on "
+        "the left, the rest on the right."])
     k = 1.6
     panel_h = legend_size(k)[1] + 80
     frame(svg, 16, 102, 968, panel_h, "The panel",
@@ -339,13 +339,16 @@ def sheet_legend():
                        "and an inferred relation, which carries none", 190, 12), 560),
         "Terminals": (wrap("Terminals: each class's end-piece, then the landscape's connections off the host",
                            190, 12), 700),
+        "Strata": (wrap(f"Strata: the {len(STRATUM_NAMES)} levels from sky to bedrock (ADR-308), dimmed where "
+                        f"{NOT_DRAWN}", 190, 12), 600),
     }
     for title, (rows, ty) in notes.items():
         cx, top, bottom = places[title]
-        if title == "Processes":
-            callout(svg, (cx - 4, (top + bottom) / 2), (226, 330), rows, anchor="end")
+        if title in ("Processes", "Strata"):
+            callout(svg, (cx - 4, (top + bottom) / 2), (226, 330 if title == "Processes" else ty), rows,
+                    anchor="end")
         else:
-            callout(svg, (cx + 136 * k, (top + bottom) / 2), (700, ty), rows)
+            callout(svg, (cx + 136 * k, (top + bottom) / 2), (740, ty), rows)
 
     groups = {g[1]: g[2] for g in legend_groups()}
     rows = rows_layout(svg, 102 + panel_h + 12, [

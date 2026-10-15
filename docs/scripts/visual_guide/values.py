@@ -188,6 +188,36 @@ LEGEND_MARGIN = 12.0  # procscape/src/legend.rs:fn legend/vec2(0)
 SWATCH_OUTLINE = "#5a5a5a"  # procscape/src/legend.rs:fn inked_row/from_gray(grey)
 ARROW_INK = "#e8e8e8"  # procscape/src/legend.rs:fn arrow_row/from_gray(grey)
 
+# ------------------------------------------------------------ the strata frame (ADR-308)
+
+FLOOR_HEIGHT = 18.0  # procscape-layout/src/lib.rs:FLOOR_HEIGHT
+FLOOR_MARGIN = 24.0  # procscape/src/scene.rs:FLOOR_MARGIN
+OBJECT_BAND = 16.0  # procscape-layout/src/strata.rs:OBJECT_BAND
+STRATUM_PITCH = 2 * FLOOR_HEIGHT  # procscape-layout/src/strata.rs:STRATUM_PITCH
+HORIZON_PITCHES = 3.0  # procscape-layout/src/strata.rs:HORIZON_PITCHES
+DECK_PITCHES = 2.0  # procscape-layout/src/strata.rs:DECK_PITCHES
+HORIZON_CLEARANCE = 2.0  # procscape-layout/src/strata.rs:HORIZON_CLEARANCE
+# Order mirrored from procscape-layout/src/strata.rs Stratum::ALL, not checked by drift.py (#58).
+STRATUM_NAMES = [  # procscape-layout/src/strata.rs:fn name
+    "sky", "horizon", "ground", "machine", "storage", "bedrock",
+]
+STRATUM_HOLDS = [  # procscape-layout/src/strata.rs:fn holds
+    "remote endpoints", "network interfaces", "processes", "cores, memory, device nodes",
+    "disks, filesystems", "firmware, EFI variables, TPM",
+]
+# Mirrored from procscape/src/strata.rs fn drawn, not checked by drift.py: only the ground's
+# objects are drawn.
+DRAWN = {"ground"}
+NOT_DRAWN_TEXT = ["not yet drawn"]  # procscape/src/strata.rs:NOT_DRAWN[]
+NOT_DRAWN = NOT_DRAWN_TEXT[0]
+# The neutral for what no category classifies: the strata frame, and ADR-303's terminals.
+STEEL = "#9aa6b2"  # procscape/src/palette.rs:STEEL
+PLATE_ALPHA = 0.04  # procscape/src/strata.rs:PLATE_ALPHA
+STRATUM_FONT = 14.0  # procscape/src/labels.rs:STRATUM_FONT
+STRATUM_EDGE = 12.0  # procscape/src/labels.rs:STRATUM_EDGE_PX
+STRATA_DIM = "#666666"  # procscape/src/strata.rs:fn legend_rows/from_gray(grey)
+STRATA_NOTE_FONT = 10.0  # procscape/src/strata.rs:NOTE_FONT
+
 # ------------------------------------------------------------ the sheets' own look
 
 PAGE = BACKGROUND

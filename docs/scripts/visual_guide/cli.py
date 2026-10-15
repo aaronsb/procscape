@@ -8,6 +8,7 @@ from . import drift, prose, values
 from .memory_sheets import sheet_legend, sheet_marks, sheet_towers
 from .bus_sheets import sheet_buses, sheet_direction, sheet_trunks
 from .adr_sheets import sheet_terminals as sheet_adr_303
+from .strata_sheet import sheet_strata
 from .terminal_sheets import sheet_terminals
 
 
@@ -24,6 +25,7 @@ GUIDE_SHEETS = {
     "direction": sheet_direction,
     "legend": sheet_legend,
     "terminals": sheet_terminals,
+    "strata": sheet_strata,
 }
 OTHER_SHEETS = {"adr-303": sheet_adr_303}
 EVERY = {**GUIDE_SHEETS, **OTHER_SHEETS}

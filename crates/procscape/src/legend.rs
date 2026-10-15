@@ -1,5 +1,6 @@
 //! The legend (SPEC §6, §9, §15): category swatches, the memory role colors and marks, the
-//! bus kinds, and the terminals (ADR-303), in a small translucent panel at the bottom left.
+//! bus kinds, the terminals (ADR-303), and the strata (ADR-308), in a small translucent panel at
+//! the bottom left.
 //!
 //! Off-host connections have no shape yet: ADR-303's edge gateway may be replaced by the
 //! strata decision pending in PR #62 (branch adr/landscape-strata), which sends them up to
@@ -271,6 +272,8 @@ fn legend(ctx: &egui::Context, off_host: &str) {
                                 let [r, g, b, _] = color.to_srgba().to_u8_array();
                                 row(ui, color32([r, g, b]), Pattern::Solid, name);
                             }
+                            ui.add_space(4.0);
+                            crate::strata::legend_rows(ui);
                         });
                         ui.add_space(12.0);
                         ui.vertical(|ui| {

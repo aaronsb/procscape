@@ -14,6 +14,7 @@
 
 mod pack;
 mod placement;
+mod strata;
 
 use std::collections::HashMap;
 
@@ -21,6 +22,7 @@ use procscape_protocol::ProcessId;
 
 pub use pack::Lattice;
 pub use placement::{Placement, UpperFloor};
+pub use strata::{HORIZON_CLEARANCE, Horizon, OBJECT_BAND, STRATUM_PITCH, Stratum, ground_top};
 
 use pack::{Part, Style, pack};
 
