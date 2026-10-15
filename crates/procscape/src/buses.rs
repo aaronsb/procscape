@@ -11,7 +11,7 @@ use bevy::{
 };
 
 use crate::{
-    faceted::{self, Faceted},
+    faceted::{self, Faceted, Pattern},
     palette,
     routes::{self, Endpoint, Group, Kind, Relation, TRUNK_AT},
     sweep::MeshData,
@@ -57,21 +57,37 @@ impl Plugin for BusPlugin {
     }
 }
 
-/// The color of a bus of `group` as sRGB bytes. Kinds differ in brightness until their
-/// patterns are drawn.
-fn color((kind, category): Group) -> [u8; 3] {
+/// The color of a bus from a tower of `category`, as sRGB bytes.
+fn color(category: usize) -> [u8; 3] {
     let c = palette::CATEGORIES[category % palette::CATEGORIES.len()];
-    let lift = match kind {
-        Kind::Unix => 0.0,
-        Kind::Pipe => 0.1,
-        Kind::Inet => 0.2,
-        Kind::Shared => -0.1,
-    };
-    let [r, g, b, _] = c
-        .mix(&palette::FLOOR, (MUTE - lift).clamp(0.0, 1.0))
+    let [r, g, b, _] = c.mix(&palette::FLOOR, MUTE).to_srgba().to_u8_array();
+    [r, g, b]
+}
+
+/// How far a bus's pattern ink is drawn from its color toward white, in linear light;
+/// `faceted.wesl` holds the same value.
+const TINT: f32 = 0.35;
+
+/// The ink a bus of sRGB color `rgb` draws its pattern in, as sRGB bytes.
+#[must_use]
+pub fn ink([r, g, b]: [u8; 3]) -> [u8; 3] {
+    let base = LinearRgba::from(Color::srgb_u8(r, g, b));
+    let [r, g, b, _] = Color::from(base.mix(&LinearRgba::WHITE, TINT))
         .to_srgba()
         .to_u8_array();
     [r, g, b]
+}
+
+/// The pattern a bus of `kind` is drawn with, along the band in a lighter tone of its color
+/// (see [`ink`]).
+#[must_use]
+pub fn pattern(kind: Kind) -> Pattern {
+    match kind {
+        Kind::Unix => Pattern::Solid,
+        Kind::Pipe => Pattern::Diagonal,
+        Kind::Inet => Pattern::Dots,
+        Kind::Shared => Pattern::Crosshatch,
+    }
 }
 
 fn mesh(data: MeshData) -> Mesh {
@@ -134,7 +150,7 @@ fn follow(
             Bus,
             Mesh3d(meshes.add(mesh(data))),
             MeshMaterial3d(faceted.solid.clone()),
-            MeshTag::new(faceted::tag_value(color(group), 0)),
+            MeshTag::new(faceted::tag_value(color(group.1), pattern(group.0).bits())),
             Transform::IDENTITY,
         ));
     }
@@ -159,7 +175,15 @@ fn follow(
 mod tests {
     use super::*;
     use crate::{demo, sweep};
+
     use procscape_layout::Placement;
+
+    #[test]
+    fn should_tint_pattern_ink_as_the_shader_does() {
+        let shader = include_str!("faceted.wesl");
+        let line = format!("const BUS_TINT: f32 = {TINT};");
+        assert!(shader.contains(&line), "faceted.wesl lacks {line:?}");
+    }
 
     /// The demo's scene as routing sees it, every tower a nominal size.
     fn demo_scene() -> (

@@ -5,8 +5,11 @@
 //! The faceted shader draws an edge wherever a UV coordinate meets 0 or 1. A band's wide
 //! faces carry `u` across their width and a constant `v`, its narrow faces the reverse, so
 //! only the band's four long edges and its end caps are drawn, never a seam along it. The
-//! second UV channel carries how many buses the band holds, which the shader rules its wide
-//! faces into.
+//! second UV channel carries, on the wide faces, how many buses the band holds, which the
+//! shader rules them into, and the distance along the band in band widths, which the shader
+//! lays a single band's pattern along; the narrow faces and caps carry no lanes and no
+//! pattern. The distance is measured on the centreline, so a pattern is squeezed on the
+//! inside of a bend and stretched on the outside.
 
 use bevy::math::Vec3;
 
@@ -21,7 +24,8 @@ pub struct MeshData {
     pub normals: Vec<[f32; 3]>,
     /// Vertex UVs (see the module docs).
     pub uvs: Vec<[f32; 2]>,
-    /// Second UVs: the lanes to rule across a wide face, then zero.
+    /// Second UVs: the lanes to rule across a wide face, then the distance along the band
+    /// in band widths; narrow faces and caps carry zero lanes, and caps no distance.
     pub lanes: Vec<[f32; 2]>,
     /// Triangle indices.
     pub indices: Vec<u32>,
@@ -42,6 +46,9 @@ pub(crate) struct Sample {
     pub(crate) width: f32,
     pub(crate) height: f32,
     pub(crate) lanes: u32,
+    /// Distance along the centreline from its start, measured in the band's own width as
+    /// it goes, so it keeps rising through a taper.
+    pub(crate) along: f32,
 }
 
 /// How far along each leg corner `i` of `points` wants to reach (its tangent length), before
@@ -110,6 +117,7 @@ pub(crate) fn samples(points: &[Vec3], counts: &[u32], radii: &[f32]) -> Vec<Sam
         width: width_of(c),
         height: height_of(c),
         lanes: c,
+        along: 0.0,
     };
     let reach = reaches(points, radii);
     let mut out = vec![sample(points[0], dir(0), count(0))];
@@ -142,6 +150,10 @@ pub(crate) fn samples(points: &[Vec3], counts: &[u32], radii: &[f32]) -> Vec<Sam
         }
     }
     out.push(sample(points[len - 1], dir(len - 2), count(len - 2)));
+    for i in 1..out.len() {
+        let (a, b) = (out[i - 1], out[i]);
+        out[i].along = a.along + b.at.distance(a.at) * 2.0 / (a.width + b.width);
+    }
     out
 }
 
@@ -163,13 +175,13 @@ pub(crate) fn frames(samples: &[Sample]) -> Vec<(Vec3, Vec3)> {
 }
 
 impl MeshData {
-    fn vertex(&mut self, p: Vec3, normal: Vec3, uv: [f32; 2], lanes: u32) -> u32 {
+    fn vertex(&mut self, p: Vec3, normal: Vec3, uv: [f32; 2], lanes: u32, along: f32) -> u32 {
         let index = u32::try_from(self.positions.len()).unwrap_or(u32::MAX);
         self.positions.push(p.to_array());
         self.normals.push(normal.to_array());
         self.uvs.push(uv);
         #[allow(clippy::cast_precision_loss)]
-        self.lanes.push([lanes as f32, 0.0]);
+        self.lanes.push([lanes as f32, along]);
         index
     }
 
@@ -233,21 +245,21 @@ impl MeshData {
                         false,
                     ),
                 };
-                let lanes = if wide { s.lanes } else { 1 };
+                let lanes = if wide { s.lanes } else { 0 };
                 // The lane count holds across each quad: where it changes, the quad arriving
                 // here closes with the count it set out with and the next starts afresh, so the
                 // shader never rules a fan of lines across a taper.
                 let closing = prev.map_or(lanes, |(_, _, _, set_out)| set_out);
-                let a = self.vertex(s.at + e0, normal, uv0, closing);
-                let b = self.vertex(s.at + e1, normal, uv1, closing);
+                let a = self.vertex(s.at + e0, normal, uv0, closing, s.along);
+                let b = self.vertex(s.at + e1, normal, uv1, closing, s.along);
                 if let Some((pa, pb, pn, _)) = prev {
                     self.quad([pa, pb, b, a], pn + normal);
                 }
                 prev = Some(if closing == lanes {
                     (a, b, normal, lanes)
                 } else {
-                    let a = self.vertex(s.at + e0, normal, uv0, lanes);
-                    let b = self.vertex(s.at + e1, normal, uv1, lanes);
+                    let a = self.vertex(s.at + e0, normal, uv0, lanes, s.along);
+                    let b = self.vertex(s.at + e1, normal, uv1, lanes, s.along);
                     (a, b, normal, lanes)
                 });
             }
@@ -262,7 +274,8 @@ impl MeshData {
                     s.at + w * (sw * hw) + n * (sn * hh),
                     normal,
                     [(sw + 1.0) * 0.5, (sn + 1.0) * 0.5],
-                    1,
+                    0,
+                    0.0,
                 )
             });
             self.quad(ids, normal);
@@ -352,7 +365,8 @@ mod tests {
         mesh.sweep(&[Vec3::ZERO, Vec3::new(2.0, 0.0, 0.0)], &[1], &[]);
         assert_eq!(mesh.positions.len(), 4 * 2 * 2 + 2 * 4);
         assert_eq!(mesh.indices.len(), (4 + 2) * 6);
-        assert!(mesh.lanes.iter().all(|l| (l[0] - 1.0).abs() < 1e-6));
+        let ruled = mesh.lanes.iter().filter(|l| l[0] > 1.5).count();
+        assert_eq!(ruled, 0, "one bus is never ruled");
         let ys: Vec<f32> = mesh.positions.iter().map(|p| p[1]).collect();
         let thickness =
             ys.iter().fold(f32::MIN, |a, &b| a.max(b)) - ys.iter().fold(f32::MAX, |a, &b| a.min(b));
@@ -370,6 +384,70 @@ mod tests {
                 facing.dot((a + b + c) / 3.0 - centre) > 0.0,
                 "wound outward"
             );
+        }
+    }
+
+    #[test]
+    fn should_lay_the_pattern_along_the_band_in_band_widths_through_a_taper() {
+        let points = [
+            Vec3::ZERO,
+            Vec3::new(3.0, 0.0, 0.0),
+            Vec3::new(3.0, 0.0, 3.0),
+            Vec3::new(6.0, 0.0, 3.0),
+        ];
+        let s = samples(&points, &[8, 8, 1], &[]);
+        assert!(s[0].along.abs() < 1e-6);
+        assert!(
+            s.windows(2).all(|w| w[1].along > w[0].along),
+            "rises through every bend and taper: {s:?}"
+        );
+        // Each straight counts one per its own width travelled: the trunk's first, the
+        // single band's last.
+        let step = |a: Sample, b: Sample| (b.along - a.along, a.at.distance(b.at));
+        let (along, run) = step(s[0], s[1]);
+        assert!((along * trunk_width(8) - run).abs() < 1e-4, "{along} {run}");
+        let (along, run) = step(s[s.len() - 2], s[s.len() - 1]);
+        assert!((along * BAND_WIDTH - run).abs() < 1e-4, "{along} {run}");
+        let mut mesh = MeshData::default();
+        mesh.sweep(&points, &[8, 8, 1], &[]);
+        let end = s[s.len() - 1].along;
+        assert!(
+            mesh.lanes
+                .iter()
+                .any(|l| l[0] > 0.5 && (l[1] - end).abs() < 1e-4),
+            "wide faces carry it"
+        );
+    }
+
+    #[test]
+    fn should_count_a_straight_taper_by_its_mean_width() {
+        let points = [
+            Vec3::ZERO,
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(4.0, 0.0, 0.0),
+        ];
+        let s = samples(&points, &[8, 1], &[]);
+        let (a, b) = (s[1], s[2]);
+        let expected = a.at.distance(b.at) * 2.0 / (trunk_width(8) + BAND_WIDTH);
+        assert!((b.along - a.along - expected).abs() < 1e-5, "{s:?}");
+    }
+
+    #[test]
+    fn should_give_lanes_to_wide_faces_only_so_narrow_faces_and_caps_go_unpatterned() {
+        let mut mesh = MeshData::default();
+        mesh.sweep(
+            &[
+                Vec3::ZERO,
+                Vec3::new(3.0, 0.0, 0.0),
+                Vec3::new(3.0, 0.0, 3.0),
+            ],
+            &[1, 1],
+            &[],
+        );
+        // Wide faces hold v at 0.5; narrow faces hold u at 0.5; caps sit at the corners.
+        for (uv, l) in mesh.uvs.iter().zip(&mesh.lanes) {
+            let wide = (uv[1] - 0.5).abs() < 1e-6;
+            assert_eq!(l[0] > 0.5, wide, "{uv:?} {l:?}");
         }
     }
 

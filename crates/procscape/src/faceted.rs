@@ -276,6 +276,8 @@ mod tests {
             "return vec2<f32>(-sign(normal.x) * offset.z, offset.y);".to_owned(),
             "return vec2<f32>(sign(normal.z) * offset.x, offset.y);".to_owned(),
             "face_plane(in.world_position.xyz - centre, in.world_normal)".to_owned(),
+            // A single band's pattern centres on its centre line.
+            "q = select(q, vec2<f32>(in.uv.x - 0.5, in.uv_b.y), lanes < 1.5);".to_owned(),
         ] {
             assert!(shader.contains(&line), "faceted.wesl lacks {line:?}");
         }

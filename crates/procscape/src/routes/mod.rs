@@ -43,6 +43,22 @@ pub enum Kind {
     Shared,
 }
 
+impl Kind {
+    /// Every kind, in tray order.
+    pub const ALL: [Self; 4] = [Self::Unix, Self::Pipe, Self::Inet, Self::Shared];
+
+    /// The kind's name in the legend.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unix => "unix socket",
+            Self::Pipe => "pipe",
+            Self::Inet => "network socket",
+            Self::Shared => "shared resource",
+        }
+    }
+}
+
 /// A connection between two processes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Relation {
