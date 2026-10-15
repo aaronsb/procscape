@@ -232,7 +232,10 @@ impl Server {
                 Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
             });
         if self.verbose {
-            let r = self.state.report;
+            let r = &self.state.report;
+            if let Some(scan) = &r.scan {
+                eprintln!("{}", scan.summary());
+            }
             eprintln!(
                 "seq {} · {} processes · read {:.0} ms · apply {:.1} ms · {} maps parsed · delta {} B · {} viewers",
                 self.state.seq(),
@@ -255,15 +258,15 @@ fn log_error(what: &str, result: io::Result<()>) {
     }
 }
 
-/// Runs the collector: tick every `interval` and serve viewers. Returns only if the accept
-/// thread cannot start or exits.
+/// Runs the collector: advance `state` every `interval` and serve viewers. Returns only if
+/// the accept thread cannot start or exits.
 ///
 /// # Errors
 /// Fails if the accept thread cannot be started or the hello frame cannot be encoded.
 pub fn run(
     bound: Bound,
     interval: Duration,
-    threads: usize,
+    state: State,
     conceal: bool,
     verbose: bool,
 ) -> io::Result<()> {
@@ -284,7 +287,7 @@ pub fn run(
         &mut scratch,
     )?;
     let mut server = Server {
-        state: State::new(threads, conceal),
+        state,
         viewers: HashMap::new(),
         next_id: 0,
         scratch,
@@ -348,14 +351,23 @@ mod tests {
         read_frame(stream, buf, MAX_FRAME).unwrap()
     }
 
-    /// Starts a collector on a private socket ticking every 200 ms.
+    /// Starts a collector on a private socket ticking every 200 ms. It scans relations on
+    /// its first tick only: these tests time the serving loop, not the scan.
     fn start(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         let dir =
             std::env::temp_dir().join(format!("procscape-server-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("collector.sock");
         let bound = local_socket::bind(&path).unwrap();
-        thread::spawn(move || run(bound, Duration::from_millis(200), 2, false, false));
+        thread::spawn(move || {
+            run(
+                bound,
+                Duration::from_millis(200),
+                State::new(2, false).scan_every(u32::MAX),
+                false,
+                false,
+            )
+        });
         (dir, path)
     }
 

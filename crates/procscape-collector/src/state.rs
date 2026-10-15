@@ -1,7 +1,7 @@
 //! The collector's view of the system, advanced one tick at a time into deltas (SPEC §3.3).
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     hash::RandomState,
     sync::atomic::{AtomicUsize, Ordering},
     thread,
@@ -9,13 +9,17 @@ use std::{
 };
 
 use procscape_protocol::{
-    Delta, MapChange, MapState, ProcessId, ProcessInfo, ProcessRecord, ProcessStats, Regions,
-    Snapshot,
+    Delta, Ends, FdState, MapChange, MapState, ProcessId, ProcessInfo, ProcessRecord, ProcessStats,
+    Regions, Relation, Snapshot,
 };
 
 use crate::{
+    fds::{self, Budget, Descriptors, FdRead},
     maps::{MapsError, PathTable, conceal, parse_maps},
-    procfs::{self, Buffers, MapsRead, Observed, Reader},
+    procfs::{self, Buffers, MapsRead, Observed, Reader, Scan},
+    relations::{self, Holdings, SharedMap},
+    scan::{self, ScanReport, Table},
+    sockdiag::{self, UnixDump},
 };
 
 /// One known process.
@@ -28,6 +32,61 @@ struct Entry {
     torn_streak: u8,
     /// The stored map's addresses are concealed (ADR-400).
     concealed: bool,
+    /// Sockets and pipe ends as the last scan to read them found them (ADR-200).
+    descriptors: Option<Descriptors>,
+    /// Whether those descriptors were read.
+    fds: FdState,
+    /// Shared mappings that may join processes, rebuilt whenever the map is parsed.
+    shared: Vec<SharedMap>,
+    /// Wholly this user's by ADR-401's test, read stably on the last tick.
+    own: bool,
+}
+
+impl Entry {
+    /// Keeps what a scan read of the descriptors; a process the scan's budget skipped
+    /// keeps its last ones.
+    fn take_fds(&mut self, read: FdRead) {
+        match read {
+            FdRead::Read(d) => {
+                self.fds = if d.cut { FdState::Cut } else { FdState::Read };
+                self.descriptors = Some(d);
+            }
+            FdRead::KernelThread => (self.fds, self.descriptors) = (FdState::Read, None),
+            FdRead::Unreadable => (self.fds, self.descriptors) = (FdState::Unreadable, None),
+            FdRead::Skipped => {}
+        }
+    }
+}
+
+/// What one read of a map says.
+struct MapRead {
+    /// The new map, when it changed.
+    maps: Option<MapState>,
+    /// The hash to remember, when it changed: `Some(None)` forgets it.
+    #[allow(clippy::option_option)] // the three cases are keep, forget and remember
+    new_hash: Option<Option<u64>>,
+    /// The read tore.
+    torn: bool,
+    /// The shared mappings that may join processes, when the map was parsed anew.
+    shared: Option<Vec<SharedMap>>,
+}
+
+/// How much a relations scan reads (ADR-200 decision 6).
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Most descriptors per process.
+    pub fds_per_process: usize,
+    /// Most descriptors per scan across all processes.
+    pub fds_per_scan: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            fds_per_process: fds::MAX_FDS_PER_PROCESS,
+            fds_per_scan: fds::MAX_FDS_PER_SCAN,
+        }
+    }
 }
 
 /// Torn reads in a row after which the map is reported unreadable rather than kept: a map
@@ -37,7 +96,7 @@ const TORN_LIMIT: u8 = 3;
 const TORN_REASON: &str = "the map changed during every read";
 
 /// How long the last tick took and what it found, for logs and `--dump`.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct TickReport {
     /// Wall time spent reading `/proc`, milliseconds.
     pub read_ms: f64,
@@ -47,6 +106,8 @@ pub struct TickReport {
     pub processes: usize,
     /// Maps re-parsed because their raw bytes changed.
     pub maps_parsed: usize,
+    /// The relations scan, on a tick that ran one.
+    pub scan: Option<ScanReport>,
 }
 
 /// The path table is compacted once it holds more entries than this and twice as many
@@ -69,6 +130,16 @@ pub struct State {
     seq: u64,
     threads: usize,
     page_size: u64,
+    /// Relations and ends as last sent.
+    table: Table,
+    /// Relations are scanned on every this many ticks, counted from the first.
+    scan_every: u32,
+    /// Ticks so far.
+    ticks: u64,
+    /// Where the next scan starts reading, after a scan its budget cut short.
+    resume: u32,
+    /// What a scan reads at most.
+    limits: Limits,
     /// Figures from the last tick.
     pub report: TickReport,
 }
@@ -104,8 +175,19 @@ impl State {
             seq: 0,
             threads: threads.max(1),
             page_size: rustix::param::page_size() as u64,
+            table: Table::default(),
+            scan_every: 1,
+            ticks: 0,
+            resume: 0,
+            limits: Limits::default(),
             report: TickReport::default(),
         }
+    }
+
+    /// Scans relations on every `k`-th tick, the first included (at least 1).
+    pub fn scan_every(mut self, k: u32) -> Self {
+        self.scan_every = k.max(1);
+        self
     }
 
     /// Sequence number of the current state.
@@ -130,8 +212,11 @@ impl State {
     }
 
     /// Reads every process in parallel; maps whose raw bytes are unchanged are not copied.
-    fn read_all(&self) -> Vec<Observed> {
-        let pids = list_pids();
+    /// During a relations `scan`, descriptors are read too, starting where the last scan
+    /// stopped.
+    fn read_all(&self, scan: Option<&Scan<'_>>) -> Vec<Observed> {
+        let mut pids = list_pids();
+        scan::scan_order(&mut pids, self.resume);
         let next = AtomicUsize::new(0);
         let previous = |id: ProcessId| self.entries.get(&id).and_then(|e| e.maps_hash);
         thread::scope(|scope| {
@@ -148,6 +233,7 @@ impl State {
                                 self.page_size,
                                 &self.hasher,
                                 previous,
+                                scan,
                                 &mut buf,
                             ) {
                                 found.push(o);
@@ -164,10 +250,18 @@ impl State {
         })
     }
 
-    /// Reads `/proc` and returns the changes since the previous tick as a delta.
+    /// Reads `/proc` and returns the changes since the previous tick as a delta. Every
+    /// `scan_every`-th tick also scans relations.
     pub fn tick(&mut self) -> Delta {
         let started = Instant::now();
-        let observed = self.read_all();
+        let scanning = self.ticks.is_multiple_of(u64::from(self.scan_every));
+        self.ticks += 1;
+        let budget = Budget::new(self.limits.fds_per_scan);
+        let scan = Scan {
+            budget: &budget,
+            per_process: self.limits.fds_per_process,
+        };
+        let observed = self.read_all(scanning.then_some(&scan));
         let read_done = Instant::now();
 
         let by_pid: HashMap<u32, ProcessId> = observed
@@ -178,10 +272,18 @@ impl State {
         let mut delta = Delta::empty(base, now_ms());
         let mut seen = HashSet::with_capacity(observed.len());
         let mut maps_parsed = 0;
+        let mut report = scanning.then(ScanReport::default);
+        let mut skipped = Vec::new();
         for o in observed {
             seen.insert(o.info.id);
+            if let (Some(report), Some((read, counts))) = (report.as_mut(), &o.fds) {
+                report.note(read, counts);
+                if *read == FdRead::Skipped {
+                    skipped.push(o.info.id.pid);
+                }
+            }
             let parent = by_pid.get(&o.ppid).copied();
-            maps_parsed += usize::from(self.absorb(o, parent, &mut delta));
+            maps_parsed += usize::from(self.absorb(o, parent, scanning, &mut delta));
         }
 
         self.entries.retain(|id, _| {
@@ -191,6 +293,18 @@ impl State {
             }
             alive
         });
+        // An exit, or under --conceal a process no longer the user's own, ends its relations
+        // in this tick, scan or not (ADR-200 decision 8).
+        let (entries, conceal) = (&self.entries, self.conceal);
+        self.table.remove(
+            |id| !entries.contains_key(&id),
+            |id| conceal && entries.get(&id).is_some_and(|e| !e.own),
+            &mut delta,
+        );
+        if let Some(report) = report.as_mut() {
+            self.resume = scan::resume_from(skipped, self.resume);
+            self.scan_relations(report, &mut delta);
+        }
         delta.new_paths = self.paths.take_new();
         self.seq = delta.seq;
         self.compacted = self.paths.len() > self.compact_at;
@@ -207,8 +321,76 @@ impl State {
             apply_ms: read_done.elapsed().as_secs_f64() * 1e3,
             processes: self.entries.len(),
             maps_parsed,
+            scan: report,
         };
         delta
+    }
+
+    /// Pairs what this scan read into relations and terminals and sends what changed
+    /// (ADR-200 decisions 2 to 10).
+    fn scan_relations(&mut self, report: &mut ScanReport, delta: &mut Delta) {
+        let t = Instant::now();
+        let unix = sockdiag::dump_unix().unwrap_or_else(|e| {
+            report.unix_error = Some(e.to_string());
+            UnixDump::default()
+        });
+        report.unix_ms = scan::ms(t);
+        report.unix_sockets = unix.sockets.len();
+        report.unix_cut = unix.cut;
+
+        let t = Instant::now();
+        let mut namespaces: BTreeMap<u64, Vec<u32>> = BTreeMap::new();
+        for (id, e) in &self.entries {
+            if let Some(ns) = e.descriptors.as_ref().and_then(|d| d.netns) {
+                namespaces.entry(ns).or_default().push(id.pid);
+            }
+        }
+        let (tables, stats) = scan::read_tables(&namespaces);
+        (report.tables_ms, report.tables) = (scan::ms(t), stats);
+
+        let t = Instant::now();
+        let holdings: Vec<Holdings<'_>> = self
+            .entries
+            .iter()
+            .map(|(id, e)| Holdings {
+                id: *id,
+                descriptors: e.descriptors.as_ref(),
+                shared: &e.shared,
+            })
+            .collect();
+        let mut paired = relations::pair(&holdings, &unix.sockets, &tables);
+        let entries = &self.entries;
+        let own = |id: ProcessId| entries.get(&id).is_some_and(|e| e.own);
+        if self.conceal {
+            relations::conceal(&mut paired, own);
+        }
+        let conceal = self.conceal;
+        let ends = entries.iter().map(|(&id, e)| {
+            // Another user's process carries no ends under --conceal (decision 10).
+            if conceal && !e.own {
+                return (id, Ends::default());
+            }
+            let mut ends = paired.ends.remove(&id).unwrap_or_default();
+            ends.fds = e.fds;
+            (id, ends)
+        });
+        let ends: Vec<(ProcessId, Ends)> = ends.collect();
+        self.table.replace(paired.relations, ends, delta);
+        report.pair_ms = scan::ms(t);
+        report.tally(
+            self.table.relations().iter(),
+            self.table.ends().iter().map(|(_, e)| e),
+        );
+    }
+
+    /// Relations as last sent, sorted by key.
+    pub fn relations(&self) -> Vec<Relation> {
+        self.table.relations()
+    }
+
+    /// The ends last sent for `id`.
+    pub fn ends_of(&self, id: ProcessId) -> Ends {
+        self.table.ends_of(id)
     }
 
     /// Torn reads in a row for `id`, counting this one when `torn`.
@@ -223,9 +405,52 @@ impl State {
         }
     }
 
+    /// What one read of a map says, its regions parsed and, when `hide`, concealed.
+    fn read_map(&mut self, read: MapsRead, hide: bool) -> MapRead {
+        let (maps, new_hash, torn) = match read {
+            MapsRead::Same => (None, None, false),
+            MapsRead::Changed { hash, raw } => match parse_maps(&raw, &mut self.paths) {
+                Ok(mut regions) => {
+                    let paths = &self.paths;
+                    let shared = relations::shared_maps(&regions, |p| paths.get(p));
+                    if hide {
+                        conceal(&mut regions);
+                    }
+                    return MapRead {
+                        maps: Some(MapState::Regions(Regions(regions))),
+                        new_hash: Some(Some(hash)),
+                        torn: false,
+                        shared: Some(shared),
+                    };
+                }
+                // A torn read says nothing about the map: keep the last one and the hash
+                // that produced it. Changed bytes next tick are parsed again.
+                Err(MapsError::Torn(_)) => (None, None, true),
+                Err(MapsError::Malformed(e)) => {
+                    (Some(MapState::Unreadable(e)), Some(Some(hash)), false)
+                }
+            },
+            MapsRead::Empty => (Some(MapState::Empty), Some(None), false),
+            MapsRead::Unreadable(e) => (Some(MapState::Unreadable(e)), Some(None), false),
+        };
+        MapRead {
+            maps,
+            new_hash,
+            torn,
+            shared: None,
+        }
+    }
+
     /// Folds one observed process into the state and records what changed in `delta`.
-    /// Returns whether its map was re-parsed.
-    fn absorb(&mut self, o: Observed, parent: Option<ProcessId>, delta: &mut Delta) -> bool {
+    /// Returns whether its map was re-parsed. Off a `scanning` tick, a new process's
+    /// descriptors are not yet read.
+    fn absorb(
+        &mut self,
+        o: Observed,
+        parent: Option<ProcessId>,
+        scanning: bool,
+        delta: &mut Delta,
+    ) -> bool {
         let id = o.info.id;
         let mut info = o.info;
         info.parent = parent.filter(|p| *p != id);
@@ -234,34 +459,17 @@ impl State {
         {
             (info.uid, info.euid) = (known.info.uid, known.info.euid);
         }
-        // `new_hash` is `None` when the map is unchanged, else the hash to remember.
         let parsed = matches!(o.maps, MapsRead::Changed { .. });
         // Under `--conceal`, a map this user could not read without privilege, or one read
         // while the process changed identity, travels concealed (SPEC §2, ADR-400, ADR-401).
         let own = o.identity_stable && o.identity.is_some_and(|i| i.is_wholly(self.reader));
         let hide = self.conceal && !own;
-        let (mut maps, mut new_hash, torn) = match o.maps {
-            MapsRead::Same => (None, None, false),
-            MapsRead::Changed { hash, raw } => {
-                match parse_maps(&raw, &mut self.paths) {
-                    Ok(mut regions) => {
-                        if hide {
-                            conceal(&mut regions);
-                        }
-                        let state = MapState::Regions(Regions(regions));
-                        (Some(state), Some(Some(hash)), false)
-                    }
-                    // A torn read says nothing about the map: keep the last one and the hash
-                    // that produced it. Changed bytes next tick are parsed again.
-                    Err(MapsError::Torn(_)) => (None, None, true),
-                    Err(MapsError::Malformed(e)) => {
-                        (Some(MapState::Unreadable(e)), Some(Some(hash)), false)
-                    }
-                }
-            }
-            MapsRead::Empty => (Some(MapState::Empty), Some(None), false),
-            MapsRead::Unreadable(e) => (Some(MapState::Unreadable(e)), Some(None), false),
-        };
+        let MapRead {
+            mut maps,
+            mut new_hash,
+            torn,
+            mut shared,
+        } = self.read_map(o.maps, hide);
         let torn_streak = self.torn_streak(id, torn);
         if torn_streak >= TORN_LIMIT {
             maps = Some(MapState::Unreadable(TORN_REASON.to_owned()));
@@ -272,6 +480,10 @@ impl State {
 
         // Whether a freshly read map was concealed.
         let fresh_concealed = hide && matches!(maps, Some(MapState::Regions(_)));
+        // A map that is gone, unreadable or replaced takes its shared mappings with it.
+        if maps.is_some() && shared.is_none() {
+            shared = Some(Vec::new());
+        }
 
         let Some(entry) = self.entries.get_mut(&id) else {
             let maps = maps.unwrap_or(MapState::Empty);
@@ -280,19 +492,36 @@ impl State {
                 stats: o.stats,
                 maps: maps.clone(),
             });
-            self.entries.insert(
-                id,
-                Entry {
-                    info,
-                    stats: o.stats,
-                    maps,
-                    maps_hash: new_hash.flatten(),
-                    torn_streak,
-                    concealed: fresh_concealed,
-                },
-            );
+            let mut entry = Entry {
+                info,
+                stats: o.stats,
+                maps,
+                maps_hash: new_hash.flatten(),
+                torn_streak,
+                concealed: fresh_concealed,
+                descriptors: None,
+                fds: FdState::NotYetRead,
+                shared: shared.unwrap_or_default(),
+                own,
+            };
+            if let Some((read, _)) = o.fds {
+                entry.take_fds(read);
+            }
+            // Started between scans: sent whole, with no relations and its descriptors not
+            // yet read (another user's under --conceal carries no ends at all).
+            if !scanning && !hide {
+                self.table.started(id, delta);
+            }
+            self.entries.insert(id, entry);
             return parsed;
         };
+        entry.own = own;
+        if let Some((read, _)) = o.fds {
+            entry.take_fds(read);
+        }
+        if let Some(shared) = shared {
+            entry.shared = shared;
+        }
         if entry.info != info {
             delta.info.push(info.clone());
             entry.info = info;
@@ -357,14 +586,16 @@ impl State {
             captured_at_ms: now_ms(),
             paths: self.paths.all().to_vec(),
             processes,
-            relations: Vec::new(),
-            ends: Vec::new(),
+            relations: self.table.relations(),
+            ends: self.table.ends(),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use procscape_protocol::RelationKind;
+
     use super::*;
     use crate::procfs::Identity;
 
@@ -465,6 +696,7 @@ mod tests {
                 hash,
                 raw: raw.to_vec(),
             },
+            fds: None,
         }
     }
 
@@ -478,7 +710,7 @@ mod tests {
         let id = observed(GOOD, 1).info.id;
         let absorb = |state: &mut State, raw: &[u8], hash: u64| {
             let mut delta = empty_delta();
-            state.absorb(observed(raw, hash), None, &mut delta);
+            state.absorb(observed(raw, hash), None, true, &mut delta);
             delta
         };
         let first = absorb(&mut state, GOOD, 1);
@@ -555,7 +787,7 @@ mod tests {
         let mut state = State::new(1, false);
         let other = gapped(&state, changed(), state.reader.uid.wrapping_add(1));
         let id = other.info.id;
-        state.absorb(other, None, &mut empty_delta());
+        state.absorb(other, None, true, &mut empty_delta());
         assert_eq!(spans(&state, id), GAPPED_ABSOLUTE);
     }
 
@@ -565,13 +797,13 @@ mod tests {
         let me = state.reader.uid;
         let first = gapped(&state, changed(), me);
         let id = first.info.id;
-        state.absorb(first, None, &mut empty_delta());
+        state.absorb(first, None, true, &mut empty_delta());
         assert_eq!(spans(&state, id), GAPPED_ABSOLUTE, "own map is absolute");
 
         // A setuid exec: same map bytes, a new effective user.
         let setuid = gapped(&state, MapsRead::Same, me.wrapping_add(1));
         let mut delta = empty_delta();
-        state.absorb(setuid, None, &mut delta);
+        state.absorb(setuid, None, true, &mut delta);
         assert_eq!(delta.maps.len(), 1, "the concealed map is sent");
         assert_eq!(spans(&state, id), GAPPED_CONCEALED);
     }
@@ -582,17 +814,27 @@ mod tests {
         let me = state.reader.uid;
         let other = gapped(&state, changed(), me.wrapping_add(1));
         let id = other.info.id;
-        state.absorb(other, None, &mut empty_delta());
+        state.absorb(other, None, true, &mut empty_delta());
         assert_eq!(spans(&state, id), GAPPED_CONCEALED);
 
         // Back to this user with unchanged bytes: the stored map stays concealed, and its
         // hash is forgotten so the next read is parsed again.
-        state.absorb(gapped(&state, MapsRead::Same, me), None, &mut empty_delta());
+        state.absorb(
+            gapped(&state, MapsRead::Same, me),
+            None,
+            true,
+            &mut empty_delta(),
+        );
         assert_eq!(spans(&state, id), GAPPED_CONCEALED);
         assert!(state.entries[&id].concealed);
         assert_eq!(state.entries[&id].maps_hash, None);
 
-        state.absorb(gapped(&state, changed(), me), None, &mut empty_delta());
+        state.absorb(
+            gapped(&state, changed(), me),
+            None,
+            true,
+            &mut empty_delta(),
+        );
         assert_eq!(spans(&state, id), GAPPED_ABSOLUTE);
         assert!(!state.entries[&id].concealed);
     }
@@ -603,7 +845,7 @@ mod tests {
         let mut torn_identity = gapped(&state, changed(), state.reader.uid);
         torn_identity.identity_stable = false;
         let id = torn_identity.info.id;
-        state.absorb(torn_identity, None, &mut empty_delta());
+        state.absorb(torn_identity, None, true, &mut empty_delta());
         assert_eq!(spans(&state, id), GAPPED_CONCEALED);
     }
 
@@ -649,7 +891,7 @@ mod tests {
         for (pid, (what, identity)) in (1..).zip(shielded) {
             let mut o = as_identity(changed(), identity);
             o.info.id.pid = pid;
-            state.absorb(o, None, &mut empty_delta());
+            state.absorb(o, None, true, &mut empty_delta());
             let id = ProcessId {
                 pid,
                 start_ticks: 7,
@@ -658,7 +900,145 @@ mod tests {
         }
         let o = as_identity(changed(), own);
         let id = o.info.id;
-        state.absorb(o, None, &mut empty_delta());
+        state.absorb(o, None, true, &mut empty_delta());
         assert_eq!(spans(&state, id), GAPPED_ABSOLUTE, "wholly this user's");
+    }
+
+    #[test]
+    fn should_mark_a_process_started_between_scans_not_yet_read() {
+        let mut state = State::new(1, false);
+        let mut delta = empty_delta();
+        state.absorb(observed(GOOD, 1), None, false, &mut delta);
+        let id = observed(GOOD, 1).info.id;
+        assert_eq!(delta.ends, [(id, Ends::not_yet_read())]);
+        assert_eq!(state.snapshot().ends, [(id, Ends::not_yet_read())]);
+
+        // On a scan tick the scan itself reads it; nothing is sent ahead of it.
+        let mut state = State::new(1, false);
+        let mut delta = empty_delta();
+        state.absorb(observed(GOOD, 1), None, true, &mut delta);
+        assert!(delta.ends.is_empty());
+    }
+
+    #[test]
+    fn should_keep_a_skipped_process_for_the_next_scan_and_resume_there() {
+        let me = std::process::id();
+        let mut state = State::new(2, false);
+        // No budget: every process with a descriptor is skipped.
+        state.limits.fds_per_scan = 0;
+        state.tick();
+        let scan = state.report.scan.clone().expect("the first tick scans");
+        assert!(scan.skipped > 0);
+        assert_ne!(state.resume, 0, "the next scan starts at the first skipped");
+        let mine = |state: &State| {
+            state
+                .entries
+                .iter()
+                .find(|(id, _)| id.pid == me)
+                .map(|(_, e)| (e.fds, e.descriptors.is_some()))
+        };
+        assert_eq!(mine(&state), Some((FdState::NotYetRead, false)));
+
+        state.limits = Limits {
+            fds_per_process: 2,
+            ..Limits::default()
+        };
+        state.tick();
+        assert_eq!(mine(&state), Some((FdState::Cut, true)), "cut at 2");
+        assert_eq!(
+            state.resume, 0,
+            "nothing skipped: the next scan starts over"
+        );
+
+        state.limits.fds_per_scan = 0;
+        state.tick();
+        assert_eq!(
+            mine(&state),
+            Some((FdState::Cut, true)),
+            "a skipped process keeps its last descriptors"
+        );
+    }
+
+    #[test]
+    fn should_scan_relations_on_every_kth_tick_only() {
+        let mut state = State::new(2, false).scan_every(3);
+        let scanned: Vec<bool> = (0..4)
+            .map(|_| {
+                state.tick();
+                state.report.scan.is_some()
+            })
+            .collect();
+        assert_eq!(scanned, [true, false, false, true]);
+    }
+
+    /// Kills its children when dropped, so a failed assertion leaves no `sleep` behind.
+    struct Children(Vec<std::process::Child>);
+
+    impl Drop for Children {
+        fn drop(&mut self) {
+            for child in &mut self.0 {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    /// `sleep 600 | cat`, with a unix socket pair joining the two as well: sleep's stdin
+    /// and cat's stdout. Read unprivileged, the scan finds both relations.
+    #[test]
+    fn should_find_the_pipe_and_unix_relations_between_two_children() {
+        use std::{
+            os::{fd::OwnedFd, unix::net::UnixStream},
+            process::{Command, Stdio},
+        };
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let mut sleep = Command::new("sleep")
+            .arg("600")
+            .stdin(Stdio::from(OwnedFd::from(ours)))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pipe = sleep.stdout.take().unwrap();
+        let mut children = Children(vec![sleep]);
+        let cat = Command::new("cat")
+            .stdin(Stdio::from(pipe))
+            .stdout(Stdio::from(OwnedFd::from(theirs)))
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (sleep_pid, cat_pid) = (children.0[0].id(), cat.id());
+        children.0.push(cat);
+
+        let mut state = State::new(2, false);
+        state.tick();
+        let relations = state.relations();
+        let between = |kind| {
+            relations
+                .iter()
+                .find(|r| r.kind == kind && [r.a.pid, r.b.pid].contains(&cat_pid))
+                .copied()
+        };
+        let pipe = between(RelationKind::Pipe).expect("the pipe");
+        assert_eq!(
+            (pipe.a.pid, pipe.b.pid),
+            (sleep_pid, cat_pid),
+            "writer first"
+        );
+        assert_eq!((pipe.count, pipe.candidate), (1, false));
+
+        let scan = state.report.scan.clone().unwrap();
+        if let Some(e) = scan.unix_error {
+            eprintln!("skipped the unix relation: sock_diag unavailable here: {e}");
+            return;
+        }
+        let unix = between(RelationKind::Unix).expect("the socket pair");
+        let mut ends = [unix.a.pid, unix.b.pid];
+        ends.sort_unstable();
+        let mut expected = [sleep_pid, cat_pid];
+        expected.sort_unstable();
+        assert_eq!(ends, expected);
+        assert_eq!(unix.count, 1);
+        assert!(unix.a < unix.b, "the lower identity first");
     }
 }
