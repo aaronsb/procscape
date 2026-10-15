@@ -32,6 +32,7 @@ _Layout, rendering, interaction_
 | [ADR-303](./viewer/ADR-303-sockets-without-a-peer-end-in-terminals-shaped-by-their-class.md) | Sockets without a peer end in terminals shaped by their class | accepted |
 | [ADR-308](./viewer/ADR-308-the-strata-frame-marks-each-stratum-s-level-empty-until-its-objects-are-drawn.md) | The strata frame marks each stratum's level, empty until its objects are drawn | proposed |
 | [ADR-309](./viewer/ADR-309-a-selected-object-s-panel-follows-it-tied-to-its-geometry-by-a-hairline.md) | A selected object's panel follows it, tied to its geometry by a hairline | proposed |
+| [ADR-311](./viewer/ADR-311-a-nested-object-opens-a-second-panel-tied-by-hairlines-to-its-geometry-and-to-its-parent-s-panel.md) | A nested object opens a second panel, tied by hairlines to its geometry and to its parent's panel | proposed |
 
 ## Security
 _Privilege, exposure of other users' data, the local socket_
