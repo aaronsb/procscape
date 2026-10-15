@@ -7,7 +7,6 @@ use super::{
 use bevy::camera::{
     CameraProjection, ComputedCameraValues, PerspectiveProjection, RenderTargetInfo,
 };
-use procscape_protocol::ProcessId;
 
 const ID: ProcessId = ProcessId {
     pid: 7,
@@ -175,7 +174,7 @@ fn should_move_the_panel_on_without_a_jump_as_its_anchor_leaves_the_window() {
             Sight::Out { .. } => crossed.1 = true,
         }
         let spot = spot_of(&camera, &view, sight, bounds, VIEW);
-        let (rect, side) = place(spot, PANEL, VIEW, LAND, held);
+        let (rect, side) = place(spot, PANEL, VIEW, LAND, held, &[]);
         if let Some(last) = last {
             let moved = (rect.min - last.min).abs().max_element();
             assert!(moved < 16.0, "at {x}: {last:?} to {rect:?}, {moved} px");
@@ -208,7 +207,7 @@ fn tower_at(x: f32, y: f32) -> Spot {
 
 #[test]
 fn should_place_the_panel_beside_its_object_inside_the_window_and_off_it() {
-    let at = |spot: Spot, held: Option<Side>| place(spot, PANEL, VIEW, LAND, held);
+    let at = |spot: Spot, held: Option<Side>| place(spot, PANEL, VIEW, LAND, held, &[]);
     // Room on every side: right of the tower's outline by 40, its header level with the lid.
     assert_eq!(
         at(tower_at(400.0, 300.0), None),
@@ -271,21 +270,88 @@ fn should_hold_its_side_when_a_close_object_is_nudged() {
     // Nudged 5 px right, the left has 10 px more room than the right; 5 px left, the right
     // has. Unheld, each nudge picks the other side, 1,256 px across.
     assert_eq!(
-        place(close(5.0), PANEL, VIEW, LAND, None),
+        place(close(5.0), PANEL, VIEW, LAND, None, &[]),
         (Rect::new(12.0, 436.0, 332.0, 676.0), Side::Left)
     );
     assert_eq!(
-        place(close(-5.0), PANEL, VIEW, LAND, None),
+        place(close(-5.0), PANEL, VIEW, LAND, None, &[]),
         (Rect::new(1268.0, 436.0, 1588.0, 676.0), Side::Right)
     );
     // Held, the side that first kept off the anchor stays through every nudge.
     let mut held = None;
     for dx in [-5.0, 5.0, -5.0, 5.0, -3.0, 3.0] {
-        let (rect, side) = place(close(dx), PANEL, VIEW, LAND, held);
+        let (rect, side) = place(close(dx), PANEL, VIEW, LAND, held, &[]);
         assert_eq!(side, Side::Right, "nudged {dx}");
         assert_eq!(rect, Rect::new(1268.0, 436.0, 1588.0, 676.0), "nudged {dx}");
         held = Some(side);
     }
+}
+
+#[test]
+fn should_keep_a_second_panel_off_the_first_by_the_same_room_finding_rule() {
+    // A tower in the middle of the window, room on every side.
+    let spot = Spot {
+        anchor: Vec2::new(800.0, 300.0),
+        object: Rect::new(760.0, 300.0, 840.0, 500.0),
+    };
+    let (first, side) = place(spot, PANEL, VIEW, LAND, None, &[]);
+    assert_eq!(side, Side::Right);
+    // The same spot again, the first panel standing: the next side with the most room.
+    let (second, side) = place(spot, PANEL, VIEW, LAND, None, &[first]);
+    assert_eq!(side, Side::Left);
+    assert!(second.intersect(first).is_empty());
+    // Held on the first's side, it moves off it all the same.
+    assert_eq!(
+        place(spot, PANEL, VIEW, LAND, Some(Side::Right), &[first]).1,
+        Side::Left
+    );
+    // With no side clear of it, keeping off the object still comes first.
+    let everywhere = [VIEW];
+    assert_eq!(
+        place(spot, PANEL, VIEW, LAND, None, &everywhere).1,
+        Side::Right
+    );
+}
+
+#[test]
+fn should_clear_the_bus_filter_only_when_a_different_stretch_is_clicked() {
+    use crate::{
+        buses::lines::BusKey,
+        routes::Kind,
+        select::{BusSelection, SelectedBus},
+    };
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .init_resource::<SelectedBus>()
+        .init_resource::<BusFilter>()
+        .add_systems(Update, clear_filter.run_if(resource_changed::<SelectedBus>));
+    let key = |b| BusKey {
+        a: ID,
+        b: ProcessId {
+            pid: b,
+            start_ticks: 1,
+        },
+        kind: Kind::Unix,
+    };
+    let select = |app: &mut App, b, at: Vec3, chosen| {
+        app.world_mut().resource_mut::<SelectedBus>().0 = Some(BusSelection {
+            key: key(b),
+            at,
+            chosen,
+        });
+        app.update();
+    };
+    let filter = |app: &App| app.world().resource::<BusFilter>().0.clone();
+    select(&mut app, 8, Vec3::ZERO, false);
+    app.world_mut().resource_mut::<BusFilter>().0 = "dbus".into();
+    select(&mut app, 9, Vec3::ZERO, true);
+    assert_eq!(filter(&app), "dbus", "a bus chosen from the list keeps it");
+    select(&mut app, 9, Vec3::X, false);
+    assert_eq!(filter(&app), "", "a click elsewhere clears it");
+    app.world_mut().resource_mut::<BusFilter>().0 = "dbus".into();
+    app.world_mut().resource_mut::<SelectedBus>().0 = None;
+    app.update();
+    assert_eq!(filter(&app), "", "and so does closing the panel");
 }
 
 #[test]
@@ -302,7 +368,16 @@ fn should_keep_a_panel_larger_than_the_window_at_its_top_left() {
 
 #[test]
 fn should_dock_at_the_windows_top_right() {
-    assert_eq!(docked(PANEL, VIEW), Rect::new(1268.0, 12.0, 1588.0, 252.0));
+    assert_eq!(
+        docked(PANEL, VIEW, None),
+        Rect::new(1268.0, 12.0, 1588.0, 252.0)
+    );
+    let first = docked(PANEL, VIEW, None);
+    assert_eq!(
+        docked(PANEL, VIEW, Some(first)),
+        Rect::new(1268.0, 264.0, 1588.0, 504.0),
+        "a second panel docks 12 below the first"
+    );
 }
 
 #[test]

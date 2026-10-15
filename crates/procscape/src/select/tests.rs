@@ -1,6 +1,7 @@
 //! Tests of [`super`].
 
 use super::*;
+use crate::buses::highlight::{Highlight, HighlightPlugin};
 use procscape_layout::{Point, Spot};
 
 fn size(width: f32, height: f32) -> Extent {
@@ -34,6 +35,7 @@ fn pick_towers<K>(ray: Ray3d, towers: impl IntoIterator<Item = (K, Vec3, Extent)
             (key, lo, hi)
         }),
     )
+    .map(|(_, key)| key)
 }
 
 fn down_from(origin: Vec3, toward: Vec3) -> Ray3d {
@@ -112,25 +114,25 @@ fn should_select_a_terminals_process_with_the_terminal_in_focus() {
     // Low from the front: through the end-piece, then the tower's +z face behind it.
     let through = down_from(Vec3::new(0.0, 3.0, 20.0), Vec3::new(0.0, 0.4, 2.6));
     assert_eq!(
-        target_at(through, &towers, &terminals),
-        Some(Selection {
+        target_at(through, 1e-3, &towers, &terminals, &[]),
+        Some(Target::Object(Selection {
             id,
             root,
             focus: Focus::Terminal(Class::Listening),
-        })
+        }))
     );
     // Over the end-piece's top at 0.8: the tower's face at mid-height.
     let over = down_from(Vec3::new(0.0, 3.0, 20.0), Vec3::new(0.0, 5.0, 0.0));
     assert_eq!(
-        target_at(over, &towers, &terminals),
-        Some(Selection {
+        target_at(over, 1e-3, &towers, &terminals, &[]),
+        Some(Target::Object(Selection {
             id,
             root,
             focus: Focus::Process,
-        })
+        }))
     );
     assert_eq!(
-        target_at(through, &[], &terminals),
+        target_at(through, 1e-3, &[], &terminals, &[]),
         None,
         "a terminal whose tower is gone selects nothing"
     );
@@ -241,8 +243,16 @@ fn should_drop_a_press_on_a_blocked_frame() {
 /// The select plugin as the viewer wires it, with the input it reads.
 fn app() -> App {
     let mut app = App::new();
-    app.add_plugins((MinimalPlugins, SelectPlugin))
+    app.add_plugins((MinimalPlugins, SelectPlugin, HighlightPlugin))
         .init_resource::<Assets<GizmoAsset>>()
+        .init_resource::<Assets<Mesh>>()
+        .insert_resource(crate::faceted::Faceted {
+            cube: Handle::default(),
+            solid: Handle::default(),
+            lid: Handle::default(),
+            join: Handle::default(),
+            slab: Handle::default(),
+        })
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<ButtonInput<MouseButton>>()
         .init_resource::<EguiWantsInput>();
@@ -393,4 +403,313 @@ fn should_not_select_a_tower_the_feed_spawns_in_the_same_frame() {
     app.world_mut().write_message(SelectRequest::Pid(9));
     app.update();
     assert!(app.world().resource::<Selected>().0.is_some());
+}
+
+fn pid(pid: u32) -> ProcessId {
+    ProcessId {
+        pid,
+        start_ticks: 1,
+    }
+}
+
+/// A unix socket bus from `a` to `b` running straight along x from −5 to 5 at height `y` and
+/// depth `z`, one band wide.
+fn bus(a: u32, b: u32, y: f32, z: f32) -> BusLine {
+    let (from, to) = (Vec3::new(-5.0, y, z), Vec3::new(5.0, y, z));
+    BusLine {
+        key: BusKey {
+            a: pid(a),
+            b: pid(b),
+            kind: Kind::Unix,
+        },
+        strand: 0,
+        candidate: false,
+        group: (Kind::Unix, 0),
+        corners: vec![from, to],
+        counts: vec![1],
+        radii: Vec::new(),
+        drawn: vec![from, to],
+        half_widths: vec![0.15, 0.15],
+    }
+}
+
+#[test]
+fn should_pick_whichever_of_a_bus_and_a_tower_the_ray_meets_first() {
+    let eye = Vec3::new(0.0, 4.0, 20.0);
+    let ray = down_from(eye, Vec3::new(0.0, 0.15, 0.0));
+    let root = Entity::from_bits(42);
+    let behind = [(root, pid(7), Vec3::new(0.0, 0.0, -3.0), size(2.0, 8.0))];
+    let lines = [bus(7, 8, 0.15, 0.0)];
+    let Some(Target::Bus(picked)) = target_at(ray, 1e-3, &behind, &[], &lines) else {
+        panic!("the bus stands before the tower");
+    };
+    assert_eq!(picked.key, lines[0].key);
+    assert!(
+        picked.at.abs_diff_eq(Vec3::new(0.0, 0.15, 0.0), 0.02),
+        "{}",
+        picked.at
+    );
+    let before = [(root, pid(7), Vec3::new(0.0, 0.0, 6.0), size(2.0, 8.0))];
+    assert_eq!(
+        target_at(ray, 1e-3, &before, &[], &lines),
+        Some(Target::Object(Selection {
+            id: pid(7),
+            root,
+            focus: Focus::Process,
+        })),
+        "a tower in front of the bus wins"
+    );
+}
+
+/// A camera 10 from the origin on +z looking at it, with a 90° vertical field of view on a
+/// 1600 × 900 window, as the renderer would compute it, and the orbit marking it as the
+/// scene's camera.
+fn spawn_camera(app: &mut App) {
+    use bevy::camera::{
+        CameraProjection, ComputedCameraValues, PerspectiveProjection, RenderTargetInfo,
+    };
+    let camera = Camera {
+        computed: ComputedCameraValues {
+            clip_from_view: PerspectiveProjection {
+                fov: std::f32::consts::FRAC_PI_2,
+                aspect_ratio: 16.0 / 9.0,
+                ..default()
+            }
+            .get_clip_from_view(),
+            target_info: Some(RenderTargetInfo {
+                physical_size: UVec2::new(1600, 900),
+                scale_factor: 1.0,
+            }),
+            ..default()
+        },
+        ..default()
+    };
+    let at = Transform::from_xyz(0.0, 0.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y);
+    app.world_mut().spawn((
+        camera,
+        at,
+        GlobalTransform::from(at),
+        OrbitCamera {
+            target: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 10.0,
+        },
+    ));
+}
+
+/// Routes `lines` as their own strands, each line's index its strand's, as a routing pass
+/// leaves them.
+fn route(app: &mut App, mut lines: Vec<BusLine>) {
+    let strands = lines
+        .iter_mut()
+        .enumerate()
+        .map(|(i, line)| {
+            line.strand = i;
+            crate::routes::Strand {
+                points: line.corners.clone(),
+                counts: line.counts.clone(),
+                radii: line.radii.clone(),
+                reversed: false,
+                candidate: line.candidate,
+                group: line.group,
+                relation: i,
+            }
+        })
+        .collect();
+    app.world_mut()
+        .resource_mut::<crate::buses::Routed>()
+        .0
+        .strands = strands;
+    app.world_mut().resource_mut::<BusLines>().0 = lines;
+}
+
+/// 7 to 8 and 7 to 10 sharing a stretch along x from −5 to 5 across the middle of the view,
+/// and 7 to 9 alone below it.
+fn shared(app: &mut App) {
+    let pair = |b| BusLine {
+        counts: vec![2],
+        ..bus(7, b, 0.0, 0.0)
+    };
+    route(app, vec![pair(8), pair(10), bus(7, 9, -3.0, 0.0)]);
+}
+
+/// The select plugin with a camera and the buses of [`shared`] routed.
+fn bus_app() -> App {
+    let mut app = app();
+    spawn_camera(&mut app);
+    shared(&mut app);
+    app.update();
+    app
+}
+
+fn selected_bus(app: &App) -> Option<BusSelection> {
+    app.world().resource::<SelectedBus>().0
+}
+
+fn selected_process(app: &App) -> Option<Selection> {
+    app.world().resource::<Selected>().0
+}
+
+fn key(a: u32, b: u32) -> BusKey {
+    BusKey {
+        a: pid(a),
+        b: pid(b),
+        kind: Kind::Unix,
+    }
+}
+
+/// The highlight drawn: its colour and pattern tag, and how many vertices its meshes hold.
+fn highlighted(app: &mut App) -> Option<(u32, usize)> {
+    let drawn: Vec<(u32, Handle<Mesh>)> = app
+        .world_mut()
+        .query_filtered::<(&bevy::mesh::MeshTag, &Mesh3d), With<Highlight>>()
+        .iter(app.world())
+        .map(|(tag, mesh)| (tag.value, mesh.0.clone()))
+        .collect();
+    let meshes = app.world().resource::<Assets<Mesh>>();
+    let vertices = drawn
+        .iter()
+        .map(|(_, h)| meshes.get(h).map_or(0, Mesh::count_vertices))
+        .sum();
+    drawn.first().map(|(tag, _)| (*tag, vertices))
+}
+
+/// How many vertices one of [`bus`]'s bands sweeps into.
+fn band_vertices() -> usize {
+    let mut data = crate::sweep::MeshData::default();
+    let line = bus(7, 8, 0.0, 0.0);
+    data.sweep(&line.corners, &line.counts, &line.radii);
+    data.positions.len()
+}
+
+#[test]
+fn should_select_every_bus_on_a_clicked_stretch_and_highlight_them_until_one_is_chosen() {
+    let mut app = bus_app();
+    // 200 px right of centre and 2 px under the stretch, 45 px to a unit at its distance:
+    // 4.44 along it.
+    app.world_mut()
+        .write_message(SelectRequest::At(Vec2::new(1000.0, 452.0)));
+    app.update();
+    let picked = selected_bus(&app).expect("the stretch under the click");
+    assert!(!picked.chosen, "met by a click, not chosen");
+    assert!(
+        picked
+            .at
+            .abs_diff_eq(Vec3::new(200.0 / 45.0, 0.0, 0.0), 0.03),
+        "{}",
+        picked.at
+    );
+    let buses = app.world().resource::<BusLines>();
+    let held: Vec<BusKey> = picked.held(buses).iter().map(|&i| buses.0[i].key).collect();
+    assert_eq!(held, [key(7, 8), key(7, 10)]);
+    let selection = crate::buses::highlight::colour();
+    let tag = crate::faceted::tag_value(
+        selection,
+        crate::buses::pattern(Kind::Unix).bits() | crate::buses::arrows(Kind::Unix).bits(),
+    );
+    let one = band_vertices();
+    assert_eq!(
+        highlighted(&mut app),
+        Some((tag, 2 * one)),
+        "both buses, in the selection colour"
+    );
+    app.world_mut()
+        .write_message(SelectRequest::Carried(key(7, 10)));
+    app.update();
+    let chosen = selected_bus(&app).unwrap();
+    assert_eq!((chosen.key, chosen.chosen), (key(7, 10), true));
+    assert!(chosen.at.abs_diff_eq(picked.at, 1e-4), "tied where clicked");
+    assert_eq!(
+        highlighted(&mut app),
+        Some((tag, one)),
+        "narrowed to the chosen bus"
+    );
+    // 60 px off the buses: empty floor clears it, and the colour goes back.
+    app.world_mut()
+        .write_message(SelectRequest::At(Vec2::new(1000.0, 510.0)));
+    app.update();
+    assert_eq!(selected_bus(&app), None);
+    assert_eq!(highlighted(&mut app), None);
+}
+
+#[test]
+fn should_select_a_bus_by_its_ends_pids_in_either_order_at_its_middle() {
+    let mut app = bus_app();
+    app.world_mut()
+        .write_message(SelectRequest::Bus(9, 7, Some(Kind::Pipe)));
+    app.update();
+    assert_eq!(selected_bus(&app), None, "no pipe joins them");
+    app.world_mut()
+        .write_message(SelectRequest::Bus(9, 7, None));
+    app.update();
+    let picked = selected_bus(&app).expect("the bus between 7 and 9");
+    assert_eq!((picked.key, picked.chosen), (key(7, 9), true));
+    assert!(picked.at.abs_diff_eq(Vec3::new(0.0, -3.0, 0.0), 1e-5));
+    assert_eq!(highlighted(&mut app).map(|h| h.1), Some(band_vertices()));
+}
+
+#[test]
+fn should_keep_a_bus_and_a_process_selected_together_each_in_its_slot() {
+    let (mut app, selection) = selected_app();
+    shared(&mut app);
+    app.world_mut()
+        .write_message(SelectRequest::Bus(7, 9, None));
+    app.update();
+    assert_eq!(selected_bus(&app).map(|b| b.key), Some(key(7, 9)));
+    assert_eq!(selected_process(&app), Some(selection), "the process stays");
+    assert!(outlined(&mut app).1, "and so does its outline");
+    app.world_mut().write_message(SelectRequest::Pid(7));
+    app.world_mut()
+        .write_message(SelectRequest::Bus(8, 7, None));
+    app.update();
+    assert_eq!(selected_bus(&app).map(|b| b.key), Some(key(7, 8)));
+    assert_eq!(selected_process(&app), Some(selection));
+    // A panel's close button closes its own slot only.
+    app.world_mut()
+        .write_message(SelectRequest::Close(Panel::Process));
+    app.update();
+    assert_eq!(selected_process(&app), None);
+    assert!(selected_bus(&app).is_some());
+    app.world_mut().write_message(SelectRequest::Pid(7));
+    app.world_mut().write_message(SelectRequest::Clear);
+    app.update();
+    assert_eq!((selected_process(&app), selected_bus(&app)), (None, None));
+}
+
+#[test]
+fn should_close_the_bus_panel_on_escape_before_the_process_selection() {
+    let (mut app, selection) = selected_app();
+    shared(&mut app);
+    app.world_mut()
+        .write_message(SelectRequest::Bus(7, 9, None));
+    app.update();
+    assert!(highlighted(&mut app).is_some());
+    press_escape(&mut app);
+    assert_eq!(selected_bus(&app), None);
+    assert_eq!(selected_process(&app), Some(selection));
+    assert_eq!(highlighted(&mut app), None, "closing restores the colour");
+    press_escape(&mut app);
+    assert_eq!(selected_process(&app), None);
+}
+
+#[test]
+fn should_follow_the_selected_bus_when_rerouted_and_clear_it_once_unrouted() {
+    let mut app = bus_app();
+    app.world_mut()
+        .write_message(SelectRequest::Bus(7, 9, None));
+    app.update();
+    // Rerouted a unit deeper: the tie moves onto it.
+    route(&mut app, vec![bus(7, 9, -3.0, 1.0)]);
+    app.update();
+    let moved = selected_bus(&app).unwrap();
+    assert!(
+        moved.at.abs_diff_eq(Vec3::new(0.0, -3.0, 1.0), 1e-5),
+        "{}",
+        moved.at
+    );
+    route(&mut app, vec![bus(7, 8, 0.0, 0.0)]);
+    app.update();
+    assert_eq!(selected_bus(&app), None);
+    assert_eq!(highlighted(&mut app), None);
 }

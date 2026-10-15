@@ -1,34 +1,46 @@
-//! The inspector (ADR-309): the selected object's panel, standing beside the object in screen
-//! space and joined to it by a hairline that ends where the object is drawn.
+//! The inspector (ADR-309): each selected object's panel, standing beside the object in
+//! screen space and joined to it by a hairline that ends where the object is drawn.
 //!
-//! Selecting a tower opens its process's panel, the details of SPEC §15; selecting a terminal
-//! opens that terminal's panel and selects its process (ADR-303 decision 8 as ADR-309 amends
-//! it). The hairline's anchor is read every frame from the geometry as drawn: the centre of
-//! the tower's lid, or of the top of the terminal's end-piece. The panel floats beside the
-//! anchor ([`place`]); `I` or the panel's own button docks it at the window's top right, where
-//! it keeps its hairline. Only one panel is open at a time.
+//! Each [`Panel`] slot opens its own panel, and they stand open together. Selecting a tower
+//! opens its process's panel, the details of SPEC §15; selecting a terminal opens that
+//! terminal's panel and selects its process (ADR-303 decision 8 as ADR-309 amends it);
+//! selecting a bus opens the bus's panel ([`bus`]) beside it. The hairline's anchor is read
+//! every frame from the geometry as drawn: the centre of the tower's lid, the top of the
+//! terminal's end-piece, or the point on the bus's centreline where it was clicked. Each panel
+//! floats beside its anchor ([`place`]), in slot order, keeping off the panels placed before
+//! it; `I` or a panel's own button docks them all in one column at the window's top right, in
+//! slot order, where they keep their hairlines.
 //!
-//! The panel is placed before any label, and labels give way to it ([`Reserved`]). Where a
-//! tower stands between the camera and the anchor, the panel stays and its hairline is dashed;
+//! The panels are placed before any label, and labels give way to them ([`Reserved`]). Where a
+//! tower stands between the camera and an anchor, its panel stays and its hairline is dashed;
 //! where the anchor leaves the window or goes behind the camera, the panel waits at the window
 //! edge toward it, its hairline ending in an arrowhead that points where the object went.
 //!
-//! The panel shows only what the collector reported: the process's details, or the terminal's
-//! counts, ports and notes from the same read.
+//! A panel shows only what the collector reported: the process's details, the terminal's
+//! counts, ports and notes from the same read, or the bus's relation and, where the clicked
+//! stretch carries several buses, which.
+
+use std::collections::HashMap;
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui, input::EguiWantsInput};
+use procscape_protocol::ProcessId;
 
 use crate::{
+    buses::lines::{self, BusKey, BusLine, BusLines},
     camera::{OrbitCamera, not_flying},
     details,
     link::Link,
     palette,
-    select::{Focus, SelectRequest, Selected, Selection, enter, tower_box},
+    select::{
+        BusSelection, Focus, Panel, SelectRequest, Selected, SelectedBus, Selection, enter,
+        tower_box,
+    },
     terminals::{Class, DrawnTerminal, DrawnTerminals},
     towers::{Extent, Tower},
 };
 
+pub mod bus;
 mod place;
 use place::{Side, Sight, Spot};
 
@@ -64,23 +76,35 @@ impl Plugin for InspectorPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Docked>()
             .init_resource::<Reserved>()
-            .add_systems(Update, toggle_dock.run_if(not_flying))
+            .init_resource::<BusFilter>()
+            .add_systems(
+                Update,
+                (
+                    toggle_dock.run_if(not_flying),
+                    clear_filter.run_if(resource_changed::<SelectedBus>),
+                ),
+            )
             .add_systems(EguiPrimaryContextPass, show.in_set(InspectorPass));
     }
 }
+
+/// The text the bus panel's list is narrowed to: empty shows every bus.
+#[derive(Resource, Default, Debug, Clone, PartialEq, Eq)]
+pub struct BusFilter(pub String);
 
 /// The inspector's egui pass, which labels follow so they give way to its panel.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct InspectorPass;
 
-/// Whether the panel is docked at the window's top right rather than floating beside its
-/// object.
+/// Whether the panels are docked in a column at the window's top right rather than floating
+/// beside their objects.
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Docked(pub bool);
 
-/// Where the open panel stands this frame, in logical pixels: no label is drawn over it.
-#[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
-pub struct Reserved(pub Option<Rect>);
+/// Where the open panels stand this frame, in logical pixels, in the order they were placed:
+/// no label is drawn over them, and each panel keeps off those placed before it.
+#[derive(Resource, Default, Debug, Clone, PartialEq)]
+pub struct Reserved(pub Vec<Rect>);
 
 /// What the open panel is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,22 +113,59 @@ pub enum Subject {
     Process,
     /// One of its terminals, drawn at this count.
     Terminal { class: Class, count: u32 },
+    /// The selected bus.
+    Bus(BusKey),
+}
+
+impl Subject {
+    /// Which of the panel's kinds this is, for its window's identity: each kind keeps its
+    /// own measured size.
+    fn kind(self) -> u8 {
+        match self {
+            Self::Process => 0,
+            Self::Terminal { .. } => 1,
+            Self::Bus(_) => 2,
+        }
+    }
 }
 
 /// The panel a selection opens: what it is about, the point its hairline ends on, the
-/// object's box, and the process's category, which colours the hairline.
+/// object's box, and the category that colours the hairline.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Inspected {
     /// What the panel is about.
     pub subject: Subject,
-    /// Where the object is drawn: the centre of the tower's lid, or of the top of the
-    /// terminal's end-piece.
+    /// Where the object is drawn: the centre of the tower's lid, the top of the terminal's
+    /// end-piece, or the point on the bus's centreline it was clicked at.
     pub anchor: Vec3,
     /// The box the panel keeps off, by its lowest and highest corners: the tower as drawn,
-    /// and for a terminal, its end-piece with it.
+    /// for a terminal its end-piece with it, and for a bus its band around the anchor.
     pub bounds: (Vec3, Vec3),
-    /// The process's category.
+    /// The process's category, or the bus's.
     pub category: usize,
+}
+
+/// The panel bus `line` opens, tied at `at`: its anchor the point of its centreline nearest
+/// `at`, and the band there the box the panel keeps off, so the panel stands beside the point
+/// that was clicked rather than the whole route.
+#[must_use]
+pub fn inspected_bus(line: &BusLine, at: Vec3) -> Inspected {
+    let anchor = lines::nearest(line, at);
+    let half = line
+        .drawn
+        .iter()
+        .zip(&line.half_widths)
+        .min_by(|a, b| {
+            a.0.distance_squared(anchor)
+                .total_cmp(&b.0.distance_squared(anchor))
+        })
+        .map_or(0.0, |(_, &h)| h);
+    Inspected {
+        subject: Subject::Bus(line.key),
+        anchor,
+        bounds: (anchor - Vec3::splat(half), anchor + Vec3::splat(half)),
+        category: line.group.1,
+    }
 }
 
 /// The panel `selection` opens, its tower standing at `ground` with `size`: the terminal in
@@ -206,110 +267,221 @@ fn color32(color: Color, alpha: f32) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(r, g, b, (alpha * 255.0) as u8)
 }
 
-/// The panel's title.
+/// A process panel's title.
 fn title(subject: Subject, name: &str, pid: u32) -> String {
     match subject {
-        Subject::Process => format!("{name} · {pid}"),
         Subject::Terminal { class, .. } => format!("{} · {name} · {pid}", class.label()),
+        Subject::Process | Subject::Bus(_) => format!("{name} · {pid}"),
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn show(
-    mut contexts: EguiContexts,
-    selected: Res<Selected>,
-    mut docked: ResMut<Docked>,
-    mut reserved: ResMut<Reserved>,
-    link: Res<Link>,
-    cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
-    towers: Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
-    terminals: Res<DrawnTerminals>,
-    mut requests: MessageWriter<SelectRequest>,
-    mut held: Local<Option<(Selection, Side)>>,
-) -> Result {
-    reserved.0 = None;
-    let Some(selection) = selected.0 else {
-        return Ok(());
-    };
-    let (Ok((tower, extent, name, at)), Ok((camera, view))) =
-        (towers.get(selection.root), cameras.single())
-    else {
-        return Ok(());
-    };
-    let Some(viewport) = camera.logical_viewport_rect() else {
-        return Ok(());
-    };
+/// What the open panel is tied to, for holding its side as the camera moves: the selected
+/// process, or the point a bus was clicked at, which choosing another bus from its trunk's
+/// list keeps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Tie {
+    Object(Selection),
+    Bus(Vec3),
+}
+
+impl Tie {
+    fn holds(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Bus(a), Self::Bus(b)) => a.distance(b) < 1e-3,
+            _ => self == other,
+        }
+    }
+}
+
+/// What the panel's body draws.
+enum Body {
+    /// The process's details, or with a terminal that terminal's section.
+    Process(ProcessId, Option<(Class, u32)>),
+    /// The bus's panel.
+    Bus(bus::BusPanel),
+}
+
+/// The open panel: what it shows, its title, its body, and what it is tied to.
+struct Opened {
+    shown: Inspected,
+    title: String,
+    body: Body,
+    tie: Tie,
+}
+
+/// The selected process's panel, while its tower stands.
+fn opened_process(
+    selection: Selection,
+    towers: &Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
+    terminals: &[DrawnTerminal],
+) -> Option<Opened> {
+    let (tower, extent, name, at) = towers.get(selection.root).ok()?;
     let shown = inspected(
         selection,
         at.translation(),
         *extent,
         tower.category,
-        &terminals.0,
+        terminals,
     );
-    let sight = sight_of(camera, view, shown.anchor, viewport);
-    let hid = matches!(sight, Sight::In(_))
-        && hidden(
-            view.translation(),
-            shown.anchor,
-            towers
-                .iter()
-                .map(|(_, size, _, t)| tower_box(t.translation(), *size)),
-        );
+    let terminal = match shown.subject {
+        Subject::Terminal { class, count } => Some((class, count)),
+        Subject::Process | Subject::Bus(_) => None,
+    };
+    Some(Opened {
+        title: title(shown.subject, name.as_str(), selection.id.pid),
+        shown,
+        body: Body::Process(selection.id, terminal),
+        tie: Tie::Object(selection),
+    })
+}
 
+/// The selected bus's panel, while it is routed.
+fn opened_bus(
+    selection: BusSelection,
+    buses: &BusLines,
+    towers: &Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
+) -> Option<Opened> {
+    let i = buses.find(selection.key)?;
+    let names: HashMap<ProcessId, &str> = towers
+        .iter()
+        .map(|(t, _, name, _)| (t.id, name.as_str()))
+        .collect();
+    let panel = bus::panel(&buses.0, i, selection.at, selection.chosen, |id| {
+        names.get(&id).map(|n| (*n).to_owned())
+    });
+    Some(Opened {
+        shown: inspected_bus(&buses.0[i], selection.at),
+        title: bus::title(&panel),
+        body: Body::Bus(panel),
+        tie: Tie::Bus(selection.at),
+    })
+}
+
+/// The open panels, one for each slot that holds a selection, in [`Panel::ALL`]'s order.
+fn opened(
+    selected: &Selected,
+    selected_bus: &SelectedBus,
+    buses: &BusLines,
+    towers: &Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
+    terminals: &[DrawnTerminal],
+) -> Vec<(Panel, Opened)> {
+    Panel::ALL
+        .into_iter()
+        .filter_map(|panel| {
+            let opened = match panel {
+                Panel::Process => selected
+                    .0
+                    .and_then(|s| opened_process(s, towers, terminals)),
+                Panel::Bus => selected_bus.0.and_then(|s| opened_bus(s, buses, towers)),
+            }?;
+            Some((panel, opened))
+        })
+        .collect()
+}
+
+/// Empties the bus panel's filter when a different stretch is clicked; choosing a bus from
+/// its list keeps the clicked point, and so the filter.
+fn clear_filter(
+    selected: Res<SelectedBus>,
+    mut filter: ResMut<BusFilter>,
+    mut last: Local<Option<Vec3>>,
+) {
+    let at = selected.0.map(|s| s.at);
+    let same = matches!((*last, at), (Some(a), Some(b)) if a.distance(b) < 1e-3);
+    if !same && !filter.0.is_empty() {
+        filter.0.clear();
+    }
+    *last = at;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show(
+    mut contexts: EguiContexts,
+    (selected, selected_bus): (Res<Selected>, Res<SelectedBus>),
+    (mut docked, mut reserved, mut filter): (ResMut<Docked>, ResMut<Reserved>, ResMut<BusFilter>),
+    link: Res<Link>,
+    cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
+    towers: Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
+    (terminals, buses): (Res<DrawnTerminals>, Res<BusLines>),
+    mut requests: MessageWriter<SelectRequest>,
+    mut held: Local<HashMap<Panel, (Tie, Side)>>,
+) -> Result {
+    reserved.0.clear();
+    let opened = opened(&selected, &selected_bus, &buses, &towers, &terminals.0);
+    held.retain(|panel, _| opened.iter().any(|(p, _)| p == panel));
+    let Ok((camera, view)) = cameras.single() else {
+        return Ok(());
+    };
+    let Some(viewport) = camera.logical_viewport_rect() else {
+        return Ok(());
+    };
     let ctx = contexts.ctx_mut()?;
     // egui's points are logical pixels divided by its zoom factor.
     let zoom = ctx.zoom_factor();
-    let id = egui::Id::new((
-        "inspector",
-        matches!(shown.subject, Subject::Terminal { .. }),
-    ));
-    let size_px = ctx
-        .memory(|m| m.area_rect(id))
-        .map_or(FIRST_SIZE_PT, |r| Vec2::new(r.width(), r.height()))
-        * zoom;
-    let land = LAND_PT * zoom;
-    let rect = if docked.0 {
-        place::docked(size_px, viewport)
-    } else {
-        let keep = held.filter(|(s, _)| *s == selection).map(|(_, side)| side);
-        let spot = spot_of(camera, view, sight, shown.bounds, viewport);
-        let (rect, side) = place::place(spot, size_px, viewport, land, keep);
-        *held = Some((selection, side));
-        rect
-    };
-
-    let terminal = match shown.subject {
-        Subject::Process => None,
-        Subject::Terminal { class, count } => Some((class, count)),
-    };
-    let frame = Frame {
-        id,
-        title: title(shown.subject, name.as_str(), selection.id.pid),
-        at: egui::pos2(rect.min.x / zoom, rect.min.y / zoom),
-        tallest: (viewport.height() - 2.0 * place::EDGE_PX) / zoom,
-        docked: docked.0,
-    };
-    let (response, open, toggle) = window(ctx, frame, |ui| {
-        details::contents(ui, &link, selection.id, terminal);
-    });
-    if toggle {
-        docked.0 = !docked.0;
+    let boxes: Vec<(Vec3, Vec3)> = towers
+        .iter()
+        .map(|(_, size, _, t)| tower_box(t.translation(), *size))
+        .collect();
+    for (panel, opened) in opened {
+        let shown = opened.shown;
+        let sight = sight_of(camera, view, shown.anchor, viewport);
+        let hid = matches!(sight, Sight::In(_))
+            && hidden(view.translation(), shown.anchor, boxes.iter().copied());
+        let id = egui::Id::new(("inspector", panel, shown.subject.kind()));
+        let size_px = ctx
+            .memory(|m| m.area_rect(id))
+            .map_or(FIRST_SIZE_PT, |r| Vec2::new(r.width(), r.height()))
+            * zoom;
+        let rect = if docked.0 {
+            place::docked(size_px, viewport, reserved.0.last().copied())
+        } else {
+            let keep = held
+                .get(&panel)
+                .filter(|(tie, _)| tie.holds(opened.tie))
+                .map(|&(_, side)| side);
+            let spot = spot_of(camera, view, sight, shown.bounds, viewport);
+            let land = LAND_PT * zoom;
+            let (rect, side) = place::place(spot, size_px, viewport, land, keep, &reserved.0);
+            held.insert(panel, (opened.tie, side));
+            rect
+        };
+        let frame = Frame {
+            id,
+            title: opened.title,
+            at: egui::pos2(rect.min.x / zoom, rect.min.y / zoom),
+            tallest: (viewport.height() - 2.0 * place::EDGE_PX) / zoom,
+            docked: docked.0,
+        };
+        let mut carried = None;
+        let (response, open, toggle) = window(ctx, frame, |ui| match &opened.body {
+            Body::Process(id, terminal) => details::contents(ui, &link, *id, *terminal),
+            Body::Bus(panel) => carried = bus::contents(ui, panel, &mut filter.0),
+        });
+        if toggle {
+            docked.0 = !docked.0;
+        }
+        if let Some(key) = carried {
+            requests.write(SelectRequest::Carried(key));
+        }
+        if !open {
+            requests.write(SelectRequest::Close(panel));
+        }
+        let Some(response) = response else {
+            continue;
+        };
+        let drawn = response.rect;
+        let on = Rect::new(drawn.min.x, drawn.min.y, drawn.max.x, drawn.max.y);
+        // Reserved even where egui drew it elsewhere than asked, so the next keeps off it.
+        reserved
+            .0
+            .push(Rect::from_corners(on.min * zoom, on.max * zoom));
+        ctx.layer_painter(response.layer_id).extend(hairline(
+            on,
+            sight.scaled(1.0 / zoom),
+            hid,
+            color32(palette::CATEGORIES[shown.category], LEADER_ALPHA),
+        ));
     }
-    if !open {
-        requests.write(SelectRequest::Clear);
-    }
-    let Some(response) = response else {
-        return Ok(());
-    };
-    let drawn = response.rect;
-    let panel = Rect::new(drawn.min.x, drawn.min.y, drawn.max.x, drawn.max.y);
-    reserved.0 = Some(Rect::from_corners(panel.min * zoom, panel.max * zoom));
-    ctx.layer_painter(response.layer_id).extend(hairline(
-        panel,
-        sight.scaled(1.0 / zoom),
-        hid,
-        color32(palette::CATEGORIES[shown.category], LEADER_ALPHA),
-    ));
     Ok(())
 }
 
