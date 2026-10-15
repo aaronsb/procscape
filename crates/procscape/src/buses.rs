@@ -689,6 +689,7 @@ mod tests {
         points.windows(4).any(|w| {
             let (before, climb, after) = (w[1] - w[0], w[2] - w[1], w[3] - w[2]);
             climb.x.abs() + climb.z.abs() < 1e-3
+                && climb.y.abs() > 1e-3
                 && before.y.abs() < 1e-3
                 && after.y.abs() < 1e-3
                 && before.dot(after) < 0.0

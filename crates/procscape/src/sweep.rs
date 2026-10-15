@@ -43,6 +43,9 @@ pub struct MeshData {
 const FLATWISE_RADIUS: f32 = 0.2;
 /// Straight pieces each curve is drawn with.
 const WEDGES: u16 = 5;
+// At least two, so a corner (under 180°) turns less than 90° between samples, which
+// `frames` relies on to keep the width axis's side.
+const _: () = assert!(WEDGES >= 2);
 /// How far a band takes to change width where its count changes, half each side.
 const TAPER: f32 = 0.3;
 
@@ -194,7 +197,9 @@ pub(crate) fn samples(points: &[Vec3], counts: &[u32], radii: &[f32]) -> Vec<Sam
 /// that climbs flatwise. The width axis also keeps its side from one sample to the next: a
 /// band that doubles back over a climb, as where a port's tray lies between its drop and
 /// its face, heads one way before the climb and the other way after it, and taking its side
-/// afresh from the heading there would turn the band over between two samples.
+/// afresh from the heading there would turn the band over between two samples. Consecutive
+/// non-vertical samples turn less than 90° (see `WEDGES`), so on a band that never doubles
+/// back the nearer side is always the heading's own, and the axis is `Y × tangent` there.
 pub(crate) fn frames(samples: &[Sample]) -> Vec<(Vec3, Vec3)> {
     let mut width: Option<Vec3> = None;
     samples
@@ -273,14 +278,16 @@ impl MeshData {
             q = end + 1;
         }
         // Each long face: which way it faces, the two corners that are its edges, their UVs,
-        // and whether it is a wide face the shader rules into lanes.
+        // and whether it is a wide face the shader rules into lanes. A wide face's u rises
+        // along its normal × the tangent, so the two read alike from outside and a pattern
+        // leans the same way whichever is up, as it is after a band doubles back.
         for face in 0..4 {
             let mut prev: Option<(u32, u32, Vec3)> = None;
             for (k, (s, &(w, n))) in samples.iter().zip(&frames).enumerate() {
                 let c = s.corners(w, n);
                 let (normal, p0, p1, uv0, uv1, wide) = match face {
                     0 => (n, c[3], c[2], [0.0, 0.5], [1.0, 0.5], true),
-                    1 => (-n, c[0], c[1], [0.0, 0.5], [1.0, 0.5], true),
+                    1 => (-n, c[0], c[1], [1.0, 0.5], [0.0, 0.5], true),
                     2 => (w, c[1], c[2], [0.5, 0.0], [0.5, 1.0], false),
                     _ => (-w, c[0], c[3], [0.5, 0.0], [0.5, 1.0], false),
                 };
@@ -460,6 +467,96 @@ mod tests {
             }
         }
         assert!(torn.is_empty(), "{torn:#?}");
+    }
+
+    #[test]
+    fn should_take_the_width_axis_from_the_heading_on_a_band_that_never_doubles_back() {
+        let cases: [(&str, Vec<Vec3>); 3] = [
+            (
+                "floor U-turn",
+                vec![
+                    Vec3::ZERO,
+                    Vec3::new(3.0, 0.0, 0.0),
+                    Vec3::new(3.0, 0.0, 3.0),
+                    Vec3::new(0.0, 0.0, 3.0),
+                ],
+            ),
+            (
+                "S-jog",
+                vec![
+                    Vec3::ZERO,
+                    Vec3::new(3.0, 0.0, 0.0),
+                    Vec3::new(3.0, 0.0, 2.0),
+                    Vec3::new(6.0, 0.0, 2.0),
+                ],
+            ),
+            (
+                "riser keeping its heading",
+                vec![
+                    Vec3::new(-3.0, 0.0, 0.0),
+                    Vec3::ZERO,
+                    Vec3::new(0.0, 18.0, 0.0),
+                    Vec3::new(3.0, 18.0, 0.0),
+                ],
+            ),
+        ];
+        for (name, points) in cases {
+            let s = samples(&points, &vec![1; points.len() - 1], &[]);
+            for (k, (sample, (w, _))) in s.iter().zip(frames(&s)).enumerate() {
+                let heading = Vec3::Y.cross(sample.tangent);
+                if heading.length_squared() > 1e-8 {
+                    assert!(
+                        w.distance(heading.normalize()) < 1e-5,
+                        "{name}, sample {k}: {w:?} against {heading:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_lay_u_across_the_upward_face_alike_before_and_after_a_band_doubles_back() {
+        // The hairpin into a port: the floor run heads -x·face, climbs, and the stub heads
+        // +x·face. Whichever wide face is up, its u rises along Y × tangent on both, so an
+        // asymmetric pattern leans the same way on either side of the climb.
+        for face in [1.0_f32, -1.0] {
+            let points = [
+                Vec3::new(-face * 3.0, 0.15, 3.0),
+                Vec3::new(-face * 3.0, 0.15, 0.0),
+                Vec3::new(-face * 4.0, 0.15, 0.0),
+                Vec3::new(-face * 4.0, 5.0, 0.0),
+                Vec3::new(-face * 3.6, 5.0, 0.0),
+            ];
+            let mut mesh = MeshData::default();
+            mesh.sweep(&points, &[1; 4], &[]);
+            let at = |i: usize| Vec3::from_array(mesh.positions[i]);
+            let mut checked = [0, 0];
+            // Each long face's two edges at a sample are pushed as a pair.
+            for i in (0..mesh.positions.len() - 1).step_by(2) {
+                let (a, b) = (i, i + 1);
+                let up = mesh.normals[a][1] > 0.99 && mesh.normals[b][1] > 0.99;
+                let across = at(b) - at(a);
+                let wide = (mesh.uvs[a][1] - 0.5).abs() < 1e-6;
+                // Pairs lying across an x-heading band: the floor run and the stub.
+                if !up || !wide || across.x.abs() > 1e-4 || across.z.abs() < 0.1 {
+                    continue;
+                }
+                let stub = at(a).y > 2.5;
+                let heading = Vec3::X * if stub { face } else { -face };
+                let du = mesh.uvs[b][0] - mesh.uvs[a][0];
+                assert!(
+                    du * across.dot(Vec3::Y.cross(heading)) > 0.0,
+                    "facing {face}, {}: u falls along Y × tangent at {:?}",
+                    if stub { "stub" } else { "floor run" },
+                    at(a)
+                );
+                checked[usize::from(stub)] += 1;
+            }
+            assert!(
+                checked[0] > 0 && checked[1] > 0,
+                "facing {face}: no upward face found on {checked:?}"
+            );
+        }
     }
 
     #[test]
