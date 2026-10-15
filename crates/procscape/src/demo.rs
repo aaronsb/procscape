@@ -1,8 +1,9 @@
 //! A synthetic machine of about 1,040 processes (the reference count) for previews without a
 //! collector: `kthreadd` with its kernel workers, and `systemd` with services, a desktop
 //! session, a browser and a few shells. Each user process gets a synthetic memory map shaped
-//! like a real one. It is laid out and fed like live data, and a thread answers selections
-//! with each process's details as the link would.
+//! like a real one, synthetic relations, and synthetic ends in every terminal class, so buses
+//! and terminals show without a collector. It is laid out and fed like live data, and a
+//! thread answers selections with each process's details as the link would.
 
 use std::{
     collections::HashMap,
@@ -13,13 +14,14 @@ use std::{
 use bevy::log::error;
 use procscape_layout::{Node, Placement};
 use procscape_protocol::{
-    MapState, PathId, Perms, ProcessId, ProcessInfo, ProcessRecord, ProcessStats, Region, Regions,
+    Ends, MapState, PathId, Perms, ProcessId, ProcessInfo, ProcessRecord, ProcessStats, Region,
+    Regions,
 };
 
 use crate::{
     cards::{self, Card},
     category,
-    details::{Details, DetailsSlot},
+    details::{Details, DetailsSlot, Sockets},
     link::LinkCommand,
     palette,
     routes::{Kind, Relation},
@@ -371,7 +373,12 @@ pub(crate) fn relations(nodes: &[Node]) -> Vec<Relation> {
     let mut out = Vec::new();
     let mut link = |a: Option<ProcessId>, b: Option<ProcessId>, kind: Kind| {
         if let (Some(a), Some(b)) = (a, b) {
-            out.push(Relation { a, b, kind });
+            out.push(Relation {
+                a,
+                b,
+                kind,
+                candidate: false,
+            });
         }
     };
     let init = first("systemd");
@@ -439,6 +446,10 @@ pub(crate) fn relations(nodes: &[Node]) -> Vec<Relation> {
     }
     link(first("sshd"), first("NetworkManager"), Kind::Inet);
     link(first("avahi-daemon"), first("NetworkManager"), Kind::Inet);
+    // A UDP pair the collector would infer rather than confirm (ADR-200).
+    if let Some(last) = out.last_mut() {
+        last.candidate = true;
+    }
     out
 }
 
@@ -490,7 +501,11 @@ pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCo
     let _ = tx.send(FeedEvent::Reset(towers));
     let _ = tx.send(FeedEvent::Floors(placement.upper_floors()));
     let _ = tx.send(FeedEvent::Families(families));
-    let _ = tx.send(FeedEvent::Relations(relations(&nodes)));
+    let relations = relations(&nodes);
+    let ends = ends(&nodes);
+    let _ = tx.send(FeedEvent::Relations(relations.clone()));
+    let _ = tx.send(FeedEvent::Ends(ends.clone()));
+    let ends: HashMap<ProcessId, Ends> = ends.into_iter().collect();
 
     let records: HashMap<ProcessId, ProcessRecord> = nodes
         .iter()
@@ -503,10 +518,18 @@ pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCo
         .spawn(move || {
             for command in commands {
                 if let LinkCommand::Select(id) = command {
-                    slot.publish(
-                        id.and_then(|id| records.get(&id))
-                            .map(|r| Details::new(r, path, &users)),
-                    );
+                    slot.publish(id.and_then(|id| records.get(&id)).map(|r| {
+                        let id = r.info.id;
+                        let mut details = Details::new(r, path, &users);
+                        details.sockets = Sockets::new(
+                            ends.get(&id).cloned().unwrap_or_default(),
+                            relations
+                                .iter()
+                                .filter(|b| b.a == id || b.b == id)
+                                .map(|b| (b.kind, 1, b.candidate)),
+                        );
+                        details
+                    }));
                 }
             }
         });
@@ -515,10 +538,14 @@ pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCo
     }
 }
 
+mod ends;
+pub(crate) use ends::ends;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::details::Memory;
+    use procscape_protocol::FdState;
     use std::{
         sync::mpsc,
         time::{Duration, Instant},
@@ -534,6 +561,37 @@ mod tests {
             }
             thread::yield_now();
         }
+    }
+
+    #[test]
+    fn should_give_every_terminal_class_and_descriptor_state_a_demo_process() {
+        use crate::terminals::{Class, terminals};
+        let nodes = machine();
+        let ends = ends(&nodes);
+        let classes: std::collections::BTreeSet<Class> = ends
+            .iter()
+            .flat_map(|(_, e)| terminals(e))
+            .map(|t| t.class)
+            .collect();
+        assert_eq!(classes.into_iter().collect::<Vec<_>>(), Class::ALL);
+        let states: Vec<FdState> = [
+            FdState::Read,
+            FdState::Cut,
+            FdState::Unreadable,
+            FdState::NotYetRead,
+        ]
+        .into_iter()
+        .filter(|s| ends.iter().any(|(_, e)| e.fds == *s))
+        .collect();
+        assert_eq!(states.len(), 4, "{states:?}");
+        assert!(ends.iter().any(|(_, e)| e.off_host > 0 && !e.tables_cut));
+        assert!(ends.iter().any(|(_, e)| e.tables_cut));
+        assert!(ends.iter().any(|(_, e)| e.relations_left > 0));
+        assert_eq!(
+            relations(&nodes).iter().filter(|r| r.candidate).count(),
+            1,
+            "one inferred relation"
+        );
     }
 
     #[test]
@@ -554,6 +612,13 @@ mod tests {
         let d = published(&slot, Option::is_some).expect("details for kwin_wayland");
         assert_eq!((d.id, d.user.as_str()), (kwin, "demo (1000)"));
         assert!(matches!(d.memory, Memory::Mapped(_)));
+        assert_eq!(
+            (d.sockets.ends.listening.unix, d.sockets.ends.unpaired.unix),
+            (3, 5),
+            "its synthetic ends"
+        );
+        let kinds: Vec<Kind> = d.sockets.buses.iter().map(|b| b.kind).collect();
+        assert_eq!(kinds, [Kind::Unix, Kind::Shared], "its buses by kind");
 
         commands.send(LinkCommand::Select(Some(kworker))).unwrap();
         let d = published(&slot, |d| d.as_ref().is_some_and(|d| d.id == kworker)).unwrap();

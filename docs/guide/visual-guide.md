@@ -18,7 +18,7 @@ A mark is a pattern in a fixed ink over a card's own colour: amber rising stripe
 
 ![Buses: four relations routed through the trays, then each kind's band close up, and a bus's port and bends](figures/buses.svg)
 
-A bus is one relation between two processes, a flat band from a port on one tower to a port on the other, running in trays along the gaps between cells. It leaves from the process with the lower process ID and takes that process's category colour, muted 45% toward the floor's colour. Its kind is the pattern along it, in a lighter tone of that colour: unix sockets plain, pipes diagonal stripes, network sockets dots, shared resources crosshatch. Buses appear in `procscape --demo`; the viewer does not yet draw relations from the collector.
+A bus is one relation between two processes, a flat band from a port on one tower to a port on the other, running in trays along the gaps between cells. It leaves from the process with the lower process ID and takes that process's category colour, muted 45% toward the floor's colour. Its kind is the pattern along it, in a lighter tone of that colour: unix sockets plain, pipes diagonal stripes, network sockets dots, shared resources crosshatch. The viewer draws the relations the collector reports, and `procscape --demo` draws synthetic ones. A relation the collector inferred rather than confirmed is drawn like any other but without direction marks, and the details panel names it inferred.
 
 ## Trunks
 
@@ -30,10 +30,16 @@ Buses of one kind and category sharing a port or a stretch of tray collapse into
 
 ![Direction marks: pipes with arrowheads from writer to reader, sockets with pairs pointing apart, shared resources with none, and where marks sit along a band](figures/direction.svg)
 
-A single band carries [ArchiMate's filled arrowheads](../architecture/viewer/ADR-302-bus-direction-marks-follow-archimate-s-flow-and-access-arrowheads.md): a pipe points from writer to reader, a unix or network socket carries pairs pointing apart, and a shared resource carries none. Marks start 2 band widths from the band's origin and repeat every 8. A trunk carries none.
+A single band carries [ArchiMate's filled arrowheads](../architecture/viewer/ADR-302-bus-direction-marks-follow-archimate-s-flow-and-access-arrowheads.md): a pipe points from writer to reader, a unix or network socket carries pairs pointing apart, and a shared resource or an inferred relation carries none. Marks start 2 band widths from the band's origin and repeat every 8. A trunk carries none.
+
+## Terminals
+
+![Terminals: listening, unpaired and unplaced sockets in front of a tower's +z face, each class's end-piece close up, how counts step, and off-host connections counted in the details panel](figures/terminals.svg)
+
+A socket that forms no bus ends in a [terminal](../architecture/viewer/ADR-303-sockets-without-a-peer-end-in-terminals-shaped-by-their-class.md): one per process and class, standing on the floor in front of the tower's +z face, which buses never use, on one stub per kind in that kind's bus pattern. A listening port ends in a faceted ball, a peer out of sight in a box drawn only in dashed edges, and sockets in a network namespace the collector could not read in a grey translucent cloud. An end-piece grows a step with each doubling of its count, and a class that empties holds its last count for 5 s. Terminals are labelled within 45 of the camera, and the selected process's at any distance; a listening label names up to three ports and never a UDP client's ephemeral port. Connections off the host have no shape yet: the details panel's Sockets section counts each process's, and the legend the landscape's.
 
 ## The legend
 
 ![The legend: the panel enlarged, each group beside what it colours in the scene, and where the panel sits in the window](figures/legend.svg)
 
-The panel at the bottom left lists the process categories in one column, and the memory roles, marks, bus kinds and direction marks in the other.
+The panel at the bottom left lists the process categories in one column, and the memory roles, marks, bus kinds, direction marks and terminals in the other.

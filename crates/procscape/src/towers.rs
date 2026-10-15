@@ -24,7 +24,7 @@ use std::{
 
 use bevy::{mesh::MeshTag, prelude::*};
 use procscape_layout::{FLOOR_HEIGHT, Family, Spot, UpperFloor};
-use procscape_protocol::ProcessId;
+use procscape_protocol::{Ends, ProcessId};
 
 use crate::{
     buses::Relations,
@@ -36,6 +36,7 @@ use crate::{
     scene::FloorBounds,
     slabs::UpperFloors,
     slots::Stack,
+    terminals::SocketEnds,
     tower_parts::{Finish, Part, parts},
 };
 
@@ -80,6 +81,8 @@ pub enum FeedEvent {
     Families(Vec<Family>),
     /// Every relation between processes, whenever any changes.
     Relations(Vec<Relation>),
+    /// Every process's ends that have something to say, whenever any changes.
+    Ends(Vec<(ProcessId, Ends)>),
 }
 
 /// The channel a feed writes into.
@@ -329,6 +332,7 @@ fn apply_feed(
     mut floors: ResMut<UpperFloors>,
     mut families: ResMut<Families>,
     mut relations: ResMut<Relations>,
+    mut ends: ResMut<SocketEnds>,
     mut roots: Roots,
     mut boxes: Boxes,
     mut names: Query<&mut Name, With<Tower>>,
@@ -377,6 +381,10 @@ fn apply_feed(
             }
             Ok(FeedEvent::Relations(list)) => {
                 relations.set_if_neq(Relations(list));
+                continue;
+            }
+            Ok(FeedEvent::Ends(list)) => {
+                ends.set_if_neq(SocketEnds(list.into_iter().collect()));
                 continue;
             }
             Err(TryRecvError::Empty | TryRecvError::Disconnected) => return,
@@ -472,23 +480,31 @@ fn glide(
     }
 }
 
+/// The tower system in a bare app, fed one frame at a time; also the harness for the systems
+/// that follow the towers (buses, terminals).
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::cards::Stripe;
     use crate::slots::Slot;
     use procscape_layout::Point;
     use procscape_protocol::classify::Role;
-    use std::sync::mpsc;
+    use std::sync::mpsc::{self, Sender};
 
     fn id() -> ProcessId {
+        pid(42)
+    }
+
+    /// A process identity whose start time is its pid.
+    pub(crate) fn pid(pid: u32) -> ProcessId {
         ProcessId {
-            pid: 42,
-            start_ticks: 42,
+            pid,
+            start_ticks: u64::from(pid),
         }
     }
 
-    fn spot(x: f32) -> Spot {
+    /// A spot on the ground floor at `x` along the row.
+    pub(crate) fn spot(x: f32) -> Spot {
         Spot {
             at: Point { x, y: 0.0 },
             floor: 0,
@@ -496,6 +512,11 @@ mod tests {
     }
 
     fn tower(cards: usize, at: Spot) -> TowerSpec {
+        tower_of(id(), cards, at)
+    }
+
+    /// A tower for `id` of `cards` heap cards, standing at `at`.
+    pub(crate) fn tower_of(id: ProcessId, cards: usize, at: Spot) -> TowerSpec {
         let cards: Vec<Card> = (0..cards)
             .map(|i| Card {
                 start: i as u64 * 4096,
@@ -515,7 +536,7 @@ mod tests {
             })
             .collect();
         TowerSpec {
-            id: id(),
+            id,
             name: "demo".into(),
             category: 0,
             stack: Stack {
@@ -536,28 +557,62 @@ mod tests {
 
     /// Runs one frame of the tower system per batch of events.
     fn frames(batches: Vec<Vec<FeedEvent>>) -> App {
-        let (tx, rx) = mpsc::channel();
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, TowerPlugin))
-            .insert_resource(Feed(Mutex::new(rx)))
-            .insert_resource(Faceted {
-                cube: Handle::default(),
-                solid: Handle::default(),
-                lid: Handle::default(),
-                join: Handle::default(),
-                slab: Handle::default(),
-            })
-            .init_resource::<FloorBounds>()
-            .init_resource::<UpperFloors>()
-            .init_resource::<Families>()
-            .init_resource::<crate::buses::Relations>();
+        let mut frames = Frames::new();
         for events in batches {
-            for e in events {
-                tx.send(e).unwrap();
-            }
-            app.update();
+            frames.run(events);
         }
-        app
+        frames.app
+    }
+
+    /// An app holding the tower system and the resources its feed writes, with the feed's
+    /// sending end; add the systems under test to `app` before the first frame.
+    pub(crate) struct Frames {
+        pub(crate) app: App,
+        tx: Sender<FeedEvent>,
+    }
+
+    impl Frames {
+        pub(crate) fn new() -> Self {
+            let (tx, rx) = mpsc::channel();
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, TowerPlugin))
+                .insert_resource(Feed(Mutex::new(rx)))
+                .insert_resource(Faceted {
+                    cube: Handle::default(),
+                    solid: Handle::default(),
+                    lid: Handle::default(),
+                    join: Handle::default(),
+                    slab: Handle::default(),
+                })
+                .init_resource::<FloorBounds>()
+                .init_resource::<UpperFloors>()
+                .init_resource::<Families>()
+                .init_resource::<crate::buses::Relations>()
+                .init_resource::<SocketEnds>();
+            Self { app, tx }
+        }
+
+        /// [`Frames::new`] with the systems that follow the towers as the viewer runs them:
+        /// the buses and the terminals, over assets that are stored but never drawn.
+        pub(crate) fn scene() -> Self {
+            let mut frames = Self::new();
+            frames
+                .app
+                .add_plugins(bevy::asset::AssetPlugin::default())
+                .init_asset::<Mesh>()
+                .init_asset::<FacetedMaterial>()
+                .init_asset::<GizmoAsset>()
+                .add_plugins((crate::buses::BusPlugin, crate::terminals::TerminalPlugin));
+            frames
+        }
+
+        /// Runs one frame over `events`, queued together.
+        pub(crate) fn run(&mut self, events: Vec<FeedEvent>) {
+            for e in events {
+                self.tx.send(e).unwrap();
+            }
+            self.app.update();
+        }
     }
 
     #[test]

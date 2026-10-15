@@ -124,6 +124,41 @@ BOX_MARGIN = 0.3  # procscape/src/buses.rs:BOX_MARGIN
 MUTE = 0.45  # procscape/src/buses.rs:MUTE
 BUS_TINT = 0.35  # procscape/src/buses.rs:TINT
 
+# ------------------------------------------------------------ terminals (ADR-303)
+
+TERM_BALL = 0.8  # procscape/src/terminals/class.rs:BALL
+TERM_BOX_W = 0.8  # procscape/src/terminals/class.rs:BOX(0)
+TERM_BOX_H = 1.2  # procscape/src/terminals/class.rs:BOX(1)
+TERM_BOX_D = 0.8  # procscape/src/terminals/class.rs:BOX(2)
+TERM_CLOUD_W = 1.2  # procscape/src/terminals/class.rs:CLOUD(0)
+TERM_CLOUD_H = 0.7  # procscape/src/terminals/class.rs:CLOUD(1)
+TERM_CLOUD_D = 0.8  # procscape/src/terminals/class.rs:CLOUD(2)
+TERM_SCALE_STEP = 0.25  # procscape/src/terminals/class.rs:SCALE_STEP
+TERM_SCALE_MAX = 2.0  # procscape/src/terminals/class.rs:SCALE_MAX
+TERM_LINGER = 5.0  # procscape/src/terminals/linger.rs:LINGER_SECONDS
+TERM_DASH_WIDTH = 1.5  # procscape/src/terminals/draw.rs:DASH_WIDTH_PX
+TERM_DASH = 6.0  # procscape/src/terminals/draw.rs:DASH_PX
+TERM_DASH_GAP = 4.0  # procscape/src/terminals/draw.rs:DASH_GAP_PX
+TERM_CLOUD_GREYS = ["#8a95a0"]  # procscape/src/terminals/draw.rs:CLOUD_GREY[]
+TERM_UNPLACED_STUBS = ["#5d6873"]  # procscape/src/terminals/draw.rs:UNPLACED_STUB[]
+TERM_STUB = 0.4  # procscape/src/terminals/place.rs:STUB
+TERM_REACH = 1.8  # procscape/src/terminals/place.rs:REACH
+TERM_SPACING = 0.3  # procscape/src/terminals/place.rs:SPACING
+TERM_GAP = 0.1  # procscape/src/terminals/place.rs:GAP
+# The farthest an end-piece's far side stands from the face: past REACH when the end-piece is
+# too deep to leave a floor run, at most the stub's reach and a band width from the face plus
+# the deepest end-piece at its largest (2.3; terminals/place.rs tests pin it).
+TERM_REACH_MAX = TERM_STUB + BAND_WIDTH + TERM_SCALE_MAX * max(TERM_BALL, TERM_BOX_D, TERM_CLOUD_D)
+TERM_LABEL_REACH = 45.0  # procscape/src/labels.rs:TERMINAL_REACH
+TERM_LABEL_FONT = 11.0  # procscape/src/labels.rs:TERMINAL_FONT
+BALL_ICON = "#c8d0d8"  # procscape/src/legend.rs:BALL_ICON
+TERM_CLOUD_GREY = TERM_CLOUD_GREYS[0]
+TERM_UNPLACED_STUB = TERM_UNPLACED_STUBS[0]
+# The ephemeral range and the classes' names mirrored from procscape/src/terminals/class.rs
+# EPHEMERAL and Class::label, not checked by drift.py (#58).
+EPHEMERAL = (32768, 60999)
+CLASS_NAMES = ["listening port", "peer unseen", "unplaced socket"]
+
 # ------------------------------------------------------------ the faceted shader
 
 PERIOD = 0.4  # procscape/src/faceted.wesl:PERIOD

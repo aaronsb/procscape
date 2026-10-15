@@ -4,10 +4,11 @@
 Usage:
     docs/scripts/visual-guide [--check] [SHEET...]
 
-Sheets: towers, marks, buses, trunks, direction, legend, and terminals.
+Sheets: towers, marks, buses, trunks, direction, legend, terminals, and
+adr-303.
 
 With no SHEET it writes every guide sheet to docs/guide/figures/SHEET.svg.
-`terminals` is ADR-303's concept sheet, written to
+`adr-303` is ADR-303's concept sheet, written to
 docs/architecture/viewer/figures/ADR-303-terminals.svg and drawn only when
 named. Run it after changing what the viewer draws, and commit the sheets.
 

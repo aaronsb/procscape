@@ -1,11 +1,14 @@
-//! Labels (SPEC §8, §14): a process's name over its lid, and `family ×N` over each hull.
+//! Labels (SPEC §8, §14): a process's name over its lid, `family ×N` over each hull, and
+//! each terminal's ports or count over its end-piece (ADR-303).
 //!
 //! Labels are drawn in screen space with egui each frame. A process label fades out between
 //! 90 and 140 units from the camera; a tower inside a hull shows its label only within 45,
-//! since the hull's label names it. Hull labels reach farther. The selected tower's label is
-//! always drawn in full and placed first. Otherwise nearer labels win: a label that would
-//! overlap one already placed is skipped, and the same text is drawn at most once per 120
-//! pixels.
+//! since the hull's label names it. Hull labels reach farther. A terminal is labelled within
+//! 45 of the camera, and every terminal of the selected process at any distance. The selected
+//! tower's label is always drawn in full and placed first, then its terminals'. Otherwise
+//! process and hull labels are placed before terminal labels, and among each nearer labels
+//! win: a label that would overlap one already placed is skipped, and the same text is drawn
+//! at most once per 120 pixels.
 //!
 //! Text is laid out without a color, so egui's layout cache keeps each galley across frames
 //! while the fade changes; the color and fade are applied when painting.
@@ -23,6 +26,7 @@ use crate::{
     hulls::HullLabels,
     palette,
     select::Selected,
+    terminals::TerminalLabels,
     towers::{Extent, Tower},
 };
 
@@ -32,6 +36,8 @@ const TOWER_FADE: (f32, f32) = (90.0, 140.0);
 const MEMBER_REACH: f32 = 45.0;
 /// Hull labels fade between these distances.
 const HULL_FADE: (f32, f32) = (250.0, 400.0);
+/// Terminals are labelled this close.
+const TERMINAL_REACH: f32 = 45.0;
 /// The same text is drawn at most once within this many pixels.
 const REPEAT_PX: f32 = 120.0;
 /// Space kept clear around each label.
@@ -43,6 +49,7 @@ const CULL_PX: f32 = 200.0;
 const LIFT: f32 = 0.6;
 const TOWER_FONT: f32 = 12.0;
 const HULL_FONT: f32 = 14.0;
+const TERMINAL_FONT: f32 = 11.0;
 
 /// Draws the labels every frame.
 pub struct LabelPlugin;
@@ -61,18 +68,43 @@ impl Plugin for LabelPlugin {
     }
 }
 
-/// A label placed on screen: its rect, its anchor (bottom centre), its distance from the
-/// camera, and a hash of its text for the repeat rule.
+/// Which labels are placed first, in order: the selected tower's, its terminals', every
+/// other process and hull label, then every other terminal's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Tier {
+    SelectedTower,
+    SelectedTerminals,
+    Landscape,
+    Terminals,
+}
+
+/// When a label is placed: by its tier, then nearest first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Depth {
+    tier: Tier,
+    distance: f32,
+}
+
+impl Depth {
+    fn order(self, other: Self) -> std::cmp::Ordering {
+        self.tier
+            .cmp(&other.tier)
+            .then(self.distance.total_cmp(&other.distance))
+    }
+}
+
+/// A label placed on screen: its rect, its anchor (bottom centre), when it is placed, and a
+/// hash of its text for the repeat rule.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Slot {
     rect: Rect,
     at: Vec2,
-    depth: f32,
+    depth: Depth,
     text: u64,
 }
 
 impl Slot {
-    fn new(at: Vec2, size: Vec2, depth: f32, text: u64) -> Self {
+    fn new(at: Vec2, size: Vec2, depth: Depth, text: u64) -> Self {
         Self {
             rect: Rect::from_corners(
                 at - Vec2::new(size.x * 0.5, size.y) - MARGIN_PX,
@@ -85,12 +117,12 @@ impl Slot {
     }
 }
 
-/// Which slots to draw, nearest first: each one that overlaps no label already placed and
-/// repeats no placed text within [`REPEAT_PX`]. `order` and `placed` are reused buffers.
+/// Which slots to draw, in [`Depth`] order: each one that overlaps no label already placed
+/// and repeats no placed text within [`REPEAT_PX`]. `order` and `placed` are reused buffers.
 fn place(slots: &[Slot], order: &mut Vec<usize>, placed: &mut Vec<usize>) {
     order.clear();
     order.extend(0..slots.len());
-    order.sort_by(|&a, &b| slots[a].depth.total_cmp(&slots[b].depth));
+    order.sort_by(|&a, &b| slots[a].depth.order(slots[b].depth));
     placed.clear();
     for &i in order.iter() {
         let c = &slots[i];
@@ -112,12 +144,36 @@ fn fade(distance: f32, (near, far): (f32, f32)) -> f32 {
 
 /// A tower label's placement depth and opacity at `distance`, or `None` when it is not
 /// drawn. The selected tower's label is drawn in full and placed before every other.
-fn tower_label(distance: f32, selected: bool, hulled: bool) -> Option<(f32, f32)> {
+fn tower_label(distance: f32, selected: bool, hulled: bool) -> Option<(Depth, f32)> {
     if selected {
-        return Some((f32::NEG_INFINITY, 1.0));
+        let depth = Depth {
+            tier: Tier::SelectedTower,
+            distance,
+        };
+        return Some((depth, 1.0));
     }
     let alpha = fade(distance, TOWER_FADE);
-    (alpha > 0.0 && (distance < MEMBER_REACH || !hulled)).then_some((distance, alpha))
+    let depth = Depth {
+        tier: Tier::Landscape,
+        distance,
+    };
+    (alpha > 0.0 && (distance < MEMBER_REACH || !hulled)).then_some((depth, alpha))
+}
+
+/// A terminal label's placement depth at `distance`, or `None` when it is not drawn: the
+/// selected process's are placed right after its tower's label, at any distance; others
+/// within [`TERMINAL_REACH`], after every process and hull label.
+fn terminal_label(distance: f32, selected: bool) -> Option<Depth> {
+    if selected {
+        return Some(Depth {
+            tier: Tier::SelectedTerminals,
+            distance,
+        });
+    }
+    (distance < TERMINAL_REACH).then_some(Depth {
+        tier: Tier::Terminals,
+        distance,
+    })
 }
 
 fn text_hash(text: &str) -> u64 {
@@ -154,6 +210,7 @@ fn draw(
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
     towers: Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
     hulls: Res<HullLabels>,
+    terminals: Res<TerminalLabels>,
     selected: Res<Selected>,
     mut scratch: Local<Scratch>,
 ) -> Result {
@@ -177,9 +234,9 @@ fn draw(
     items.clear();
     slots.clear();
 
-    // `depth` orders placement: nearest first.
+    // `depth` orders placement.
     let mut consider =
-        |text: &str, anchor: Vec3, depth: f32, category: usize, alpha: f32, font: f32| {
+        |text: &str, anchor: Vec3, depth: Depth, category: usize, alpha: f32, font: f32| {
             let Ok(at) = camera.world_to_viewport(view, anchor) else {
                 return;
             };
@@ -224,14 +281,18 @@ fn draw(
         let alpha = fade(eye.distance(*anchor), HULL_FADE);
         if alpha > 0.0 {
             let anchor = *anchor + Vec3::Y * LIFT;
-            consider(
-                text,
-                anchor,
-                eye.distance(anchor),
-                *category,
-                alpha,
-                HULL_FONT,
-            );
+            let depth = Depth {
+                tier: Tier::Landscape,
+                distance: eye.distance(anchor),
+            };
+            consider(text, anchor, depth, *category, alpha, HULL_FONT);
+        }
+    }
+
+    for l in &terminals.0 {
+        let chosen = selected.0.is_some_and(|s| s.id == l.id);
+        if let Some(depth) = terminal_label(eye.distance(l.anchor), chosen) {
+            consider(&l.text, l.anchor, depth, l.category, 1.0, TERMINAL_FONT);
         }
     }
 
@@ -260,11 +321,15 @@ fn draw(
 mod tests {
     use super::*;
 
-    fn slot(text: &str, x: f32, depth: f32) -> Slot {
+    fn slot(text: &str, x: f32, distance: f32) -> Slot {
+        tiered(text, x, Tier::Landscape, distance)
+    }
+
+    fn tiered(text: &str, x: f32, tier: Tier, distance: f32) -> Slot {
         Slot::new(
             Vec2::new(x, 100.0),
             Vec2::new(40.0, 14.0),
-            depth,
+            Depth { tier, distance },
             text_hash(text),
         )
     }
@@ -302,13 +367,64 @@ mod tests {
     }
 
     #[test]
+    fn should_label_terminals_within_reach_after_others_and_the_selected_ones_anywhere() {
+        assert_eq!(
+            terminal_label(44.0, false),
+            Some(Depth {
+                tier: Tier::Terminals,
+                distance: 44.0
+            })
+        );
+        assert_eq!(terminal_label(46.0, false), None);
+        assert_eq!(
+            terminal_label(500.0, true),
+            Some(Depth {
+                tier: Tier::SelectedTerminals,
+                distance: 500.0
+            }),
+            "the selected process's, anywhere"
+        );
+    }
+
+    #[test]
     fn should_draw_the_selected_label_in_full_first_at_any_distance() {
         assert_eq!(
             tower_label(1_000.0, true, true),
-            Some((f32::NEG_INFINITY, 1.0))
+            Some((
+                Depth {
+                    tier: Tier::SelectedTower,
+                    distance: 1_000.0
+                },
+                1.0
+            ))
         );
         assert_eq!(tower_label(1_000.0, false, false), None);
         assert_eq!(tower_label(60.0, false, true), None, "a hull names it");
-        assert_eq!(tower_label(60.0, false, false), Some((60.0, 1.0)));
+        assert_eq!(
+            tower_label(60.0, false, false),
+            Some((
+                Depth {
+                    tier: Tier::Landscape,
+                    distance: 60.0
+                },
+                1.0
+            ))
+        );
+    }
+
+    #[test]
+    fn should_place_by_tier_before_distance() {
+        // Four overlapping labels: the far selected tower's wins, then its terminal's, then
+        // the landscape's, then another terminal's, however near.
+        let s = [
+            tiered("terminal", 0.0, Tier::Terminals, 1.0),
+            tiered("process", 2.0, Tier::Landscape, 30.0),
+            tiered("selected terminal", 4.0, Tier::SelectedTerminals, 900.0),
+            tiered("selected", 6.0, Tier::SelectedTower, 1_000.0),
+        ];
+        let (mut order, mut placed) = (Vec::new(), Vec::new());
+        place(&s, &mut order, &mut placed);
+        assert_eq!(order, [3, 2, 1, 0]);
+        assert_eq!(placed, [3], "they overlap, so only the first stands");
     }
 }

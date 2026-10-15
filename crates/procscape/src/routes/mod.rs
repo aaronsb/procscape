@@ -68,6 +68,9 @@ pub struct Relation {
     pub b: ProcessId,
     /// What connects them.
     pub kind: Kind,
+    /// Whether every object behind it was inferred rather than confirmed (ADR-200): drawn
+    /// without direction marks, and named inferred in the details panel.
+    pub candidate: bool,
 }
 
 /// Where a tower stands, as routing needs it.
@@ -102,6 +105,8 @@ pub struct Strand {
     /// Whether the relation's `a` is the other end, so a pipe's data runs against the
     /// points' order.
     pub reversed: bool,
+    /// Whether the relation was inferred rather than confirmed.
+    pub candidate: bool,
     /// Its kind and category.
     pub group: Group,
 }
@@ -175,13 +180,15 @@ struct End {
     side: f32,
 }
 
-/// One route: its two ends, its group, and whether the relation runs from `b` to `a`.
+/// One route: its two ends, its group, whether the relation runs from `b` to `a`, and
+/// whether it was inferred.
 #[derive(Clone, Copy, Debug)]
 struct Route {
     a: End,
     b: End,
     group: Group,
     reversed: bool,
+    candidate: bool,
 }
 
 /// One routing pass: the oriented routes, their ports, and every tray's lanes.
@@ -221,6 +228,7 @@ impl<'a> Plan<'a> {
                     },
                     group: (r.kind, towers[&a].category),
                     reversed: a != r.a,
+                    candidate: r.candidate,
                 }
             })
             .collect();
@@ -405,6 +413,7 @@ impl<'a> Plan<'a> {
             points,
             group: r.group,
             reversed: r.reversed,
+            candidate: r.candidate,
         }
     }
 
@@ -553,6 +562,7 @@ mod tests {
             a: id(a),
             b: id(b),
             kind: Kind::Unix,
+            candidate: false,
         }
     }
 
