@@ -201,12 +201,10 @@ pub(crate) fn off_host_row(ui: &mut egui::Ui, name: &str) {
     });
 }
 
-/// The off-host row's text in the legend: the landscape's count, and where to read it.
+/// The off-host row's text in the legend: the landscape's count; the details panel gives
+/// each process's.
 fn off_host_text(off: OffHost) -> String {
-    format!(
-        "off host ×{} from {} processes, in details",
-        off.connections, off.processes
-    )
+    format!("off host ×{}", off.connections)
 }
 
 /// One row showing a bus's direction marks as `ArchiMate` draws them (ADR-302): a filled
@@ -327,14 +325,8 @@ mod tests {
 
     #[test]
     fn should_count_off_host_connections_in_the_legend() {
-        let off = OffHost {
-            connections: 37,
-            processes: 4,
-        };
-        assert_eq!(
-            off_host_text(off),
-            "off host ×37 from 4 processes, in details"
-        );
+        let off = OffHost { connections: 37 };
+        assert_eq!(off_host_text(off), "off host ×37");
     }
 
     #[test]

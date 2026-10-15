@@ -49,11 +49,15 @@ pub const LINGER_SECONDS: f64 = 5.0;
 /// A listening ball's diameter at one socket.
 pub const BALL: f32 = 0.8;
 /// An unpaired box's width, height and depth at one socket.
-pub const BOX: [f32; 3] = [0.8, 1.2, 0.8];
+pub const BOX: Vec3 = Vec3::new(0.8, 1.2, 0.8);
 /// An unplaced cloud's width, height and depth at one socket.
-pub const CLOUD: [f32; 3] = [1.2, 0.7, 0.8];
-/// The dashed box's line width, dash and gap, in pixels.
-const DASH_PX: [f32; 3] = [1.5, 6.0, 4.0];
+pub const CLOUD: Vec3 = Vec3::new(1.2, 0.7, 0.8);
+/// The dashed box's line width, in pixels.
+const DASH_WIDTH_PX: f32 = 1.5;
+/// A dash's length, in pixels.
+const DASH_PX: f32 = 6.0;
+/// The gap between dashes, in pixels.
+const DASH_GAP_PX: f32 = 4.0;
 /// The neutral grey of an unplaced cloud, as sRGB bytes.
 pub const CLOUD_GREY: [u8; 3] = [0x8a, 0x95, 0xa0];
 /// An unplaced terminal's plain stub, as sRGB bytes: its sockets are of no known kind.
@@ -122,8 +126,8 @@ impl Shape {
     pub fn size(self) -> Vec3 {
         match self {
             Self::Ball => Vec3::splat(BALL),
-            Self::DashedBox => Vec3::from_array(BOX),
-            Self::Cloud => Vec3::from_array(CLOUD),
+            Self::DashedBox => BOX,
+            Self::Cloud => CLOUD,
         }
     }
 }
@@ -147,8 +151,13 @@ pub struct Terminal {
 #[must_use]
 pub fn scale(count: u32) -> f32 {
     let steps = count.max(1).ilog2();
-    (1.0 + 0.25 * f32::from(u16::try_from(steps).unwrap_or(u16::MAX))).min(2.0)
+    (1.0 + SCALE_STEP * f32::from(u16::try_from(steps).unwrap_or(u16::MAX))).min(SCALE_MAX)
 }
+
+/// How much an end-piece grows with each doubling of its count.
+const SCALE_STEP: f32 = 0.25;
+/// The most an end-piece grows.
+const SCALE_MAX: f32 = 2.0;
 
 /// A process's terminals, one per class with sockets, in row order.
 #[must_use]
@@ -246,16 +255,13 @@ pub struct SocketEnds(pub HashMap<ProcessId, Ends>);
 pub struct OffHost {
     /// Connections to other machines.
     pub connections: u64,
-    /// Processes with any.
-    pub processes: u32,
 }
 
 impl OffHost {
     fn of(ends: &HashMap<ProcessId, Ends>) -> Self {
         let mut out = Self::default();
-        for e in ends.values().filter(|e| e.off_host > 0) {
+        for e in ends.values() {
             out.connections += u64::from(e.off_host);
-            out.processes += 1;
         }
         out
     }
@@ -511,7 +517,7 @@ fn follow(
     let _ = gizmo_assets.insert(&assets.dashes, dashes);
     if let Ok((entity, drawn)) = boxes.single() {
         if boxes_drawn && !drawn {
-            let [width, dash, gap] = DASH_PX;
+            let (width, dash, gap) = (DASH_WIDTH_PX, DASH_PX, DASH_GAP_PX);
             commands.entity(entity).insert(Gizmo {
                 handle: assets.dashes.clone(),
                 line_config: GizmoLineConfig {
@@ -559,7 +565,7 @@ fn end_piece(
             );
         }
         Shape::Cloud => {
-            let k = placed.size.x / CLOUD[0];
+            let k = placed.size.x / CLOUD.x;
             for (offset, radius) in CLOUD_LOBES {
                 commands.spawn((
                     TerminalPart,
@@ -753,12 +759,6 @@ mod tests {
         let mut quiet = busy();
         quiet.off_host = 0;
         let ends = HashMap::from([(id(1), busy()), (id(2), busy()), (id(3), quiet)]);
-        assert_eq!(
-            OffHost::of(&ends),
-            OffHost {
-                connections: 18,
-                processes: 2
-            }
-        );
+        assert_eq!(OffHost::of(&ends), OffHost { connections: 18 });
     }
 }
