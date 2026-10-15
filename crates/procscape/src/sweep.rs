@@ -226,10 +226,12 @@ impl MeshData {
         index
     }
 
-    /// The quad `a b c d`, wound so it faces along `normal`.
+    /// The quad `a b c d`, wound so it faces along `normal`. The winding comes from the
+    /// diagonals, whose cross product is the quad's area even where two of its corners meet,
+    /// as on the inside of a bend that pivots.
     fn quad(&mut self, [a, b, c, d]: [u32; 4], normal: Vec3) {
         let at = |i: u32| Vec3::from_array(self.positions[i as usize]);
-        let facing = (at(b) - at(a)).cross(at(c) - at(a)).dot(normal) >= 0.0;
+        let facing = (at(c) - at(a)).cross(at(d) - at(b)).dot(normal) >= 0.0;
         if facing {
             self.indices.extend([a, b, c, a, c, d]);
         } else {
@@ -262,8 +264,8 @@ impl MeshData {
             }
             q = end + 1;
         }
-        // Each long face: which way it faces, its two edges as offsets in the frame, their
-        // UVs, and whether it is a wide face the shader rules into lanes.
+        // Each long face: which way it faces, the two corners that are its edges, their UVs,
+        // and whether it is a wide face the shader rules into lanes.
         for face in 0..4 {
             let mut prev: Option<(u32, u32, Vec3)> = None;
             for (k, (s, &(w, n))) in samples.iter().zip(&frames).enumerate() {
@@ -311,6 +313,41 @@ impl MeshData {
     }
 }
 
+/// Each step between two samples of the band swept along `points` where a long edge steps
+/// backwards along the band: a fold. Bands lie hundreds of units out, where f32 keeps about
+/// 1e-4, so a step counts only past 1e-3; a fold steps back by centimetres.
+#[cfg(test)]
+pub(crate) fn fold_steps(points: &[Vec3], counts: &[u32], radii: &[f32]) -> Vec<(usize, Vec3)> {
+    let s = samples(points, counts, radii);
+    let f = frames(&s);
+    s.windows(2)
+        .zip(f.windows(2))
+        .enumerate()
+        .filter(|(_, (s, f))| {
+            let (a, b) = (s[0].corners(f[0].0, f[0].1), s[1].corners(f[1].0, f[1].1));
+            let ahead = s[0].tangent + s[1].tangent;
+            a.iter().zip(&b).any(|(a, b)| (*b - *a).dot(ahead) < -1e-3)
+        })
+        .map(|(k, (s, _))| (k, s[0].at))
+        .collect()
+}
+
+/// Every triangle of `mesh` with real area whose winding faces away from its vertices'
+/// normals, so it would be culled.
+#[cfg(test)]
+fn backwards(mesh: &MeshData) -> Vec<[u32; 3]> {
+    let at = |i: u32| Vec3::from_array(mesh.positions[i as usize]);
+    let normal = |i: u32| Vec3::from_array(mesh.normals[i as usize]);
+    mesh.indices
+        .chunks(3)
+        .map(|t| [t[0], t[1], t[2]])
+        .filter(|&[a, b, c]| {
+            let facing = (at(b) - at(a)).cross(at(c) - at(a));
+            facing.length() > 1e-6 && facing.dot(normal(a) + normal(b) + normal(c)) < 0.0
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,16 +357,56 @@ mod tests {
         a.distance(b) < 1e-4
     }
 
-    /// Whether any long edge of the band swept along `points` steps backwards along the
-    /// band between two samples: a fold.
     fn folds(points: &[Vec3], counts: &[u32], radii: &[f32]) -> bool {
-        let s = samples(points, counts, radii);
-        let f = frames(&s);
-        s.windows(2).zip(f.windows(2)).any(|(s, f)| {
-            let (a, b) = (s[0].corners(f[0].0, f[0].1), s[1].corners(f[1].0, f[1].1));
-            let ahead = s[0].tangent + s[1].tangent;
-            a.iter().zip(&b).any(|(a, b)| (*b - *a).dot(ahead) < -1e-4)
-        })
+        !fold_steps(points, counts, radii).is_empty()
+    }
+
+    /// A name, then a band's points, counts and radii.
+    type Case = (String, Vec<Vec3>, Vec<u32>, Vec<f32>);
+
+    #[test]
+    fn should_wind_every_face_outward_on_bends_of_any_tightness_either_way() {
+        let turn = |side: f32| {
+            [
+                Vec3::ZERO,
+                Vec3::new(2.0, 0.0, 0.0),
+                Vec3::new(2.0, 0.0, 2.0 * side),
+            ]
+        };
+        let drop = |down: f32| {
+            [
+                Vec3::new(0.0, 2.0, 0.0),
+                Vec3::new(1.0, 2.0, 0.0),
+                Vec3::new(1.0, 2.0 - 2.0 * down, 0.0),
+                Vec3::new(3.0, 2.0 - 2.0 * down, 0.0),
+            ]
+        };
+        let mut cases: Vec<Case> = Vec::new();
+        for side in [1.0, -1.0] {
+            for (count, radius) in [(1, 0.1), (1, BAND_WIDTH * 0.5), (1, 0.3), (30, 0.0)] {
+                cases.push((
+                    format!("turn {side} count {count} radius {radius}"),
+                    turn(side).to_vec(),
+                    vec![count; 2],
+                    vec![0.0, radius, 0.0],
+                ));
+            }
+            cases.push((
+                format!("drop {side}"),
+                drop(side).to_vec(),
+                vec![30; 3],
+                vec![0.0, 0.02, 0.02, 0.0],
+            ));
+        }
+        for (name, points, counts, radii) in cases {
+            let mut mesh = MeshData::default();
+            mesh.sweep(&points, &counts, &radii);
+            assert!(
+                backwards(&mesh).is_empty(),
+                "{name}: {:?}",
+                backwards(&mesh)
+            );
+        }
     }
 
     #[test]
