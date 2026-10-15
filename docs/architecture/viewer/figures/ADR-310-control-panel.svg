@@ -1934,8 +1934,9 @@
 <polygon points="440,1374 431,1370 431,1378" fill="#5f7584"/>
 <line x1="700" y1="1374" x2="792" y2="1374" stroke="#5f7584" stroke-width="1.2"/>
 <polygon points="800,1374 791,1370 791,1378" fill="#5f7584"/>
-<rect x="440" y="1468" width="360" height="40" rx="4" fill="#1b1b1b" stroke="#1c3c4c"/>
-<text x="450" y="1486" font-size="11" fill="#d8dee6">$XDG_CONFIG_HOME/procscape/viewer.toml: [layers] hulls = false</text>
+<rect x="440" y="1468" width="360" height="44" rx="4" fill="#1b1b1b" stroke="#1c3c4c"/>
+<text x="450" y="1486" font-size="11" fill="#d8dee6">$XDG_CONFIG_HOME/procscape/settings/viewer.toml</text>
+<text x="450" y="1501" font-size="11" fill="#d8dee6">[layers] hulls = false</text>
 <line x1="570" y1="1404" x2="570" y2="1460" stroke="#5f7584" stroke-width="1.2"/>
 <polygon points="570,1468 566,1459 574,1459" fill="#5f7584"/>
 <text x="580" y="1426" font-size="11" fill="#8a9aa8">what the panel and keys last set,</text>
@@ -1967,7 +1968,7 @@
 <text x="1136" y="1474.5" font-size="10" fill="#d8dee6">View</text>
 <rect x="1130" y="1480" width="150" height="13" rx="2" fill="none" stroke="#1c3c4c" stroke-dasharray="3 3"/>
 <text x="1136" y="1490.5" font-size="10" fill="#8a9aa8">Activity</text>
-<rect x="1130" y="1496" width="150" height="13" rx="2" fill="none" stroke="#1c3c4c" stroke-dasharray="3 3"/>
-<text x="1136" y="1506.5" font-size="10" fill="#8a9aa8">Capture</text>
-<text x="1130" y="1524" font-size="10.5" fill="#8a9aa8" font-style="italic">dashed: reserved, not drawn</text>
+<text x="1130" y="1508" font-size="10.5" fill="#8a9aa8" font-style="italic">dashed: reserved, not drawn</text>
+<text x="1130" y="1526" font-size="10.5" fill="#8a9aa8">snapshots and capture: a future</text>
+<text x="1130" y="1540" font-size="10.5" fill="#8a9aa8">analysis panel, not this one</text>
 </svg>

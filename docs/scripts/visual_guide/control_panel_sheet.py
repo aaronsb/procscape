@@ -339,7 +339,8 @@ def routes_frame(svg, top):
     for s in src:
         arrow_to(svg, (s[2], (s[1] + s[3]) / 2), (res[0], (res[1] + res[3]) / 2))
     arrow_to(svg, (res[2], (res[1] + res[3]) / 2), (out[0], (out[1] + out[3]) / 2))
-    f = box(svg, 440, y + 170, 360, 40, ["$XDG_CONFIG_HOME/procscape/viewer.toml: [layers] hulls = false"])
+    f = box(svg, 440, y + 170, 360, 44, ["$XDG_CONFIG_HOME/procscape/settings/viewer.toml",
+                                        "[layers] hulls = false"])
     mx = (res[0] + res[2]) / 2
     svg.add(f'<line x1="{num(mx)}" y1="{num(res[3])}" x2="{num(mx)}" y2="{num(f[1] - 8)}" stroke="{LEADER}" '
             f'stroke-width="1.2"/>')
@@ -350,8 +351,8 @@ def routes_frame(svg, top):
     svg.lines(src[2][0], src[2][3] + 20, ["a dev-socket change applies to the run;", "the file keeps the panel's value"],
               11, DIM, lead=14)
     order = ["Search", "Collector", "Layers", "Processes", "Buses", "Terminals", "Memory", "one per new family",
-             "Strata", "Routing", "View", "Activity", "Capture"]
-    reserved = {"Search", "Collector", "one per new family", "Activity", "Capture"}
+             "Strata", "Routing", "View", "Activity"]
+    reserved = {"Search", "Collector", "one per new family", "Activity"}
     x0 = 1130
     svg.text(x0, y - 6, "Shade order, top to bottom", 12, TEXT, weight="bold")
     for i, name in enumerate(order):
@@ -363,6 +364,8 @@ def routes_frame(svg, top):
         svg.text(x0 + 6, yy + 10.5, name, 10, DIM if name in reserved else TEXT)
     svg.text(x0, y + 6 + len(order) * 16 + 12, "dashed: reserved, not drawn", 10.5, DIM,
              extra=' font-style="italic"')
+    svg.lines(x0, y + 6 + len(order) * 16 + 30, ["snapshots and capture: a future", "analysis panel, not this one"],
+              10.5, DIM, lead=14)
 
 
 def sheet_control_panel():
