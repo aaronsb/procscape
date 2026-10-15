@@ -73,7 +73,7 @@ impl Machine {
     }
 }
 
-fn machine() -> Vec<Node> {
+pub(crate) fn machine() -> Vec<Node> {
     let mut m = Machine { nodes: Vec::new() };
     let init = m.add(None, "systemd");
     let kthreadd = m.add(None, "kthreadd");
@@ -355,7 +355,7 @@ fn record(node: &Node, session: bool, regions: Option<Vec<Region>>) -> ProcessRe
 /// with details into `slot` until every sender of `commands` is gone.
 /// Synthetic relations among the demo's processes, shaped like a desktop's: buses to the
 /// message brokers, the compositor's clients, audio, a browser's children and shells' pipes.
-fn relations(nodes: &[Node]) -> Vec<Relation> {
+pub(crate) fn relations(nodes: &[Node]) -> Vec<Relation> {
     let named = |name: &str| -> Vec<ProcessId> {
         nodes
             .iter()

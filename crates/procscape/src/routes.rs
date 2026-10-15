@@ -67,6 +67,9 @@ pub struct Strand {
     pub points: Vec<Vec3>,
     /// The buses each segment carries: `counts[i]` for the segment from point `i`.
     pub counts: Vec<u32>,
+    /// The radius to round each point's corner with, or zero for the default: buses
+    /// turning together get nested radii so their bends never cut into one another.
+    pub radii: Vec<f32>,
     /// Its kind and category.
     pub group: Group,
 }
@@ -162,6 +165,26 @@ struct Stretch {
     group: Group,
     lo: f32,
     hi: f32,
+    /// Where the route comes into the tray, and which way along it travels (+1 or -1).
+    entry: f32,
+    travel: f32,
+    /// Whether it comes in from the tray's high side (larger x or z across it).
+    from_high: bool,
+}
+
+impl Stretch {
+    /// From `entry` to `exit` along a tray, coming in from its high side or not.
+    fn new(route: usize, group: Group, entry: f32, exit: f32, from_high: bool) -> Self {
+        Self {
+            route,
+            group,
+            lo: entry.min(exit),
+            hi: entry.max(exit),
+            entry,
+            travel: if exit + EPS < entry { -1.0 } else { 1.0 },
+            from_high,
+        }
+    }
 }
 
 fn overlaps(a: &Stretch, b: &Stretch) -> bool {
@@ -177,11 +200,20 @@ fn peak(stretches: &[Stretch]) -> usize {
         .unwrap_or(0)
 }
 
-/// Each stretch's slot in its lane, by interval colouring, and the slots used.
+/// Each stretch's slot in its lane, by interval colouring, and the slots used. Slots are
+/// handed out from the side most routes come in from, farthest entry along the travel
+/// first: a route coming in from that side then crosses no lane already running past its
+/// entry, and routes that turn in together nest.
 fn slots(lane: &[Stretch]) -> (Vec<(usize, usize)>, usize) {
+    let mut order: Vec<Stretch> = lane.to_vec();
+    order.sort_by(|a, b| {
+        (b.entry * b.travel)
+            .total_cmp(&(a.entry * a.travel))
+            .then(a.route.cmp(&b.route))
+    });
     let mut taken: Vec<Vec<Stretch>> = Vec::new();
     let mut out = Vec::with_capacity(lane.len());
-    for s in lane {
+    for s in &order {
         let slot = taken
             .iter()
             .position(|t| !t.iter().any(|o| overlaps(o, s)))
@@ -192,7 +224,14 @@ fn slots(lane: &[Stretch]) -> (Vec<(usize, usize)>, usize) {
         taken[slot].push(*s);
         out.push((s.route, slot));
     }
-    (out, taken.len().max(1))
+    let n = taken.len().max(1);
+    let high = lane.iter().filter(|s| s.from_high).count() * 2 > lane.len();
+    if high {
+        for (_, slot) in &mut out {
+            *slot = n - 1 - *slot;
+        }
+    }
+    (out, n)
 }
 
 /// Where each route runs across one tray: its offset from the tray's line.
@@ -203,16 +242,21 @@ struct Lanes {
 }
 
 /// Assigns lanes by interval colouring in group order: a stretch joins a lane holding its
-/// group on an overlapping stretch, else the first lane free over its whole stretch. A lane
+/// group on an overlapping stretch, else the first lane free over its whole stretch, and
+/// never a lane where another group overlaps it. A lane
 /// whose busiest point reaches `trunk_at` is one trunk; any other lays its buses side by
 /// side in slots.
 fn assign(stretches: &mut [Stretch], trunk_at: usize) -> Lanes {
     stretches.sort_by(|a, b| a.group.cmp(&b.group).then(a.lo.total_cmp(&b.lo)));
     let mut lanes: Vec<Vec<Stretch>> = Vec::new();
     for s in stretches.iter() {
+        let clear =
+            |lane: &Vec<Stretch>| !lane.iter().any(|o| o.group != s.group && overlaps(o, s));
         let joined = lanes
             .iter()
-            .position(|lane| lane.iter().any(|o| o.group == s.group && overlaps(o, s)))
+            .position(|lane| {
+                clear(lane) && lane.iter().any(|o| o.group == s.group && overlaps(o, s))
+            })
             .or_else(|| {
                 lanes
                     .iter()
@@ -299,6 +343,50 @@ struct Plan<'a> {
     /// Each (route, end)'s port: its z on the face, and its height above the floor.
     ports: HashMap<(usize, usize), (f32, f32)>,
     lanes: HashMap<Line, Lanes>,
+    /// Each gap line as the tray it joins: parallel trays that would run into each other
+    /// are laid out as one.
+    snapped: HashMap<Line, Line>,
+}
+
+/// Most rounds of merging colliding trays before routing gives up and lays them out as
+/// they are.
+const MERGE_ROUNDS: usize = 8;
+
+/// Parallel trays, on one floor and axis, that would run into each other: their stretches
+/// overlap along them and their widths reach across the space between them. Returns pairs
+/// of (kept, merged) lines.
+fn colliding(
+    trays: &HashMap<Line, Vec<Stretch>>,
+    lanes: &HashMap<Line, Lanes>,
+) -> Vec<(Line, Line)> {
+    let mut by_axis: HashMap<(u32, bool), Vec<Line>> = HashMap::new();
+    for line in trays.keys() {
+        by_axis
+            .entry((line.floor, line.along_x))
+            .or_default()
+            .push(*line);
+    }
+    let extent = |line: &Line| {
+        trays[line]
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(lo, hi), s| {
+                (lo.min(s.lo), hi.max(s.hi))
+            })
+    };
+    let mut out = Vec::new();
+    for mut group in by_axis.into_values() {
+        group.sort_by_key(|l| l.at);
+        for w in group.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let room = b.coord() - a.coord();
+            let need = (lanes[&a].span + lanes[&b].span) * 0.5 + GAP;
+            let ((alo, ahi), (blo, bhi)) = (extent(&a), extent(&b));
+            if need > room && alo <= bhi && blo <= ahi {
+                out.push((a, b));
+            }
+        }
+    }
+    out
 }
 
 impl<'a> Plan<'a> {
@@ -332,30 +420,50 @@ impl<'a> Plan<'a> {
             ports: place_ports(towers, &routes, trunk_at),
             routes,
             lanes: HashMap::new(),
+            snapped: HashMap::new(),
         };
-        let mut trays: HashMap<Line, Vec<Stretch>> = HashMap::new();
-        for (i, r) in plan.routes.iter().enumerate() {
-            let [col_a, row, col_b] = plan.lines(r);
-            let (za, zb) = (plan.ports[&(i, 0)].0, plan.ports[&(i, 1)].0);
-            let (xa, xb) = (col_a.coord(), col_b.coord());
-            for (line, p, q) in [
-                (col_a, za, row.coord()),
-                (row, xa, xb),
-                (col_b, row.coord(), zb),
-            ] {
-                trays.entry(line).or_default().push(Stretch {
-                    route: i,
-                    group: r.group,
-                    lo: p.min(q),
-                    hi: p.max(q),
-                });
+        for _ in 0..MERGE_ROUNDS {
+            let trays = plan.trays();
+            plan.lanes = trays
+                .iter()
+                .map(|(line, stretches)| (*line, assign(&mut stretches.clone(), trunk_at)))
+                .collect();
+            let merges = colliding(&trays, &plan.lanes);
+            if merges.is_empty() {
+                break;
+            }
+            for (kept, merged) in merges {
+                let head = plan.snapped.get(&kept).copied().unwrap_or(kept);
+                for target in plan.snapped.values_mut().filter(|t| **t == merged) {
+                    *target = head;
+                }
+                plan.snapped.insert(merged, head);
             }
         }
-        plan.lanes = trays
-            .iter_mut()
-            .map(|(line, stretches)| (*line, assign(stretches, trunk_at)))
-            .collect();
         plan
+    }
+
+    /// Every route's stretches, by the tray they run in.
+    fn trays(&self) -> HashMap<Line, Vec<Stretch>> {
+        let mut trays: HashMap<Line, Vec<Stretch>> = HashMap::new();
+        for (i, r) in self.routes.iter().enumerate() {
+            let [col_a, row, col_b] = self.lines(r);
+            let (za, zb) = (self.ports[&(i, 0)].0, self.ports[&(i, 1)].0);
+            let (xa, xb, rz) = (col_a.coord(), col_b.coord(), row.coord());
+            // Into the first column from the port, beside the face on its low side; into the
+            // row from that column; into the second column from the row.
+            for (line, entry, exit, from_high) in [
+                (col_a, za, rz, false),
+                (row, xa, xb, rz < za),
+                (col_b, rz, zb, xb < xa),
+            ] {
+                trays
+                    .entry(line)
+                    .or_default()
+                    .push(Stretch::new(i, r.group, entry, exit, from_high));
+            }
+        }
+        trays
     }
 
     /// The column tray beside end `e`'s face.
@@ -367,6 +475,12 @@ impl<'a> Plan<'a> {
     /// column beside its second end. The row lies on the lower floor, in the gap on the
     /// second end's side of the first.
     fn lines(&self, r: &Route) -> [Line; 3] {
+        self.raw_lines(r)
+            .map(|line| self.snapped.get(&line).copied().unwrap_or(line))
+    }
+
+    /// A route's trays as its towers place them, before colliding trays are merged.
+    fn raw_lines(&self, r: &Route) -> [Line; 3] {
         let (ta, tb) = (&self.towers[&r.a.tower], &self.towers[&r.b.tower]);
         let down = if tb.at.z + EPS < ta.at.z { -1.0 } else { 1.0 };
         [
@@ -420,6 +534,7 @@ impl<'a> Plan<'a> {
         let points = simplify(points, None).0;
         Strand {
             counts: vec![1; points.len().saturating_sub(1)],
+            radii: Vec::new(),
             points,
             group: r.group,
         }
@@ -740,25 +855,30 @@ fn runs(strands: &[Strand]) -> Vec<Run> {
     out
 }
 
-/// A raised span of a run: from `lo` to `hi` along it, `rise` above it.
+/// A raised span of a run: from `lo` to `hi` along it, `rise` above it, with a slope of
+/// `ramp` either side.
 #[derive(Clone, Copy, Debug)]
 struct Span {
     lo: f32,
     hi: f32,
     rise: f32,
+    ramp: f32,
 }
+
+/// The shortest slope a hop may take where a crossing sits near the end of its run.
+const MIN_RAMP: f32 = 0.08;
 
 /// A hump's height above its run at distance `t` along it.
 fn profile(spans: &[Span], t: f32) -> f32 {
     spans
         .iter()
         .map(|s| {
-            if t < s.lo - RAMP || t > s.hi + RAMP {
+            if t < s.lo - s.ramp || t > s.hi + s.ramp {
                 0.0
             } else if t < s.lo {
-                s.rise * (t - (s.lo - RAMP)) / RAMP
+                s.rise * (t - (s.lo - s.ramp)) / s.ramp
             } else if t > s.hi {
-                s.rise * ((s.hi + RAMP) - t) / RAMP
+                s.rise * ((s.hi + s.ramp) - t) / s.ramp
             } else {
                 s.rise
             }
@@ -766,8 +886,25 @@ fn profile(spans: &[Span], t: f32) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// How far the bend at the end of `run` swings along z beyond the run's line, toward
+/// which side, when that end turns within reach of `x`: `(reach, side)`.
+fn swing(strand: &Strand, run: &Run, x: f32, reach: f32) -> Option<(f32, f32)> {
+    let p = &strand.points;
+    [(run.to, run.to + 1), (run.from, run.from.wrapping_sub(1))]
+        .into_iter()
+        .filter(|&(_, next)| next < p.len())
+        .find_map(|(end, next)| {
+            let radius = strand.radii.get(end).copied().filter(|&r| r > 0.0);
+            let radius = radius.unwrap_or(TURN_RADIUS);
+            let turn = p[next] - p[end];
+            let flat = turn.y.abs() < EPS && turn.z.abs() > EPS;
+            (flat && (p[end].x - x).abs() < radius + reach).then(|| (radius, turn.z.signum()))
+        })
+}
+
 /// Raises each run along z over every run along x it crosses on the same plane, with a
-/// sloped hop either side, high enough to clear both bands; hops close together merge.
+/// sloped hop either side, high enough to clear both bands; hops close together merge. A
+/// crossed run that turns nearby swings its bend outside its line, and the hop covers it.
 fn hump(strands: &mut [Strand]) {
     let runs = runs(strands);
     let mut raised: HashMap<(usize, usize), Vec<Span>> = HashMap::new();
@@ -781,10 +918,20 @@ fn hump(strands: &mut [Strand]) {
                 && z.hi > x.at + x.width * 0.5 + EPS
             {
                 let half = x.width * 0.5 + GAP;
+                let (mut lo, mut hi) = (x.at - half, x.at + half);
+                let reach = (x.width + z.width) * 0.5;
+                if let Some((radius, side)) = swing(&strands[x.strand], x, z.at, reach) {
+                    if side > 0.0 {
+                        hi += radius;
+                    } else {
+                        lo -= radius;
+                    }
+                }
                 raised.entry((z.strand, z.from)).or_default().push(Span {
-                    lo: x.at - half,
-                    hi: x.at + half,
+                    lo,
+                    hi,
                     rise: (x.height + z.height) * 0.5 + CLEAR,
+                    ramp: RAMP,
                 });
             }
         }
@@ -794,58 +941,216 @@ fn hump(strands: &mut [Strand]) {
         .filter(|r| !r.along_x)
         .map(|r| ((r.strand, r.from), *r))
         .collect();
-    let mut per_strand: HashMap<usize, Vec<(Run, Vec<Span>)>> = HashMap::new();
-    for (key, mut spans) in raised {
-        spans.sort_by(|a, b| a.lo.total_cmp(&b.lo));
-        let mut merged: Vec<Span> = Vec::new();
+    // Each strand's raised spans, as distances along the whole strand, so a hop near a
+    // corner may begin before it and climb through the turn.
+    let mut per_strand: HashMap<usize, Vec<Span>> = HashMap::new();
+    for ((s, from), spans) in raised {
+        let run = by_start[&(s, from)];
+        let p = &strands[s].points;
+        let start = arc_length(p, from);
+        let dir = (p[run.to].z - p[from].z).signum();
+        let along = |z: f32| start + (z - p[from].z) * dir;
         for sp in spans {
-            match merged.last_mut() {
-                Some(last) if sp.lo <= last.hi + 2.0 * RAMP => {
-                    last.hi = last.hi.max(sp.hi);
-                    last.rise = last.rise.max(sp.rise);
-                }
-                _ => merged.push(sp),
-            }
+            let (a, b) = (along(sp.lo), along(sp.hi));
+            per_strand.entry(s).or_default().push(Span {
+                lo: a.min(b),
+                hi: a.max(b),
+                ..sp
+            });
         }
-        per_strand
-            .entry(key.0)
-            .or_default()
-            .push((by_start[&key], merged));
     }
-    for (s, mut humps) in per_strand {
-        // Later runs first, so earlier indices stay valid as points go in.
-        humps.sort_by_key(|(run, _)| std::cmp::Reverse(run.from));
-        let strand = &mut strands[s];
-        for (run, spans) in humps {
-            let (p, counts) = (&strand.points, &strand.counts);
-            let start = p[run.from];
-            let dir = (p[run.to].z - start.z).signum();
-            // Every distance along the run where its height or count changes.
-            let mut knots: Vec<f32> = (run.from..=run.to).map(|k| p[k].z).collect();
-            for sp in &spans {
-                knots.extend([sp.lo - RAMP, sp.lo, sp.hi, sp.hi + RAMP]);
-            }
-            knots.retain(|&z| z >= run.lo - EPS && z <= run.hi + EPS);
-            knots.sort_by(|a, b| (a * dir).total_cmp(&(b * dir)));
-            knots.dedup_by(|a, b| (*a - *b).abs() < EPS);
-            let count_at = |z: f32| {
-                (run.from..run.to)
-                    .find(|&k| (z - p[k].z) * dir >= -EPS && (p[k + 1].z - z) * dir > EPS)
-                    .map_or(counts[run.to - 1], |k| counts[k])
-            };
-            let new_points: Vec<Vec3> = knots
-                .iter()
-                .map(|&z| Vec3::new(start.x, start.y + profile(&spans, z), z))
-                .collect();
-            let new_counts: Vec<u32> = knots.windows(2).map(|w| count_at(w[0])).collect();
-            strand.points.splice(run.from..=run.to, new_points);
-            strand.counts.splice(run.from..run.to, new_counts);
+    for (s, spans) in per_strand {
+        raise(&mut strands[s], spans);
+    }
+}
+
+/// Distance along `points` to point `k`.
+fn arc_length(points: &[Vec3], k: usize) -> f32 {
+    points[..=k].windows(2).map(|w| w[0].distance(w[1])).sum()
+}
+
+/// Raises `strand` over `spans` (distances along it): each hop's slopes stay on the level
+/// stretch of floor it lies in, merging with hops close by, and points go in wherever its
+/// height changes.
+fn raise(strand: &mut Strand, mut spans: Vec<Span>) {
+    let p = &strand.points;
+    let s_at: Vec<f32> = (0..p.len()).map(|k| arc_length(p, k)).collect();
+    let level = |k: usize| (p[k].y - p[k + 1].y).abs() < EPS;
+    // The level stretch around each span: from the last climb before it to the first after.
+    for sp in &mut spans {
+        let mid = (sp.lo + sp.hi) * 0.5;
+        let seg = (0..p.len() - 1)
+            .find(|&k| s_at[k] <= mid && mid <= s_at[k + 1])
+            .unwrap_or(0);
+        let (mut first, mut last) = (seg, seg);
+        while first > 0 && level(first - 1) && (p[first - 1].y - p[seg].y).abs() < EPS {
+            first -= 1;
         }
-        let (points, counts) = simplify(
-            std::mem::take(&mut strand.points),
-            Some(std::mem::take(&mut strand.counts)),
-        );
-        (strand.points, strand.counts) = (points, counts);
+        while last + 2 < p.len() && level(last + 1) && (p[last + 2].y - p[seg].y).abs() < EPS {
+            last += 1;
+        }
+        let (floor_lo, floor_hi) = (s_at[first], s_at[last + 1]);
+        sp.lo = sp.lo.max(floor_lo + MIN_RAMP);
+        sp.hi = sp.hi.min(floor_hi - MIN_RAMP);
+        sp.ramp = RAMP
+            .min(sp.lo - floor_lo)
+            .min(floor_hi - sp.hi)
+            .max(MIN_RAMP);
+    }
+    spans.retain(|sp| sp.hi > sp.lo);
+    spans.sort_by(|a, b| a.lo.total_cmp(&b.lo));
+    let mut merged: Vec<Span> = Vec::new();
+    for sp in spans {
+        match merged.last_mut() {
+            Some(last) if sp.lo <= last.hi + 2.0 * RAMP => {
+                last.hi = last.hi.max(sp.hi);
+                last.rise = last.rise.max(sp.rise);
+                last.ramp = last.ramp.min(sp.ramp);
+            }
+            _ => merged.push(sp),
+        }
+    }
+    let mut knots: Vec<f32> = merged
+        .iter()
+        .flat_map(|sp| [sp.lo - sp.ramp, sp.lo, sp.hi, sp.hi + sp.ramp])
+        .collect();
+    knots.sort_by(f32::total_cmp);
+    let mut points = vec![p[0]];
+    let mut counts = Vec::new();
+    for k in 0..p.len() - 1 {
+        let (a, b) = (s_at[k], s_at[k + 1]);
+        for &t in knots.iter().filter(|&&t| t > a + EPS && t < b - EPS) {
+            points.push(p[k].lerp(p[k + 1], (t - a) / (b - a)) + Vec3::Y * profile(&merged, t));
+            counts.push(strand.counts[k]);
+        }
+        points.push(p[k + 1] + Vec3::Y * profile(&merged, b));
+        counts.push(strand.counts[k]);
+    }
+    points[0].y += profile(&merged, 0.0);
+    (strand.points, strand.counts) = simplify(points, Some(counts));
+}
+
+/// Centreline radius of a turn on the floor for the innermost bus of a junction.
+pub const TURN_RADIUS: f32 = 0.5;
+/// The tightest a junction's innermost turn gets when its legs are short.
+const MIN_TURN: f32 = 0.05;
+/// How far apart, across each leg, two buses turning together may lie: side by side, or
+/// beside a trunk.
+const BESIDE: f32 = 1.0;
+
+/// One turn on the floor: which strand and point, and the corner itself.
+#[derive(Clone, Copy, Debug)]
+struct Turn {
+    strand: usize,
+    point: usize,
+    at: Vec3,
+    from: Vec3,
+    to: Vec3,
+}
+
+/// Gives every bus turning on the floor a radius that grows with its distance from the
+/// junction's inside, so buses turning together bend one inside the next, about one centre
+/// when they lie as far apart on both legs; or, where the legs are too short for that, one
+/// radius they all share.
+fn nest(strands: &mut [Strand]) {
+    let mut turns = Vec::new();
+    for (s, strand) in strands.iter_mut().enumerate() {
+        strand.radii = vec![0.0; strand.points.len()];
+        for i in 1..strand.points.len().saturating_sub(1) {
+            let p = &strand.points;
+            let (from, to) = ((p[i] - p[i - 1]).normalize(), (p[i + 1] - p[i]).normalize());
+            let flat = from.y.abs() < 1e-4 && to.y.abs() < 1e-4;
+            if flat && from.dot(to).abs() < 1e-3 {
+                turns.push(Turn {
+                    strand: s,
+                    point: i,
+                    at: p[i],
+                    from,
+                    to,
+                });
+            }
+        }
+    }
+    // Two turns are neighbours when they turn the same way side by side: each leg of one
+    // lies beside the same leg of the other. A junction is a chain of neighbours.
+    let beside = |a: &Turn, b: &Turn| {
+        a.from.distance(b.from) < 1e-3
+            && a.to.distance(b.to) < 1e-3
+            && (a.at.y - b.at.y).abs() < EPS
+            && (a.at.dot(a.to) - b.at.dot(b.to)).abs() < BESIDE
+            && (a.at.dot(a.from) - b.at.dot(b.from)).abs() < BESIDE
+    };
+    let mut done = vec![false; turns.len()];
+    for i in 0..turns.len() {
+        if done[i] {
+            continue;
+        }
+        let mut members = vec![i];
+        done[i] = true;
+        let mut k = 0;
+        while k < members.len() {
+            let t = turns[members[k]];
+            for (j, other) in turns.iter().enumerate() {
+                if !done[j] && beside(&t, other) {
+                    done[j] = true;
+                    members.push(j);
+                }
+            }
+            k += 1;
+        }
+        // The bend's centre lies toward `to` from the incoming legs and against `from`
+        // from the outgoing ones: the inside is the largest offset along `to` and the
+        // smallest along `from`.
+        let inside_in = members
+            .iter()
+            .map(|&j| turns[j].at.dot(turns[j].to))
+            .fold(f32::MIN, f32::max);
+        let inside_out = members
+            .iter()
+            .map(|&j| turns[j].at.dot(turns[j].from))
+            .fold(f32::MAX, f32::min);
+        // The smaller offset: a centre that moves along one leg keeps each arc at least
+        // that far outside the one within; the larger would swing the arc early, into its
+        // neighbour's straight leg.
+        let offset = |t: &Turn| {
+            (inside_in - t.at.dot(t.to))
+                .min(t.at.dot(t.from) - inside_out)
+                .max(0.0)
+        };
+        // A bend may take a leg less what the corner at its far end needs, at most the
+        // default for a turn. Every member keeps its offset from the one within, so the
+        // junction's base radius shrinks until the tightest fits.
+        let room = |t: &Turn| {
+            let p = &strands[t.strand].points;
+            let far = |k: usize| {
+                if k == 0 || k + 1 == p.len() {
+                    0.0
+                } else {
+                    TURN_RADIUS
+                }
+            };
+            (p[t.point].distance(p[t.point - 1]) - far(t.point - 1))
+                .min(p[t.point].distance(p[t.point + 1]) - far(t.point + 1))
+        };
+        let base = members
+            .iter()
+            .map(|&j| room(&turns[j]) - offset(&turns[j]))
+            .fold(TURN_RADIUS, f32::min);
+        // Where nested radii cannot all fit, one radius for every member: buses side by side
+        // turning alike then bend as offset copies of one arc, never closer than they run.
+        let shared = members
+            .iter()
+            .map(|&j| room(&turns[j]))
+            .fold(TURN_RADIUS, f32::min)
+            .max(MIN_TURN);
+        for &j in &members {
+            let t = turns[j];
+            strands[t.strand].radii[t.point] = if base >= MIN_TURN {
+                base + offset(&t)
+            } else {
+                shared
+            };
+        }
     }
 }
 
@@ -861,6 +1166,10 @@ pub fn route(
     let mut strands: Vec<Strand> = (0..plan.routes.len()).map(|i| plan.strand(i)).collect();
     let rails = plan.rails(&strands);
     count_shared(&mut strands);
+    // Radii first, so hops know how far a nearby bend swings; again after, as hops add
+    // points (but no corners on the floor).
+    nest(&mut strands);
     hump(&mut strands);
+    nest(&mut strands);
     Routing { strands, rails }
 }

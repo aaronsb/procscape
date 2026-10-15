@@ -145,12 +145,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     @if(VERTEX_UVS_B) {
         lanes = in.uv_b.x;
     }
+    // Every lane line stays drawn however far away: as the lanes close up, each line
+    // thins to a quarter of the space between them, so a trunk reads as ruled, never solid.
     let lane_t = in.uv.x * lanes;
     let lane_px = max(fwidth(lane_t), 1e-6);
     let lane_d = abs(fract(lane_t + 0.5) - 0.5) / lane_px;
+    let lane_half = clamp(0.25 / lane_px, 0.35, facets.edge_px * 0.5);
     let ruled = select(0.0, 1.0, lanes > 1.5)
-        * (1.0 - smoothstep(facets.edge_px * 0.5 - 0.5, facets.edge_px * 0.5 + 0.5, lane_d))
-        * smoothstep(facets.fade_px * 0.5, facets.fade_px, 1.0 / lane_px);
+        * (1.0 - smoothstep(lane_half - 0.5, lane_half + 0.5, lane_d));
     let edge = max(max(edge_across, edge_up), ruled);
 
     // The pattern stops short of the darkened edges, so they stay one clean line.
