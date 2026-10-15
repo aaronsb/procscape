@@ -688,3 +688,33 @@ fn should_detail_the_selected_process_until_it_exits() {
     mirror.processes.remove(&pid(2));
     assert_eq!(mirror.details(Some(pid(2)), &users), None, "exited");
 }
+
+#[test]
+fn should_ask_for_a_rearrange_on_r_only_while_the_keyboard_is_the_scenes() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, LinkStatusPlugin))
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<bevy_egui::input::EguiWantsInput>()
+        .insert_resource(Link {
+            status: Arc::default(),
+            details: DetailsSlot::default(),
+            commands: tx,
+        });
+    let press_r = |app: &mut App| {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release(KeyCode::KeyR);
+        keys.clear();
+        keys.press(KeyCode::KeyR);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .clear();
+    };
+    crate::camera::take_keyboard(&mut app);
+    press_r(&mut app);
+    assert!(rx.try_recv().is_err(), "typed into a panel");
+    crate::camera::return_keyboard(&mut app);
+    press_r(&mut app);
+    assert!(matches!(rx.try_recv(), Ok(LinkCommand::Rearrange)));
+}

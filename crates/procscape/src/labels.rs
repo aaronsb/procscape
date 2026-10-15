@@ -131,17 +131,17 @@ impl Slot {
     }
 }
 
-/// Which slots to draw, in [`Depth`] order: each one clear of the `reserved` rectangle, which
-/// the inspector's panel holds, that overlaps no label already placed and repeats no placed
+/// Which slots to draw, in [`Depth`] order: each one clear of the `reserved` rectangles, which
+/// the inspector's panels hold, that overlaps no label already placed and repeats no placed
 /// text within [`REPEAT_PX`]. `order` and `placed` are reused buffers.
-fn place(slots: &[Slot], reserved: Option<Rect>, order: &mut Vec<usize>, placed: &mut Vec<usize>) {
+fn place(slots: &[Slot], reserved: &[Rect], order: &mut Vec<usize>, placed: &mut Vec<usize>) {
     order.clear();
     order.extend(0..slots.len());
     order.sort_by(|&a, &b| slots[a].depth.order(slots[b].depth));
     placed.clear();
     for &i in order.iter() {
         let c = &slots[i];
-        if reserved.is_some_and(|r| !c.rect.intersect(r).is_empty()) {
+        if reserved.iter().any(|r| !c.rect.intersect(*r).is_empty()) {
             continue;
         }
         let clear = placed.iter().all(|&j| {
@@ -343,7 +343,7 @@ fn draw(
         consider(text, anchor, depth, palette::STEEL, 1.0, STRATUM_FONT);
     }
 
-    place(slots, reserved.0, order, placed);
+    place(slots, &reserved.0, order, placed);
     paint(
         &ctx.layer_painter(egui::LayerId::background()),
         zoom,

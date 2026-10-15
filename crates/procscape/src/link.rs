@@ -36,6 +36,7 @@ use procscape_protocol::{
 };
 
 use crate::{
+    camera::keyboard_free,
     cards::{self, Card},
     category,
     details::{self, Details, DetailsSlot, Sockets},
@@ -597,7 +598,7 @@ fn drain(commands: &Receiver<LinkCommand>, selected: &mut Option<ProcessId>) -> 
 }
 
 /// Shows the link status in the window title.
-pub fn show_status(link: Res<Link>, mut windows: Query<&mut Window>, mut last: Local<String>) {
+fn show_status(link: Res<Link>, mut windows: Query<&mut Window>, mut last: Local<String>) {
     let Ok(status) = link.status.lock().map(|s| s.clone()) else {
         return;
     };
@@ -638,8 +639,20 @@ pub fn start(demo: bool) -> (Receiver<FeedEvent>, Link) {
     (rx, link)
 }
 
+/// The collector link's status in the window title, and `R` to ask it for a fresh layout.
+pub struct LinkStatusPlugin;
+
+impl Plugin for LinkStatusPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(
+            Update,
+            (show_status, rearrange_on_key.run_if(keyboard_free)),
+        );
+    }
+}
+
 /// Asks for a Rearrange when `R` is pressed.
-pub fn rearrange_on_key(keys: Res<ButtonInput<KeyCode>>, link: Res<Link>) {
+fn rearrange_on_key(keys: Res<ButtonInput<KeyCode>>, link: Res<Link>) {
     if keys.just_pressed(KeyCode::KeyR) {
         let _ = link.commands.send(LinkCommand::Rearrange);
     }

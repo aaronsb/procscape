@@ -6,11 +6,11 @@ import math
 from .values import (
     CAT, DIM, DOCK_KEY, GRID, HAIRLINE_ALPHA, HAIRLINE_ARROW, HAIRLINE_DASH, HAIRLINE_DASH_GAP,
     HAIRLINE_DOT, HAIRLINE_LAND, HAIRLINE_TAIL, HAIRLINE_WIDTH, INSPECT_CLEAR, INSPECT_EDGE,
-    INSPECT_GAP, LABEL_FONT, PAGE, PANEL_EDGE, PANEL_WIDTH, TEXT,
+    INSPECT_GAP, LABEL_FONT, PAGE, PANEL_EDGE, PANEL_WIDTH, TEXT, SELECTION, LIFT, BAND_HEIGHT,
 )
 from .svg import Svg, View, callout, frame, g, header, num, pct, text_width, wrap
-from .model import Tower, at, sample_map, scene
-from .draw import draw_scene
+from .model import Tower, at, sample_map, scene, via_trays
+from .draw import Route, draw_scene
 from .kit import REF, rows_layout
 from .terminal_sheets import draw_terminals
 
@@ -185,6 +185,33 @@ def terminal_row(svg, y):
     ], 12, TEXT, lead=18)
 
 
+def bus_row(svg, y):
+    """A selected bus: its route in the selection colour, its panel tied to the clicked point."""
+    a, b = scene([Tower(0, 0, "message bus", sample_map(19, 4), "dbus-broker"),
+                  Tower(9.6, 6.5, "network", sample_map(41, 5), "sshd")], REF)
+    r = Route(via_trays(a, b, [(4.8, 0), (4.8, 6.5)]), "message bus", "unix socket")
+    r.colour = SELECTION
+    v = View(svg, 150, y + 120, 9)
+    v.floor(-3.5, -3.5, 13.1, 10.0, 4.8)
+    draw_scene(v, [a, b], [r], labels=False)
+    anchor = v.p(4.8, LIFT + BAND_HEIGHT / 2, 1.5)
+    rect = panel(svg, 260, y + 72,
+                 "unix socket · 783 ↔ 790",
+                 [("Kind", "unix socket"), ("End", "dbus-broker · 783"), ("End", "sshd · 790"),
+                  ("Direction", "both ways"), ("Relation", "confirmed by the kernel")], width=230)
+    hairline(svg, rect, anchor, colour=CAT["message bus"])
+    svg.lines(rect[2] + 24, y + 70, [
+        "a click on a bus selects it where it was",
+        "clicked; its route turns the selection colour",
+        "port to port, and its panel opens beside any",
+        "process's panel, tied to that point",
+        "where several buses run, as in a trunk, the",
+        "panel lists them all by kind and shared end,",
+        "highlights them all, and a text box narrows",
+        "the list; choosing one shows and highlights it",
+    ], 12, TEXT, lead=18)
+
+
 def leader_row(svg, y):
     cases = [
         ("level", (60, y + 150), (200, y + 150)),
@@ -265,14 +292,16 @@ def sheet_inspector():
     svg = Svg(1000, 2000)
     header(svg, "Inspector", [
         "The selected object's panel stands beside it in screen space, moves with it as the camera moves, "
-        "and is joined to it by a hairline that ends where the object is drawn (ADR-309). A tower and a "
-        "terminal each open their own panel.",
-        "The memory and bus panels come next, decided in ADR-311 as panels open beside this one: a memory "
-        "slice's tied to its stripe and to this panel, a bus's standing alone."])
+        "and is joined to it by a hairline that ends where the object is drawn (ADR-309). A tower, a "
+        "terminal and a bus each open their own panel, and a bus's stands open beside a process's (ADR-311).",
+        "The memory slice's panel comes next, decided in ADR-311 as a panel tied to its stripe and to the "
+        "process's panel."])
     tower_frame(svg, 134)
     rows = rows_layout(svg, 666, [
         ("A terminal's panel", "A click on a terminal's end-piece selects its process and opens the "
          "terminal's panel, its hairline on the top of the end-piece."),
+        ("A bus's panel", "A click on a bus selects it at the point clicked, turns its route the "
+         "selection colour, and opens its panel there, beside the process's."),
         ("The leader", f"#40's leader: a {g(HAIRLINE_TAIL)} px level tail out of the anchor, a run at 45°, or "
          "at 60° where 45° would overshoot, then a level landing on the panel's side, level with the anchor "
          "but no higher than the header; too steep for 60°, a straight line."),
@@ -282,6 +311,7 @@ def sheet_inspector():
         ("Labels give way", "No label is drawn over the panel."),
     ], h=258)
     terminal_row(svg, next(rows))
+    bus_row(svg, next(rows))
     leader_row(svg, next(rows))
     hidden_row(svg, next(rows))
     dock_row(svg, next(rows))
