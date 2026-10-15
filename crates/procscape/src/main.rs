@@ -51,6 +51,11 @@ struct Cli {
     #[arg(long)]
     demo: bool,
 
+    /// Draw buses of one kind and category as one ruled trunk once this many share a port
+    /// or a stretch of tray (at least 2).
+    #[arg(long, value_name = "N", default_value_t = routes::TRUNK_AT, value_parser = parse_trunk_at)]
+    trunk_at: usize,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -64,6 +69,13 @@ enum Command {
         #[arg(required = true, trailing_var_arg = true)]
         words: Vec<String>,
     },
+}
+
+fn parse_trunk_at(s: &str) -> Result<usize, String> {
+    s.parse::<usize>()
+        .ok()
+        .filter(|&n| n >= 2)
+        .ok_or_else(|| format!("{s:?} is not a count of 2 or more"))
 }
 
 fn parse_size(s: &str) -> Result<UVec2, String> {
@@ -119,6 +131,9 @@ fn main() -> AppExit {
     let (feed, link) = link::start(cli.demo);
     app.insert_resource(towers::Feed(std::sync::Mutex::new(feed)))
         .insert_resource(link)
+        .insert_resource(buses::BusStyle {
+            trunk_at: cli.trunk_at,
+        })
         .add_plugins((
             FrameTimeDiagnosticsPlugin::default(),
             faceted::FacetedPlugin,

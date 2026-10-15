@@ -46,6 +46,7 @@ use procscape_protocol::local_socket::{self, Bound};
 
 use crate::{
     ViewTarget,
+    buses::BusStyle,
     camera::{FLY_PITCH_LIMIT, FlyCamera, FlyRequest, OrbitCamera, apply_orbit},
     link::{Link, LinkCommand, LinkStatus},
     select::{SelectRequest, Selected},
@@ -202,6 +203,30 @@ fn json_string(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// Sets the bus trunk threshold from `trunks <n>` or `trunks off`.
+fn set_trunks(args: &str, buses: &mut BusStyle) -> String {
+    match parse_trunks(args) {
+        Ok(at) => {
+            buses.trunk_at = at;
+            ok_reply()
+        }
+        Err(e) => error_reply(&e),
+    }
+}
+
+/// Parses `trunks <n>`, the bus trunk threshold, or `trunks off`.
+fn parse_trunks(args: &str) -> Result<usize, String> {
+    const USAGE: &str = "usage: trunks <n of 2 or more> | off";
+    match args {
+        "off" => Ok(usize::MAX),
+        n => n
+            .parse::<usize>()
+            .ok()
+            .filter(|&n| n >= 2)
+            .ok_or_else(|| USAGE.to_owned()),
+    }
 }
 
 /// Parses `<yaw> <pitch> <distance> [<x> <y> <z>]` onto `orbit`, refusing anything out of range.
@@ -372,6 +397,7 @@ fn handle_requests(
     mut fly: MessageWriter<FlyRequest>,
     mut select: MessageWriter<SelectRequest>,
     selected: Res<Selected>,
+    mut buses: ResMut<BusStyle>,
 ) {
     let Ok(rx) = requests.0.lock() else { return };
     while let Ok(Request { line, reply }) = rx.try_recv() {
@@ -379,6 +405,7 @@ fn handle_requests(
         let args = args.trim();
         let response = match (verb, args) {
             ("ping", "") => Some(ok_reply()),
+            ("trunks", n) => Some(set_trunks(n, &mut buses)),
             ("state", "") => {
                 let fps = diagnostics
                     .get(&FrameTimeDiagnosticsPlugin::FPS)

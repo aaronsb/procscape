@@ -12,6 +12,9 @@
 // antialiased, and fades to the plain color once one repeat spans only a few pixels.
 //
 // The mesh's UVs run 0..1 across every face, with v rising upward on side faces.
+//
+// A mesh with a second UV channel (a bus) carries in its x how many buses the face holds;
+// a trunk's wide faces are ruled into that many lanes with lines like its edges.
 
 import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
@@ -136,7 +139,19 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         * smoothstep(facets.fade_px * 0.5, facets.fade_px, across.y);
     let edge_up = (1.0 - smoothstep(facets.edge_px - 0.5, facets.edge_px + 0.5, up.x))
         * smoothstep(facets.fade_px * 0.5, facets.fade_px, up.y);
-    let edge = max(edge_across, edge_up);
+    // Lane lines across a trunk: at each whole step of u times its lane count. The
+    // derivatives are taken here, outside any branch on the count.
+    var lanes = 1.0;
+    @if(VERTEX_UVS_B) {
+        lanes = in.uv_b.x;
+    }
+    let lane_t = in.uv.x * lanes;
+    let lane_px = max(fwidth(lane_t), 1e-6);
+    let lane_d = abs(fract(lane_t + 0.5) - 0.5) / lane_px;
+    let ruled = select(0.0, 1.0, lanes > 1.5)
+        * (1.0 - smoothstep(facets.edge_px * 0.5 - 0.5, facets.edge_px * 0.5 + 0.5, lane_d))
+        * smoothstep(facets.fade_px * 0.5, facets.fade_px, 1.0 / lane_px);
+    let edge = max(max(edge_across, edge_up), ruled);
 
     // The pattern stops short of the darkened edges, so they stay one clean line.
     let centre = get_world_from_local(in.instance_index)[3].xyz;

@@ -549,7 +549,8 @@ mod tests {
             })
             .init_resource::<FloorBounds>()
             .init_resource::<UpperFloors>()
-            .init_resource::<Families>();
+            .init_resource::<Families>()
+            .init_resource::<crate::buses::Relations>();
         for events in batches {
             for e in events {
                 tx.send(e).unwrap();

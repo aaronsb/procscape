@@ -13,7 +13,7 @@ use bevy::{
 use crate::{
     faceted::{self, Faceted},
     palette,
-    routes::{self, BAND_HEIGHT, BAND_WIDTH, Endpoint, Group, Kind, Relation},
+    routes::{self, Endpoint, Group, Kind, Relation, TRUNK_AT},
     sweep::MeshData,
     towers::{FeedApplied, Tower},
 };
@@ -27,6 +27,21 @@ const MUTE: f32 = 0.45;
 #[derive(Resource, Default, PartialEq)]
 pub struct Relations(pub Vec<Relation>);
 
+/// How buses are drawn: groups this large sharing a port or a stretch of tray collapse into
+/// one ruled trunk, a level of detail for processes with more buses than the scene can show
+/// one by one.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BusStyle {
+    /// The trunk threshold.
+    pub trunk_at: usize,
+}
+
+impl Default for BusStyle {
+    fn default() -> Self {
+        Self { trunk_at: TRUNK_AT }
+    }
+}
+
 /// Marks an entity drawing buses or rails.
 #[derive(Component)]
 struct Bus;
@@ -37,6 +52,7 @@ pub struct BusPlugin;
 impl Plugin for BusPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Relations>()
+            .init_resource::<BusStyle>()
             .add_systems(Update, follow.after(FeedApplied));
     }
 }
@@ -66,21 +82,24 @@ fn mesh(data: MeshData) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, data.positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, data.normals)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, data.uvs)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, data.lanes)
     .with_inserted_indices(Indices::U32(data.indices))
 }
 
-/// Reroutes everything when a tower or the relations change. Routing is a global pass over
-/// every relation (ADR-301 consequences); the meshes are simply rebuilt.
+/// Reroutes everything when a tower, the relations or the style change. Routing is a global
+/// pass over every relation (ADR-301 consequences); the meshes are simply rebuilt.
+#[allow(clippy::too_many_arguments)]
 fn follow(
     mut commands: Commands,
     faceted: Res<Faceted>,
     mut meshes: ResMut<Assets<Mesh>>,
     relations: Res<Relations>,
+    style: Res<BusStyle>,
     towers: Query<&Tower>,
     changed: Query<(), Changed<Tower>>,
     existing: Query<Entity, With<Bus>>,
 ) {
-    if !relations.is_changed() && changed.is_empty() {
+    if !relations.is_changed() && !style.is_changed() && changed.is_empty() {
         return;
     }
     for entity in &existing {
@@ -101,13 +120,13 @@ fn follow(
             )
         })
         .collect();
-    let routing = routes::route(&ends, &relations.0);
+    let routing = routes::route(&ends, &relations.0, style.trunk_at);
     let mut groups: HashMap<Group, MeshData> = HashMap::new();
     for strand in &routing.strands {
         groups
             .entry(strand.group)
             .or_default()
-            .sweep(&strand.points, BAND_WIDTH, BAND_HEIGHT);
+            .sweep(&strand.points, &strand.counts);
     }
     for (group, data) in groups {
         commands.spawn((

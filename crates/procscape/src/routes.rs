@@ -3,8 +3,13 @@
 //! over the bands it crosses.
 //!
 //! Pure geometry: endpoints and relations in, one polyline per relation out, with its
-//! corners still sharp; [`crate::sweep`] rounds them and builds the mesh. Members of a
-//! bundle take adjacent slots in their lane, so a bundle reads as one band ruled into lanes.
+//! corners still sharp; [`crate::sweep`] rounds them and builds the mesh.
+//!
+//! Buses of one kind and category that share a port or a stretch of tray run together. Below
+//! the trunk threshold they lie side by side, each its own band; at or above it they share
+//! one centreline as a trunk, a single band whose segments carry how many buses they hold,
+//! so the shader can rule it into lanes. A bus leaves a trunk where its way parts, and the
+//! trunk narrows behind it.
 
 use std::collections::HashMap;
 
@@ -51,14 +56,17 @@ pub struct Endpoint {
     pub category: usize,
 }
 
-/// A band's group: bands of one group sharing a stretch run side by side as a bundle.
+/// A band's group: bands of one group sharing a stretch run together.
 pub type Group = (Kind, usize);
 
-/// One relation's bus: its centreline from one port to the other, corners sharp.
+/// One relation's bus: its centreline from one port to the other, corners sharp, and how
+/// many buses each segment carries (one, or a trunk's count).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Strand {
     /// The centreline's corners, from the lower identity's port to the other's.
     pub points: Vec<Vec3>,
+    /// The buses each segment carries: `counts[i]` for the segment from point `i`.
+    pub counts: Vec<u32>,
     /// Its kind and category.
     pub group: Group,
 }
@@ -83,18 +91,20 @@ pub struct Routing {
 
 /// Band thickness.
 pub const BAND_HEIGHT: f32 = 0.1;
-/// A band's width.
+/// A trunk's thickness: twice a band's, so a bundle reads as many buses at a glance.
+pub const TRUNK_HEIGHT: f32 = 0.2;
+/// A single bus's width.
 pub const BAND_WIDTH: f32 = 0.3;
-/// Space between bundle members side by side: the lane line between them.
+/// Space between buses side by side.
 const SLOT_GAP: f32 = 0.04;
-/// Distance between bundle members' centrelines.
+/// Distance between side-by-side buses' centrelines.
 const PITCH: f32 = BAND_WIDTH + SLOT_GAP;
 /// Space between lanes, and the clearance a hump keeps.
 const GAP: f32 = 0.1;
 /// Height of a band's centre above its floor: its underside sits 0.1 up.
 pub const LIFT: f32 = 0.15;
-/// How far a hump raises a band: one band and 0.2 clear.
-const HUMP: f32 = 0.3;
+/// Clearance a hump keeps over what it crosses.
+const CLEAR: f32 = 0.15;
 /// The horizontal run of a hump's slope.
 const RAMP: f32 = 0.3;
 /// How far a port's stub reaches out of the face before the band bends down.
@@ -105,6 +115,23 @@ const RISER_RUN: f32 = 0.8;
 const RAIL: f32 = 0.05;
 /// Tolerance for coordinates that should coincide.
 const EPS: f32 = 1e-3;
+/// The default trunk threshold: groups this large share one band.
+pub const TRUNK_AT: usize = 8;
+
+/// A trunk of `n` buses: wider than one, never taller, and far narrower than `n` side by
+/// side (ADR-301 §2).
+#[must_use]
+pub fn trunk_width(n: u32) -> f32 {
+    let n = f32::from(u16::try_from(n.max(1)).unwrap_or(u16::MAX));
+    (BAND_WIDTH * (1.0 + 0.5 * n.log2())).min(1.2)
+}
+
+/// The width of `n` buses lying side by side.
+fn side_by_side(n: usize) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    let n = n.max(1) as f32;
+    n * PITCH - SLOT_GAP
+}
 
 /// A tray: a line on a floor, along x (fixed z) or along z (fixed x).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -141,6 +168,33 @@ fn overlaps(a: &Stretch, b: &Stretch) -> bool {
     a.lo <= b.hi + EPS && b.lo <= a.hi + EPS
 }
 
+/// The most of `stretches` over any one point.
+fn peak(stretches: &[Stretch]) -> usize {
+    stretches
+        .iter()
+        .map(|s| stretches.iter().filter(|o| overlaps(o, s)).count())
+        .max()
+        .unwrap_or(0)
+}
+
+/// Each stretch's slot in its lane, by interval colouring, and the slots used.
+fn slots(lane: &[Stretch]) -> (Vec<(usize, usize)>, usize) {
+    let mut taken: Vec<Vec<Stretch>> = Vec::new();
+    let mut out = Vec::with_capacity(lane.len());
+    for s in lane {
+        let slot = taken
+            .iter()
+            .position(|t| !t.iter().any(|o| overlaps(o, s)))
+            .unwrap_or_else(|| {
+                taken.push(Vec::new());
+                taken.len() - 1
+            });
+        taken[slot].push(*s);
+        out.push((s.route, slot));
+    }
+    (out, taken.len().max(1))
+}
+
 /// Where each route runs across one tray: its offset from the tray's line.
 struct Lanes {
     offset_of: HashMap<usize, f32>,
@@ -149,9 +203,10 @@ struct Lanes {
 }
 
 /// Assigns lanes by interval colouring in group order: a stretch joins a lane holding its
-/// group on an overlapping stretch, else the first lane free over its whole stretch. Within
-/// a lane, members take slots the same way, side by side.
-fn assign(stretches: &mut [Stretch]) -> Lanes {
+/// group on an overlapping stretch, else the first lane free over its whole stretch. A lane
+/// whose busiest point reaches `trunk_at` is one trunk; any other lays its buses side by
+/// side in slots.
+fn assign(stretches: &mut [Stretch], trunk_at: usize) -> Lanes {
     stretches.sort_by(|a, b| a.group.cmp(&b.group).then(a.lo.total_cmp(&b.lo)));
     let mut lanes: Vec<Vec<Stretch>> = Vec::new();
     for s in stretches.iter() {
@@ -168,42 +223,36 @@ fn assign(stretches: &mut [Stretch]) -> Lanes {
             None => lanes.push(vec![*s]),
         }
     }
-    let slotted: Vec<(Vec<(usize, usize)>, usize)> = lanes.iter().map(|l| slots(l)).collect();
-    #[allow(clippy::cast_precision_loss)]
-    let widths: Vec<f32> = slotted
+    // Each lane: its members' offsets from the lane's near edge, and its width.
+    let laid: Vec<(Vec<(usize, f32)>, f32)> = lanes
         .iter()
-        .map(|(_, n)| *n as f32 * PITCH - SLOT_GAP)
+        .map(|lane| {
+            let busiest = peak(lane);
+            if busiest >= trunk_at {
+                let w = trunk_width(u32::try_from(busiest).unwrap_or(u32::MAX));
+                (lane.iter().map(|s| (s.route, w * 0.5)).collect(), w)
+            } else {
+                let (members, n) = slots(lane);
+                #[allow(clippy::cast_precision_loss)]
+                let at = |slot: usize| BAND_WIDTH * 0.5 + slot as f32 * PITCH;
+                (
+                    members.into_iter().map(|(r, slot)| (r, at(slot))).collect(),
+                    side_by_side(n),
+                )
+            }
+        })
         .collect();
+    let widths: Vec<f32> = laid.iter().map(|(_, w)| *w).collect();
     let span = span(&widths);
     let mut at = -span * 0.5;
     let mut offset_of = HashMap::new();
-    for ((members, _), w) in slotted.iter().zip(&widths) {
-        for &(route, slot) in members {
-            #[allow(clippy::cast_precision_loss)]
-            let o = at + BAND_WIDTH * 0.5 + slot as f32 * PITCH;
-            offset_of.insert(route, o);
+    for (members, w) in &laid {
+        for &(route, o) in members {
+            offset_of.insert(route, at + o);
         }
         at += w + GAP;
     }
     Lanes { offset_of, span }
-}
-
-/// Each stretch's slot within its lane, by interval colouring, and the slots used.
-fn slots(lane: &[Stretch]) -> (Vec<(usize, usize)>, usize) {
-    let mut taken: Vec<Vec<Stretch>> = Vec::new();
-    let mut out = Vec::with_capacity(lane.len());
-    for s in lane {
-        let slot = taken
-            .iter()
-            .position(|t| !t.iter().any(|o| overlaps(o, s)))
-            .unwrap_or_else(|| {
-                taken.push(Vec::new());
-                taken.len() - 1
-            });
-        taken[slot].push(*s);
-        out.push((s.route, slot));
-    }
-    (out, taken.len().max(1))
 }
 
 /// The width bands of `widths` take side by side, with gaps between them.
@@ -255,7 +304,11 @@ struct Plan<'a> {
 impl<'a> Plan<'a> {
     /// Orients each relation from its lower identity, which leaves by its +x face, places
     /// the ports, and assigns every tray's lanes.
-    fn new(towers: &'a HashMap<ProcessId, Endpoint>, relations: &[Relation]) -> Self {
+    fn new(
+        towers: &'a HashMap<ProcessId, Endpoint>,
+        relations: &[Relation],
+        trunk_at: usize,
+    ) -> Self {
         let routes: Vec<Route> = relations
             .iter()
             .filter(|r| r.a != r.b && towers.contains_key(&r.a) && towers.contains_key(&r.b))
@@ -276,7 +329,7 @@ impl<'a> Plan<'a> {
             .collect();
         let mut plan = Self {
             towers,
-            ports: place_ports(towers, &routes),
+            ports: place_ports(towers, &routes, trunk_at),
             routes,
             lanes: HashMap::new(),
         };
@@ -300,7 +353,7 @@ impl<'a> Plan<'a> {
         }
         plan.lanes = trays
             .iter_mut()
-            .map(|(line, stretches)| (*line, assign(stretches)))
+            .map(|(line, stretches)| (*line, assign(stretches, trunk_at)))
             .collect();
         plan
     }
@@ -364,8 +417,10 @@ impl<'a> Plan<'a> {
             Vec3::new(face_b - STUB, top_b, zb),
             Vec3::new(face_b, top_b, zb),
         ]);
+        let points = simplify(points, None).0;
         Strand {
-            points: simplify(points),
+            counts: vec![1; points.len().saturating_sub(1)],
+            points,
             group: r.group,
         }
     }
@@ -419,22 +474,32 @@ impl<'a> Plan<'a> {
     }
 }
 
-/// Drops repeated points and the middle of three in a line.
-fn simplify(points: Vec<Vec3>) -> Vec<Vec3> {
+/// Drops repeated points, and the middle of three in a line where both its segments carry
+/// the same count; returns the points and, when given, their segments' counts.
+fn simplify(points: Vec<Vec3>, counts: Option<Vec<u32>>) -> (Vec<Vec3>, Vec<u32>) {
+    let counts = counts.unwrap_or_else(|| vec![1; points.len().saturating_sub(1)]);
     let mut out: Vec<Vec3> = Vec::with_capacity(points.len());
-    for p in points {
+    let mut out_counts: Vec<u32> = Vec::with_capacity(counts.len());
+    for (i, p) in points.into_iter().enumerate() {
+        // The count of the segment arriving at `p`.
+        let arriving = if i == 0 { 0 } else { counts[i - 1] };
         if out.last().is_some_and(|q| q.distance(p) < EPS) {
             continue;
         }
         if out.len() >= 2 {
             let (a, b) = (out[out.len() - 2], out[out.len() - 1]);
-            if (b - a).normalize().dot((p - b).normalize()) > 1.0 - 1e-5 {
+            let straight = (b - a).normalize().dot((p - b).normalize()) > 1.0 - 1e-5;
+            if straight && out_counts.last() == Some(&arriving) {
                 out.pop();
+                out_counts.pop();
             }
+        }
+        if !out.is_empty() {
+            out_counts.push(arriving);
         }
         out.push(p);
     }
-    out
+    (out, out_counts)
 }
 
 fn floor_y(floor: u32) -> f32 {
@@ -443,12 +508,13 @@ fn floor_y(floor: u32) -> f32 {
     f * FLOOR_HEIGHT
 }
 
-/// Places ports: per tower face, at mid-height, side by side across the face from the
-/// middle out, bundles of one group together and ordered by the direction their routes
-/// head, so bands leave without crossing their neighbours.
+/// Places ports: per tower face, at mid-height, from the middle out, one bundle per group
+/// ordered by the direction its routes head so bands leave without crossing. A bundle below
+/// `trunk_at` lays its buses side by side; a larger one shares one port as a trunk.
 fn place_ports(
     towers: &HashMap<ProcessId, Endpoint>,
     routes: &[Route],
+    trunk_at: usize,
 ) -> HashMap<(usize, usize), (f32, f32)> {
     let mut faces: HashMap<(ProcessId, bool), HashMap<Group, Bundle>> = HashMap::new();
     for (i, r) in routes.iter().enumerate() {
@@ -472,155 +538,329 @@ fn place_ports(
                 .total_cmp(&b.1.mean_heading())
                 .then(a.0.cmp(&b.0))
         });
-        #[allow(clippy::cast_precision_loss)]
+        let trunked = |b: &Bundle| b.members.len() >= trunk_at;
         let widths: Vec<f32> = bundles
             .iter()
-            .map(|(_, b)| b.members.len() as f32 * PITCH - SLOT_GAP)
+            .map(|(_, b)| {
+                if trunked(b) {
+                    trunk_width(u32::try_from(b.members.len()).unwrap_or(u32::MAX))
+                } else {
+                    side_by_side(b.members.len())
+                }
+            })
             .collect();
-        let mut z = t.at.z - span(&widths) * 0.5 + BAND_WIDTH * 0.5;
+        let mut near = t.at.z - span(&widths) * 0.5;
         for ((_, bundle), w) in bundles.iter_mut().zip(&widths) {
             bundle.members.sort_by(|a, b| a.2.total_cmp(&b.2));
-            let start = z;
+            let whole = trunked(bundle);
             for (k, &(route, end, _)) in bundle.members.iter().enumerate() {
                 #[allow(clippy::cast_precision_loss)]
-                ports.insert((route, end), (start + k as f32 * PITCH, t.top * 0.5));
+                let z = if whole {
+                    near + w * 0.5
+                } else {
+                    near + BAND_WIDTH * 0.5 + k as f32 * PITCH
+                };
+                ports.insert((route, end), (z, t.top * 0.5));
             }
-            z = start + w + GAP;
+            near += w + GAP;
         }
     }
     ports
 }
 
-/// A straight piece of a strand on a floor's plane, along x or z.
+/// Splits every segment where buses of its group join or leave the same centreline, and
+/// gives each piece the count of buses running along it.
+fn count_shared(strands: &mut [Strand]) {
+    // Collinear segments, keyed by group, direction and line; each as (strand, segment,
+    // from, to) in distance along the direction.
+    type Key = (Group, [i32; 3], [i32; 3]);
+    let quantize = |v: Vec3, scale: f32| {
+        #[allow(clippy::cast_possible_truncation)]
+        let q = |c: f32| (c * scale).round() as i32;
+        [q(v.x), q(v.y), q(v.z)]
+    };
+    let mut lines: HashMap<Key, Vec<(usize, usize, f32, f32)>> = HashMap::new();
+    for (s, strand) in strands.iter().enumerate() {
+        for (k, w) in strand.points.windows(2).enumerate() {
+            let mut d = (w[1] - w[0]).normalize();
+            let first = [d.x, d.y, d.z].into_iter().find(|c| c.abs() > 1e-4);
+            if first.is_some_and(|c| c < 0.0) {
+                d = -d;
+            }
+            let foot = w[0] - d * w[0].dot(d);
+            let (a, b) = (w[0].dot(d), w[1].dot(d));
+            lines
+                .entry((strand.group, quantize(d, 1000.0), quantize(foot, 1000.0)))
+                .or_default()
+                .push((s, k, a, b));
+        }
+    }
+    // strand -> segment -> the cut points inside it, with the count after each.
+    let mut cuts: HashMap<(usize, usize), Vec<(f32, u32)>> = HashMap::new();
+    let mut first: HashMap<(usize, usize), u32> = HashMap::new();
+    for members in lines.values().filter(|m| m.len() > 1) {
+        let mut ends: Vec<f32> = members.iter().flat_map(|m| [m.2, m.3]).collect();
+        ends.sort_by(f32::total_cmp);
+        ends.dedup_by(|a, b| (*a - *b).abs() < EPS);
+        let count_at = |t: f32| {
+            let n = members
+                .iter()
+                .filter(|m| m.2.min(m.3) - EPS <= t && t <= m.2.max(m.3) + EPS)
+                .count();
+            u32::try_from(n).unwrap_or(u32::MAX)
+        };
+        for &(s, k, a, b) in members {
+            let forward = b >= a;
+            let mut inside: Vec<f32> = ends
+                .iter()
+                .copied()
+                .filter(|&t| t > a.min(b) + EPS && t < a.max(b) - EPS)
+                .collect();
+            if !forward {
+                inside.reverse();
+            }
+            let step = if forward { EPS * 10.0 } else { -EPS * 10.0 };
+            first.insert((s, k), count_at(a + step));
+            cuts.insert(
+                (s, k),
+                inside
+                    .into_iter()
+                    .map(|t| (t, count_at(t + step)))
+                    .collect(),
+            );
+        }
+    }
+    for (s, strand) in strands.iter_mut().enumerate() {
+        let mut points = vec![strand.points[0]];
+        let mut counts = Vec::new();
+        for (k, w) in strand.points.windows(2).enumerate() {
+            let d = (w[1] - w[0]).normalize();
+            let sign = if [d.x, d.y, d.z].into_iter().find(|c| c.abs() > 1e-4) < Some(0.0) {
+                -1.0
+            } else {
+                1.0
+            };
+            counts.push(first.get(&(s, k)).copied().unwrap_or(1));
+            for &(t, n) in cuts.get(&(s, k)).map_or(&[][..], Vec::as_slice) {
+                // `t` is along the canonical direction, which is `d` or its reverse.
+                let along = t * sign - w[0].dot(d);
+                points.push(w[0] + d * along);
+                counts.push(n);
+            }
+            points.push(w[1]);
+        }
+        (strand.points, strand.counts) = simplify(points, Some(counts));
+    }
+}
+
+/// A maximal straight horizontal run of a strand on a floor's plane, along x or z.
 #[derive(Clone, Copy, Debug)]
-struct Flat {
+struct Run {
     strand: usize,
-    /// Index of the segment's first point in its strand.
-    segment: usize,
+    /// The run's first and last point indices.
+    from: usize,
+    to: usize,
     along_x: bool,
     y: f32,
     /// The fixed coordinate.
     at: f32,
     lo: f32,
     hi: f32,
+    /// Its widest band, and its thickest.
+    width: f32,
+    height: f32,
 }
 
-/// Every straight horizontal piece of every strand.
-fn flats(strands: &[Strand]) -> Vec<Flat> {
+/// The band width of a segment carrying `count` buses.
+#[must_use]
+pub fn width_of(count: u32) -> f32 {
+    if count > 1 {
+        trunk_width(count)
+    } else {
+        BAND_WIDTH
+    }
+}
+
+/// The band thickness of a segment carrying `count` buses.
+#[must_use]
+pub fn height_of(count: u32) -> f32 {
+    if count > 1 { TRUNK_HEIGHT } else { BAND_HEIGHT }
+}
+
+/// Every maximal straight horizontal run along x or z of every strand.
+fn runs(strands: &[Strand]) -> Vec<Run> {
     let mut out = Vec::new();
     for (s, strand) in strands.iter().enumerate() {
-        for (segment, w) in strand.points.windows(2).enumerate() {
-            let (p, q) = (w[0], w[1]);
-            if (p.y - q.y).abs() > EPS {
-                continue;
-            }
-            let along_x = (p.z - q.z).abs() < EPS;
-            let along_z = (p.x - q.x).abs() < EPS;
-            if along_x == along_z {
-                continue;
-            }
-            let (at, a, b) = if along_x {
-                (p.z, p.x, q.x)
+        let pts = &strand.points;
+        let axis = |k: usize| {
+            let (a, b) = (pts[k], pts[k + 1]);
+            if (a.y - b.y).abs() > EPS {
+                None
+            } else if (a.z - b.z).abs() < EPS && (a.x - b.x).abs() > EPS {
+                Some(true)
+            } else if (a.x - b.x).abs() < EPS && (a.z - b.z).abs() > EPS {
+                Some(false)
             } else {
-                (p.x, p.z, q.z)
+                None
+            }
+        };
+        let mut seg = 0;
+        while seg + 1 < pts.len() {
+            let Some(along_x) = axis(seg) else {
+                seg += 1;
+                continue;
             };
-            out.push(Flat {
+            let from = seg;
+            while seg + 1 < pts.len() && axis(seg) == Some(along_x) {
+                seg += 1;
+            }
+            let (a, b) = (pts[from], pts[seg]);
+            let (at, u, v) = if along_x {
+                (a.z, a.x, b.x)
+            } else {
+                (a.x, a.z, b.z)
+            };
+            let pieces = &strand.counts[from..seg];
+            let width = pieces.iter().map(|&n| width_of(n)).fold(0.0, f32::max);
+            let height = pieces.iter().map(|&n| height_of(n)).fold(0.0, f32::max);
+            out.push(Run {
                 strand: s,
-                segment,
+                from,
+                to: seg,
                 along_x,
-                y: p.y,
+                y: a.y,
                 at,
-                lo: a.min(b),
-                hi: a.max(b),
+                lo: u.min(v),
+                hi: u.max(v),
+                width,
+                height,
             });
         }
     }
     out
 }
 
-/// Where each run along z crosses a run along x on its plane: strand, segment, and the
-/// crossing runs' z.
-fn crossings(strands: &[Strand]) -> HashMap<usize, Vec<(usize, Vec<f32>)>> {
-    let flats = flats(strands);
-    let half = BAND_WIDTH * 0.5;
-    let mut found: HashMap<(usize, usize), Vec<f32>> = HashMap::new();
-    for z in flats.iter().filter(|f| !f.along_x) {
-        for x in flats.iter().filter(|f| f.along_x) {
+/// A raised span of a run: from `lo` to `hi` along it, `rise` above it.
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    lo: f32,
+    hi: f32,
+    rise: f32,
+}
+
+/// A hump's height above its run at distance `t` along it.
+fn profile(spans: &[Span], t: f32) -> f32 {
+    spans
+        .iter()
+        .map(|s| {
+            if t < s.lo - RAMP || t > s.hi + RAMP {
+                0.0
+            } else if t < s.lo {
+                s.rise * (t - (s.lo - RAMP)) / RAMP
+            } else if t > s.hi {
+                s.rise * ((s.hi + RAMP) - t) / RAMP
+            } else {
+                s.rise
+            }
+        })
+        .fold(0.0, f32::max)
+}
+
+/// Raises each run along z over every run along x it crosses on the same plane, with a
+/// sloped hop either side, high enough to clear both bands; hops close together merge.
+fn hump(strands: &mut [Strand]) {
+    let runs = runs(strands);
+    let mut raised: HashMap<(usize, usize), Vec<Span>> = HashMap::new();
+    for z in runs.iter().filter(|r| !r.along_x) {
+        for x in runs.iter().filter(|r| r.along_x) {
             if x.strand != z.strand
                 && (x.y - z.y).abs() < EPS
-                && x.lo < z.at - half - EPS
-                && x.hi > z.at + half + EPS
-                && z.lo < x.at - half - EPS
-                && z.hi > x.at + half + EPS
+                && x.lo < z.at - z.width * 0.5 - EPS
+                && x.hi > z.at + z.width * 0.5 + EPS
+                && z.lo < x.at - x.width * 0.5 - EPS
+                && z.hi > x.at + x.width * 0.5 + EPS
             {
-                found.entry((z.strand, z.segment)).or_default().push(x.at);
+                let half = x.width * 0.5 + GAP;
+                raised.entry((z.strand, z.from)).or_default().push(Span {
+                    lo: x.at - half,
+                    hi: x.at + half,
+                    rise: (x.height + z.height) * 0.5 + CLEAR,
+                });
             }
         }
     }
-    let mut by_strand: HashMap<usize, Vec<(usize, Vec<f32>)>> = HashMap::new();
-    for ((s, segment), at) in found {
-        by_strand.entry(s).or_default().push((segment, at));
-    }
-    by_strand
-}
-
-/// The hop over crossings at `at` on the run from `p` to `q`: up a slope before each,
-/// across above, and down after; hops close together merge into one.
-fn hops(p: Vec3, q: Vec3, at: &[f32]) -> Vec<Vec3> {
-    let half = BAND_WIDTH * 0.5;
-    let dir = (q.z - p.z).signum();
-    let mut spans: Vec<(f32, f32)> = at
+    let by_start: HashMap<(usize, usize), Run> = runs
         .iter()
-        .map(|c| (c - half - GAP, c + half + GAP))
+        .filter(|r| !r.along_x)
+        .map(|r| ((r.strand, r.from), *r))
         .collect();
-    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut merged: Vec<(f32, f32)> = Vec::new();
-    for sp in spans {
-        match merged.last_mut() {
-            Some(last) if sp.0 <= last.1 + 2.0 * RAMP => last.1 = last.1.max(sp.1),
-            _ => merged.push(sp),
+    let mut per_strand: HashMap<usize, Vec<(Run, Vec<Span>)>> = HashMap::new();
+    for (key, mut spans) in raised {
+        spans.sort_by(|a, b| a.lo.total_cmp(&b.lo));
+        let mut merged: Vec<Span> = Vec::new();
+        for sp in spans {
+            match merged.last_mut() {
+                Some(last) if sp.lo <= last.hi + 2.0 * RAMP => {
+                    last.hi = last.hi.max(sp.hi);
+                    last.rise = last.rise.max(sp.rise);
+                }
+                _ => merged.push(sp),
+            }
         }
+        per_strand
+            .entry(key.0)
+            .or_default()
+            .push((by_start[&key], merged));
     }
-    if dir < 0.0 {
-        merged.reverse();
-    }
-    let (lo, hi) = (p.z.min(q.z), p.z.max(q.z));
-    let mut out = Vec::new();
-    for (a, b) in merged {
-        let (enter, leave) = if dir > 0.0 { (a, b) } else { (b, a) };
-        for (z, up) in [
-            ((enter - dir * RAMP).clamp(lo, hi), 0.0),
-            (enter, HUMP),
-            (leave, HUMP),
-            ((leave + dir * RAMP).clamp(lo, hi), 0.0),
-        ] {
-            out.push(Vec3::new(p.x, p.y + up, z));
+    for (s, mut humps) in per_strand {
+        // Later runs first, so earlier indices stay valid as points go in.
+        humps.sort_by_key(|(run, _)| std::cmp::Reverse(run.from));
+        let strand = &mut strands[s];
+        for (run, spans) in humps {
+            let (p, counts) = (&strand.points, &strand.counts);
+            let start = p[run.from];
+            let dir = (p[run.to].z - start.z).signum();
+            // Every distance along the run where its height or count changes.
+            let mut knots: Vec<f32> = (run.from..=run.to).map(|k| p[k].z).collect();
+            for sp in &spans {
+                knots.extend([sp.lo - RAMP, sp.lo, sp.hi, sp.hi + RAMP]);
+            }
+            knots.retain(|&z| z >= run.lo - EPS && z <= run.hi + EPS);
+            knots.sort_by(|a, b| (a * dir).total_cmp(&(b * dir)));
+            knots.dedup_by(|a, b| (*a - *b).abs() < EPS);
+            let count_at = |z: f32| {
+                (run.from..run.to)
+                    .find(|&k| (z - p[k].z) * dir >= -EPS && (p[k + 1].z - z) * dir > EPS)
+                    .map_or(counts[run.to - 1], |k| counts[k])
+            };
+            let new_points: Vec<Vec3> = knots
+                .iter()
+                .map(|&z| Vec3::new(start.x, start.y + profile(&spans, z), z))
+                .collect();
+            let new_counts: Vec<u32> = knots.windows(2).map(|w| count_at(w[0])).collect();
+            strand.points.splice(run.from..=run.to, new_points);
+            strand.counts.splice(run.from..run.to, new_counts);
         }
+        let (points, counts) = simplify(
+            std::mem::take(&mut strand.points),
+            Some(std::mem::take(&mut strand.counts)),
+        );
+        (strand.points, strand.counts) = (points, counts);
     }
-    out
 }
 
-/// Raises each run along z over every run along x it crosses on the same plane.
-fn hump(strands: &mut [Strand]) {
-    for (s, mut segments) in crossings(strands) {
-        // Later segments first, so earlier indices stay valid as points go in.
-        segments.sort_by_key(|s| std::cmp::Reverse(s.0));
-        let points = &mut strands[s].points;
-        for (segment, at) in segments {
-            let hop = hops(points[segment], points[segment + 1], &at);
-            let at = segment + 1;
-            points.splice(at..at, hop);
-        }
-        *points = simplify(std::mem::take(points));
-    }
-}
-
-/// Routes every relation whose two endpoints are known.
+/// Routes every relation whose two endpoints are known; groups of `trunk_at` or more
+/// sharing a port or a stretch of tray run as trunks.
 #[must_use]
-pub fn route(towers: &HashMap<ProcessId, Endpoint>, relations: &[Relation]) -> Routing {
-    let plan = Plan::new(towers, relations);
+pub fn route(
+    towers: &HashMap<ProcessId, Endpoint>,
+    relations: &[Relation],
+    trunk_at: usize,
+) -> Routing {
+    let plan = Plan::new(towers, relations, trunk_at.max(2));
     let mut strands: Vec<Strand> = (0..plan.routes.len()).map(|i| plan.strand(i)).collect();
     let rails = plan.rails(&strands);
+    count_shared(&mut strands);
     hump(&mut strands);
     Routing { strands, rails }
 }

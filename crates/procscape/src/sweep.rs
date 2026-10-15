@@ -4,9 +4,13 @@
 //!
 //! The faceted shader draws an edge wherever a UV coordinate meets 0 or 1. A band's wide
 //! faces carry `u` across their width and a constant `v`, its narrow faces the reverse, so
-//! only the band's four long edges and its end caps are drawn, never a seam along it.
+//! only the band's four long edges and its end caps are drawn, never a seam along it. The
+//! second UV channel carries how many buses the band holds, which the shader rules its wide
+//! faces into.
 
 use bevy::math::Vec3;
+
+use crate::routes::{height_of, width_of};
 
 /// Mesh buffers in the layout Bevy's mesh attributes take.
 #[derive(Default, Debug)]
@@ -17,6 +21,8 @@ pub struct MeshData {
     pub normals: Vec<[f32; 3]>,
     /// Vertex UVs (see the module docs).
     pub uvs: Vec<[f32; 2]>,
+    /// Second UVs: the lanes to rule across a wide face, then zero.
+    pub lanes: Vec<[f32; 2]>,
     /// Triangle indices.
     pub indices: Vec<u32>,
 }
@@ -27,22 +33,52 @@ const IN_PLANE_RADIUS: f32 = 0.5;
 const FLATWISE_RADIUS: f32 = 0.2;
 /// Straight pieces each curve is drawn with.
 const WEDGES: u16 = 5;
+/// How far a band takes to change width where its count changes, half each side.
+const TAPER: f32 = 0.3;
 
-/// The centreline as samples of position and unit tangent, with each corner of `points`
-/// replaced by an arc. An arc never takes more than half of either segment beside it, so
-/// two corners on one short segment do not overlap.
-fn samples(points: &[Vec3]) -> Vec<(Vec3, Vec3)> {
-    let n = points.len();
-    if n < 2 {
+/// A point on the swept centreline: where, which way, and the band there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sample {
+    at: Vec3,
+    tangent: Vec3,
+    width: f32,
+    height: f32,
+    lanes: u32,
+}
+
+/// The centreline as samples, each corner of `points` replaced by an arc and each change of
+/// count by a short taper. An arc never takes more than half of either segment beside it,
+/// so two corners on one short segment do not overlap. `counts[i]` is the buses on the
+/// segment from point `i`.
+fn samples(points: &[Vec3], counts: &[u32]) -> Vec<Sample> {
+    let len = points.len();
+    if len < 2 {
         return Vec::new();
     }
     let dir = |i: usize| (points[i + 1] - points[i]).normalize();
-    let mut out = vec![(points[0], dir(0))];
-    for i in 1..n - 1 {
-        let (p, d0, d1) = (points[i], dir(i - 1), dir(i));
+    let count = |i: usize| counts.get(i).copied().unwrap_or(1);
+    let sample = |at, tangent, c: u32| Sample {
+        at,
+        tangent,
+        width: width_of(c),
+        height: height_of(c),
+        lanes: c,
+    };
+    let mut out = vec![sample(points[0], dir(0), count(0))];
+    for i in 1..len - 1 {
+        let (corner, d0, d1) = (points[i], dir(i - 1), dir(i));
+        let (c0, c1) = (count(i - 1), count(i));
+        let room = 0.5
+            * corner
+                .distance(points[i - 1])
+                .min(corner.distance(points[i + 1]));
         let cos = d0.dot(d1).clamp(-1.0, 1.0);
         let angle = cos.acos();
         if angle < 1e-3 {
+            // A straight join where the count changes: taper across it.
+            let t = (TAPER * 0.5).min(room);
+            out.push(sample(corner - d0 * t, d0, c0));
+            out.push(sample(corner + d0 * t, d0, c1));
             continue;
         }
         let on_floor = d0.y.abs() < 1e-3 && d1.y.abs() < 1e-3;
@@ -52,50 +88,52 @@ fn samples(points: &[Vec3]) -> Vec<(Vec3, Vec3)> {
             FLATWISE_RADIUS
         };
         let half_tan = (angle * 0.5).tan();
-        let room = 0.5
-            * points[i]
-                .distance(points[i - 1])
-                .min(points[i].distance(points[i + 1]));
         let t = (wanted * half_tan).min(room);
         let radius = t / half_tan;
         let across = (d1 - d0 * cos).normalize();
-        let centre = p - d0 * t + across * radius;
+        let centre = corner - d0 * t + across * radius;
         for k in 0..=WEDGES {
-            let a = angle * f32::from(k) / f32::from(WEDGES);
-            let (sin, cos) = a.sin_cos();
-            out.push((
+            let f = f32::from(k) / f32::from(WEDGES);
+            let (sin, cos) = (angle * f).sin_cos();
+            let mut s = sample(
                 centre + (d0 * sin - across * cos) * radius,
                 (d0 * cos + across * sin).normalize(),
-            ));
+                if f < 0.5 { c0 } else { c1 },
+            );
+            s.width = width_of(c0) + (width_of(c1) - width_of(c0)) * f;
+            s.height = height_of(c0) + (height_of(c1) - height_of(c0)) * f;
+            out.push(s);
         }
     }
-    out.push((points[n - 1], dir(n - 2)));
+    out.push(sample(points[len - 1], dir(len - 2), count(len - 2)));
     out
 }
 
 /// The band's frame at each sample: across its width (always horizontal) and up through its
 /// thickness. A vertical tangent keeps the previous width axis, which is what makes a bend
 /// that climbs flatwise.
-fn frames(samples: &[(Vec3, Vec3)]) -> Vec<(Vec3, Vec3)> {
+fn frames(samples: &[Sample]) -> Vec<(Vec3, Vec3)> {
     let mut width = Vec3::Z;
     samples
         .iter()
-        .map(|&(_, t)| {
-            let w = Vec3::Y.cross(t);
+        .map(|s| {
+            let w = Vec3::Y.cross(s.tangent);
             if w.length_squared() > 1e-8 {
                 width = w.normalize();
             }
-            (width, t.cross(width).normalize())
+            (width, s.tangent.cross(width).normalize())
         })
         .collect()
 }
 
 impl MeshData {
-    fn vertex(&mut self, p: Vec3, normal: Vec3, uv: [f32; 2]) -> u32 {
+    fn vertex(&mut self, p: Vec3, normal: Vec3, uv: [f32; 2], lanes: u32) -> u32 {
         let index = u32::try_from(self.positions.len()).unwrap_or(u32::MAX);
         self.positions.push(p.to_array());
         self.normals.push(normal.to_array());
         self.uvs.push(uv);
+        #[allow(clippy::cast_precision_loss)]
+        self.lanes.push([lanes as f32, 0.0]);
         index
     }
 
@@ -110,39 +148,57 @@ impl MeshData {
         }
     }
 
-    /// Appends a band `width` wide and `height` thick swept along `points`, corners rounded,
-    /// with both ends capped.
-    pub fn sweep(&mut self, points: &[Vec3], width: f32, height: f32) {
-        let samples = samples(points);
+    /// Appends a band swept along `points`, corners rounded and both ends capped, each
+    /// segment as wide and thick as the buses it carries (`counts[i]` from point `i`).
+    pub fn sweep(&mut self, points: &[Vec3], counts: &[u32]) {
+        let samples = samples(points, counts);
         if samples.len() < 2 {
             return;
         }
         let frames = frames(&samples);
-        let (hw, hh) = (width * 0.5, height * 0.5);
-        // Each long face: which way it faces, and its two edges as offsets in the frame.
+        // Each long face: which way it faces, its two edges as offsets in the frame, their
+        // UVs, and whether it is a wide face the shader rules into lanes.
         for face in 0..4 {
             let mut prev: Option<(u32, u32, Vec3)> = None;
-            for (&(p, _), &(w, n)) in samples.iter().zip(&frames) {
-                let (normal, e0, e1, uv0, uv1) = match face {
-                    0 => (n, -w * hw + n * hh, w * hw + n * hh, [0.0, 0.5], [1.0, 0.5]),
+            for (s, &(w, n)) in samples.iter().zip(&frames) {
+                let (hw, hh) = (s.width * 0.5, s.height * 0.5);
+                let (normal, e0, e1, uv0, uv1, wide) = match face {
+                    0 => (
+                        n,
+                        -w * hw + n * hh,
+                        w * hw + n * hh,
+                        [0.0, 0.5],
+                        [1.0, 0.5],
+                        true,
+                    ),
                     1 => (
                         -n,
                         -w * hw - n * hh,
                         w * hw - n * hh,
                         [0.0, 0.5],
                         [1.0, 0.5],
+                        true,
                     ),
-                    2 => (w, w * hw - n * hh, w * hw + n * hh, [0.5, 0.0], [0.5, 1.0]),
+                    2 => (
+                        w,
+                        w * hw - n * hh,
+                        w * hw + n * hh,
+                        [0.5, 0.0],
+                        [0.5, 1.0],
+                        false,
+                    ),
                     _ => (
                         -w,
                         -w * hw - n * hh,
                         -w * hw + n * hh,
                         [0.5, 0.0],
                         [0.5, 1.0],
+                        false,
                     ),
                 };
-                let a = self.vertex(p + e0, normal, uv0);
-                let b = self.vertex(p + e1, normal, uv1);
+                let lanes = if wide { s.lanes } else { 1 };
+                let a = self.vertex(s.at + e0, normal, uv0, lanes);
+                let b = self.vertex(s.at + e1, normal, uv1, lanes);
                 if let Some((pa, pb, pn)) = prev {
                     self.quad([pa, pb, b, a], pn + normal);
                 }
@@ -150,14 +206,16 @@ impl MeshData {
             }
         }
         for (i, outward) in [(0, -1.0), (samples.len() - 1, 1.0)] {
-            let ((p, t), (w, n)) = (samples[i], frames[i]);
-            let normal = t * outward;
+            let (s, (w, n)) = (samples[i], frames[i]);
+            let normal = s.tangent * outward;
+            let (hw, hh) = (s.width * 0.5, s.height * 0.5);
             let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
             let ids = corners.map(|(sw, sn): (f32, f32)| {
                 self.vertex(
-                    p + w * (sw * hw) + n * (sn * hh),
+                    s.at + w * (sw * hw) + n * (sn * hh),
                     normal,
                     [(sw + 1.0) * 0.5, (sn + 1.0) * 0.5],
+                    1,
                 )
             });
             self.quad(ids, normal);
@@ -168,6 +226,7 @@ impl MeshData {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::routes::{BAND_HEIGHT, BAND_WIDTH, TRUNK_HEIGHT, trunk_width};
 
     fn near(a: Vec3, b: Vec3) -> bool {
         a.distance(b) < 1e-4
@@ -180,17 +239,17 @@ mod tests {
             Vec3::new(4.0, 0.0, 0.0),
             Vec3::new(4.0, 0.0, 4.0),
         ];
-        let s = samples(&points);
+        let s = samples(&points, &[1, 1]);
         let arc = &s[1..s.len() - 1];
         assert_eq!(arc.len(), usize::from(WEDGES) + 1);
-        assert!(near(arc[0].0, Vec3::new(3.5, 0.0, 0.0)), "{:?}", arc[0]);
-        assert!(near(arc[0].1, Vec3::X));
+        assert!(near(arc[0].at, Vec3::new(3.5, 0.0, 0.0)), "{:?}", arc[0]);
+        assert!(near(arc[0].tangent, Vec3::X));
         let last = arc[arc.len() - 1];
-        assert!(near(last.0, Vec3::new(4.0, 0.0, 0.5)), "{last:?}");
-        assert!(near(last.1, Vec3::Z));
+        assert!(near(last.at, Vec3::new(4.0, 0.0, 0.5)), "{last:?}");
+        assert!(near(last.tangent, Vec3::Z));
         let centre = Vec3::new(3.5, 0.0, 0.5);
-        for (p, _) in arc {
-            assert!((p.distance(centre) - IN_PLANE_RADIUS).abs() < 1e-4);
+        for s in arc {
+            assert!((s.at.distance(centre) - IN_PLANE_RADIUS).abs() < 1e-4);
         }
     }
 
@@ -202,8 +261,7 @@ mod tests {
             Vec3::new(1.0, 0.0, 0.0),
             Vec3::new(3.0, 0.0, 0.0),
         ];
-        let s = samples(&points);
-        for (w, n) in frames(&s) {
+        for (w, n) in frames(&samples(&points, &[1, 1, 1])) {
             assert!(w.y.abs() < 1e-5, "width axis stays horizontal: {w:?}");
             assert!(near(w, Vec3::NEG_Z), "and never turns: {w:?}");
             assert!(n.dot(w).abs() < 1e-5);
@@ -218,17 +276,44 @@ mod tests {
             Vec3::new(2.0, 0.0, 0.4),
             Vec3::new(4.0, 0.0, 0.4),
         ];
-        let s = samples(&points);
-        let z: Vec<f32> = s.iter().map(|(p, _)| p.z).collect();
+        let z: Vec<f32> = samples(&points, &[1, 1, 1])
+            .iter()
+            .map(|s| s.at.z)
+            .collect();
         assert!(z.windows(2).all(|w| w[1] >= w[0] - 1e-5), "{z:?}");
     }
 
     #[test]
-    fn should_build_four_long_faces_and_two_caps_facing_outward() {
+    fn should_taper_a_trunk_where_a_bus_leaves_it() {
+        let points = [
+            Vec3::ZERO,
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(4.0, 0.0, 0.0),
+        ];
+        let s = samples(&points, &[8, 7]);
+        assert_eq!(s.len(), 4, "the join tapers between two samples: {s:?}");
+        assert!((s[1].at.x - (2.0 - TAPER * 0.5)).abs() < 1e-5);
+        assert_eq!((s[1].lanes, s[2].lanes), (8, 7));
+        assert!((s[1].width - trunk_width(8)).abs() < 1e-6);
+        assert!((s[2].width - trunk_width(7)).abs() < 1e-6);
+        assert!((s[0].height - TRUNK_HEIGHT).abs() < 1e-6);
+    }
+
+    #[test]
+    fn should_draw_a_single_bus_as_the_plain_band_with_no_lanes() {
         let mut mesh = MeshData::default();
-        mesh.sweep(&[Vec3::ZERO, Vec3::new(2.0, 0.0, 0.0)], 0.3, 0.1);
+        mesh.sweep(&[Vec3::ZERO, Vec3::new(2.0, 0.0, 0.0)], &[1]);
         assert_eq!(mesh.positions.len(), 4 * 2 * 2 + 2 * 4);
         assert_eq!(mesh.indices.len(), (4 + 2) * 6);
+        assert!(mesh.lanes.iter().all(|l| (l[0] - 1.0).abs() < 1e-6));
+        let ys: Vec<f32> = mesh.positions.iter().map(|p| p[1]).collect();
+        let thickness =
+            ys.iter().fold(f32::MIN, |a, &b| a.max(b)) - ys.iter().fold(f32::MAX, |a, &b| a.min(b));
+        assert!((thickness - BAND_HEIGHT).abs() < 1e-5);
+        let zs: Vec<f32> = mesh.positions.iter().map(|p| p[2]).collect();
+        let width =
+            zs.iter().fold(f32::MIN, |a, &b| a.max(b)) - zs.iter().fold(f32::MAX, |a, &b| a.min(b));
+        assert!((width - BAND_WIDTH).abs() < 1e-5);
         let centre = Vec3::new(1.0, 0.0, 0.0);
         for tri in mesh.indices.chunks(3) {
             let [a, b, c] =
@@ -239,5 +324,17 @@ mod tests {
                 "wound outward"
             );
         }
+    }
+
+    #[test]
+    fn should_rule_only_a_trunks_wide_faces() {
+        let mut mesh = MeshData::default();
+        mesh.sweep(&[Vec3::ZERO, Vec3::new(2.0, 0.0, 0.0)], &[5]);
+        let ruled = mesh
+            .lanes
+            .iter()
+            .filter(|l| (l[0] - 5.0).abs() < 1e-6)
+            .count();
+        assert_eq!(ruled, 2 * 2 * 2, "top and bottom faces' vertices");
     }
 }
