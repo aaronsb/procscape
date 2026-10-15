@@ -70,6 +70,15 @@ impl Lingering {
         self.held.len() != before
     }
 
+    /// Whether `id` has a terminal to draw.
+    #[must_use]
+    pub fn holds(&self, id: ProcessId) -> bool {
+        self.held
+            .range((id, Class::Listening)..=(id, Class::Unplaced))
+            .next()
+            .is_some()
+    }
+
     /// Each terminal to draw, by process and in row order.
     pub fn shown(&self) -> impl Iterator<Item = (ProcessId, &Terminal)> {
         self.held.iter().map(|((id, _), h)| (*id, &h.terminal))

@@ -5,7 +5,13 @@ use super::{
     linger::Lingering,
     *,
 };
-use crate::routes::Kind;
+use crate::{
+    routes::Kind,
+    towers::{
+        FeedEvent,
+        tests::{Frames, spot, tower_of},
+    },
+};
 use procscape_protocol::{Listening, Port, Unpaired};
 use procscape_protocol::{PortProto, PortScope};
 
@@ -173,4 +179,86 @@ fn should_count_off_host_connections_for_the_legend() {
     quiet.off_host = 0;
     let ends = HashMap::from([(id(1), busy()), (id(2), busy()), (id(3), quiet)]);
     assert_eq!(OffHost::of(&ends), OffHost { connections: 18 });
+}
+
+/// Each drawn terminal label's anchor, in the order the labels are kept.
+fn anchors(frames: &Frames) -> Vec<Vec3> {
+    frames
+        .app
+        .world()
+        .resource::<TerminalLabels>()
+        .0
+        .iter()
+        .map(|l| l.anchor)
+        .collect()
+}
+
+#[test]
+fn should_move_a_towers_terminals_with_it() {
+    let mut frames = Frames::scene();
+    frames.run(vec![
+        FeedEvent::Upsert(vec![tower_of(id(1), 2, spot(0.0))]),
+        FeedEvent::Ends(vec![(id(1), busy())]),
+    ]);
+    let before = anchors(&frames);
+    assert_eq!(before.len(), 3, "one label per class");
+    frames.run(vec![FeedEvent::Upsert(vec![tower_of(
+        id(1),
+        2,
+        spot(20.0),
+    )])]);
+    let moved: Vec<Vec3> = before.iter().map(|a| *a + Vec3::X * 20.0).collect();
+    let after = anchors(&frames);
+    assert_eq!(after.len(), 3);
+    for (a, b) in after.iter().zip(&moved) {
+        assert!(a.distance(*b) < 1e-4, "{after:?} should be {moved:?}");
+    }
+}
+
+#[test]
+fn should_draw_ends_that_arrive_before_their_tower_once_it_stands() {
+    let mut frames = Frames::scene();
+    frames.run(vec![FeedEvent::Ends(vec![(id(1), busy())])]);
+    frames.run(Vec::new());
+    assert!(anchors(&frames).is_empty(), "no tower to stand in front of");
+    frames.run(vec![FeedEvent::Upsert(vec![tower_of(id(1), 2, spot(0.0))])]);
+    assert_eq!(anchors(&frames).len(), 3);
+}
+
+#[test]
+fn should_take_an_exited_processs_terminals_with_its_tower() {
+    let mut frames = Frames::scene();
+    frames.run(vec![
+        FeedEvent::Upsert(vec![tower_of(id(1), 2, spot(0.0))]),
+        FeedEvent::Ends(vec![(id(1), busy())]),
+    ]);
+    frames.run(vec![FeedEvent::Remove(vec![id(1)])]);
+    assert!(anchors(&frames).is_empty(), "at once, without lingering");
+}
+
+#[test]
+fn should_place_again_only_the_rows_of_towers_holding_terminals() {
+    let rows = |frames: &Frames| frames.app.world().resource::<TerminalStats>().rows;
+    let mut frames = Frames::scene();
+    frames.run(vec![
+        FeedEvent::Upsert(vec![
+            tower_of(id(1), 2, spot(0.0)),
+            tower_of(id(2), 2, spot(14.4)),
+        ]),
+        FeedEvent::Ends(vec![(id(1), busy())]),
+    ]);
+    let before = rows(&frames);
+    assert_eq!(before, 1, "one row placed");
+    frames.run(vec![FeedEvent::Upsert(vec![tower_of(
+        id(2),
+        2,
+        spot(30.0),
+    )])]);
+    assert_eq!(rows(&frames), before, "no terminals stand in front of it");
+    frames.run(vec![FeedEvent::Upsert(vec![tower_of(
+        id(1),
+        2,
+        spot(-10.0),
+    )])]);
+    assert_eq!(rows(&frames), before + 1);
 }

@@ -10,7 +10,7 @@
 //! | Request | Reply |
 //! |---|---|
 //! | `ping` | `{"ok":true}` |
-//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid, and the last routing pass: relations given, routed, milliseconds, passes run |
+//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid, the last routing pass (relations given, routed, milliseconds, passes run), and what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds) |
 //! | `wait <frames>` | sent once that many more frames have run |
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
@@ -50,6 +50,7 @@ use crate::{
     camera::{FLY_PITCH_LIMIT, FlyCamera, FlyRequest, OrbitCamera, apply_orbit},
     link::{Link, LinkCommand, LinkStatus},
     select::{SelectRequest, Selected},
+    terminals::TerminalStats,
     towers::Tower,
 };
 
@@ -303,11 +304,21 @@ fn camera_json((o, t, fly): (&OrbitCamera, &Transform, Option<&FlyCamera>)) -> S
     }
 }
 
-/// The last routing pass as JSON.
-fn routing_json(r: &RouteStats) -> String {
+/// The last routing pass and what drawing terminals has cost, as the `routing` and
+/// `terminals` members of a JSON object.
+fn drawing_json(r: &RouteStats, t: &TerminalStats) -> String {
     format!(
-        r#"{{"relations":{},"routed":{},"ms":{:.1},"passes":{}}}"#,
-        r.relations, r.routed, r.ms, r.passes
+        r#""routing":{{"relations":{},"routed":{},"ms":{:.1},"passes":{}}},"terminals":{{"runs":{},"obstacles":{},"rows":{},"meshes":{},"spawned":{},"ms":{:.1}}}"#,
+        r.relations,
+        r.routed,
+        r.ms,
+        r.passes,
+        t.runs,
+        t.obstacles,
+        t.rows,
+        t.meshes,
+        t.spawned,
+        t.ms
     )
 }
 
@@ -406,7 +417,7 @@ fn handle_requests(
     mut select: MessageWriter<SelectRequest>,
     selected: Res<Selected>,
     mut buses: ResMut<BusStyle>,
-    routing: Res<RouteStats>,
+    (routing, terminals): (Res<RouteStats>, Res<TerminalStats>),
 ) {
     let Ok(rx) = requests.0.lock() else { return };
     while let Ok(Request { line, reply }) = rx.try_recv() {
@@ -423,12 +434,12 @@ fn handle_requests(
                 let camera = cameras
                     .single()
                     .map_or_else(|_| "null".to_owned(), camera_json);
-                let (link, routing) = (link_json(&link), routing_json(&routing));
+                let (link, drawing) = (link_json(&link), drawing_json(&routing, &terminals));
                 let selected = selected
                     .0
                     .map_or_else(|| "null".to_owned(), |s| s.id.pid.to_string());
                 Some(format!(
-                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},"routing":{routing}}}"#,
+                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},{drawing}}}"#,
                     std::process::id(),
                     frame.0,
                     towers.iter().count(),

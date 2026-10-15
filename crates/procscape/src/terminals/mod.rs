@@ -34,8 +34,8 @@ mod place;
 
 pub use class::{Class, Terminal, terminals};
 use class::{Shape, scale};
-pub use draw::CLOUD_GREY;
-use draw::{follow, setup};
+pub use draw::{CLOUD_GREY, TerminalStats};
+use draw::{Clearance, Drawn, follow, setup};
 use linger::Lingering;
 
 /// Every process's ends that have something to say; the feed sets them.
@@ -86,20 +86,29 @@ impl Plugin for TerminalPlugin {
             .init_resource::<OffHost>()
             .init_resource::<Lingering>()
             .init_resource::<TerminalLabels>()
+            .init_resource::<TerminalStats>()
+            .init_resource::<Clearance>()
+            .init_resource::<Drawn>()
             .add_systems(Startup, setup)
             .add_systems(Update, (track, follow).chain().after(buses::BusesRouted));
     }
 }
 
-/// Keeps the terminals to draw in step with the ends, the clock and the towers.
+/// Keeps the terminals to draw in step with the ends and the clock, and drops at once the
+/// terminals of a process whose tower goes. Ends that arrive before their tower are kept;
+/// drawing places them once it stands.
 fn track(
     time: Res<Time>,
     ends: Res<SocketEnds>,
-    towers: Query<&Tower>,
+    towers: Query<(Entity, &Tower), Changed<Tower>>,
     mut removed: RemovedComponents<Tower>,
+    mut whose: Local<HashMap<Entity, ProcessId>>,
     mut lingering: ResMut<Lingering>,
     mut off_host: ResMut<OffHost>,
 ) {
+    for (entity, tower) in &towers {
+        whose.insert(entity, tower.id);
+    }
     let now = time.elapsed_secs_f64();
     let held = lingering.bypass_change_detection();
     let mut changed = false;
@@ -108,9 +117,9 @@ fn track(
         off_host.set_if_neq(OffHost::of(&ends.0));
     }
     changed |= held.expire(now);
-    if removed.read().count() > 0 || ends.is_changed() {
-        let alive: HashSet<ProcessId> = towers.iter().map(|t| t.id).collect();
-        changed |= held.retain_processes(|id| alive.contains(&id));
+    let gone: HashSet<ProcessId> = removed.read().filter_map(|e| whose.remove(&e)).collect();
+    if !gone.is_empty() {
+        changed |= held.retain_processes(|id| !gone.contains(&id));
     }
     if changed {
         lingering.set_changed();
