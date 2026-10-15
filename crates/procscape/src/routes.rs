@@ -2,8 +2,9 @@
 //! each endpoint's stack, bends down to the floor, and runs in trays along the gaps, humping
 //! over the bands it crosses.
 //!
-//! Pure geometry: endpoints and relations in, boxes out. Corners are square here; the swept
-//! mesh with curved bends replaces the boxes later.
+//! Pure geometry: endpoints and relations in, one polyline per relation out, with its
+//! corners still sharp; [`crate::sweep`] rounds them and builds the mesh. Members of a
+//! bundle take adjacent slots in their lane, so a bundle reads as one band ruled into lanes.
 
 use std::collections::HashMap;
 
@@ -38,7 +39,7 @@ pub struct Relation {
 /// Where a tower stands, as routing needs it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Endpoint {
-    /// Centre of the tower's base, on its floor.
+    /// Centre of the tower's base; its height is ignored, the floor gives it.
     pub at: Vec3,
     /// Floor index.
     pub floor: u32,
@@ -50,58 +51,60 @@ pub struct Endpoint {
     pub category: usize,
 }
 
-/// What a box is part of.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Part {
-    /// A bus, colored by category, patterned by kind.
-    Bus {
-        /// Category index.
-        category: usize,
-        /// Relation kind.
-        kind: Kind,
-    },
-    /// A tray's edge rail.
-    Rail,
+/// A band's group: bands of one group sharing a stretch run side by side as a bundle.
+pub type Group = (Kind, usize);
+
+/// One relation's bus: its centreline from one port to the other, corners sharp.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Strand {
+    /// The centreline's corners, from the lower identity's port to the other's.
+    pub points: Vec<Vec3>,
+    /// Its kind and category.
+    pub group: Group,
 }
 
-/// One box of the drawing.
+/// A tray's edge rail: a straight box.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Piece {
+pub struct Rail {
     /// Centre.
     pub centre: Vec3,
     /// Size along x, y, z.
     pub size: Vec3,
-    /// What it draws.
-    pub part: Part,
+}
+
+/// Everything to draw.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Routing {
+    /// One per routed relation.
+    pub strands: Vec<Strand>,
+    /// Each tray's two edges.
+    pub rails: Vec<Rail>,
 }
 
 /// Band thickness.
 pub const BAND_HEIGHT: f32 = 0.1;
-/// A single band's width.
+/// A band's width.
 pub const BAND_WIDTH: f32 = 0.3;
-/// Space between bands side by side, and the clearance a hump keeps.
+/// Space between bundle members side by side: the lane line between them.
+const SLOT_GAP: f32 = 0.04;
+/// Distance between bundle members' centrelines.
+const PITCH: f32 = BAND_WIDTH + SLOT_GAP;
+/// Space between lanes, and the clearance a hump keeps.
 const GAP: f32 = 0.1;
 /// Height of a band's centre above its floor: its underside sits 0.1 up.
-const LIFT: f32 = 0.15;
+pub const LIFT: f32 = 0.15;
 /// How far a hump raises a band: one band and 0.2 clear.
 const HUMP: f32 = 0.3;
+/// The horizontal run of a hump's slope.
+const RAMP: f32 = 0.3;
 /// How far a port's stub reaches out of the face before the band bends down.
 const STUB: f32 = 0.4;
+/// The run across a riser takes before it climbs, so its bends stay flatwise.
+const RISER_RUN: f32 = 0.8;
 /// Rail size across and up.
 const RAIL: f32 = 0.05;
 /// Tolerance for coordinates that should coincide.
 const EPS: f32 = 1e-3;
-
-/// A bundle of `n` bands: wider, never taller (ADR-301 §2).
-#[must_use]
-pub fn bundle_width(n: usize) -> f32 {
-    #[allow(clippy::cast_precision_loss)]
-    let n = n.max(1) as f32;
-    (BAND_WIDTH * (1.0 + 0.5 * n.log2())).min(1.2)
-}
-
-/// A band's group: bands of one group sharing a stretch merge into a bundle.
-type Group = (Kind, usize);
 
 /// A tray: a line on a floor, along x (fixed z) or along z (fixed x).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -134,20 +137,23 @@ struct Stretch {
     hi: f32,
 }
 
-/// The lanes of one tray: each stretch's lane, and each lane's offset from the tray's line.
+fn overlaps(a: &Stretch, b: &Stretch) -> bool {
+    a.lo <= b.hi + EPS && b.lo <= a.hi + EPS
+}
+
+/// Where each route runs across one tray: its offset from the tray's line.
 struct Lanes {
-    lane_of: HashMap<usize, usize>,
-    offsets: Vec<f32>,
-    widths: Vec<f32>,
+    offset_of: HashMap<usize, f32>,
+    /// The tray's width across all its lanes.
+    span: f32,
 }
 
 /// Assigns lanes by interval colouring in group order: a stretch joins a lane holding its
-/// group on an overlapping stretch, else the first lane free over its whole stretch.
+/// group on an overlapping stretch, else the first lane free over its whole stretch. Within
+/// a lane, members take slots the same way, side by side.
 fn assign(stretches: &mut [Stretch]) -> Lanes {
     stretches.sort_by(|a, b| a.group.cmp(&b.group).then(a.lo.total_cmp(&b.lo)));
-    let overlaps = |a: &Stretch, b: &Stretch| a.lo <= b.hi + EPS && b.lo <= a.hi + EPS;
     let mut lanes: Vec<Vec<Stretch>> = Vec::new();
-    let mut lane_of = HashMap::new();
     for s in stretches.iter() {
         let joined = lanes
             .iter()
@@ -157,28 +163,47 @@ fn assign(stretches: &mut [Stretch]) -> Lanes {
                     .iter()
                     .position(|lane| !lane.iter().any(|o| overlaps(o, s)))
             });
-        let i = joined.unwrap_or_else(|| {
-            lanes.push(Vec::new());
-            lanes.len() - 1
-        });
-        lanes[i].push(*s);
-        lane_of.insert(s.route, i);
+        match joined {
+            Some(i) => lanes[i].push(*s),
+            None => lanes.push(vec![*s]),
+        }
     }
-    let widths: Vec<f32> = lanes.iter().map(|l| bundle_width(peak(l))).collect();
-    let mut at = -span(&widths) * 0.5;
-    let offsets = widths
+    let slotted: Vec<(Vec<(usize, usize)>, usize)> = lanes.iter().map(|l| slots(l)).collect();
+    #[allow(clippy::cast_precision_loss)]
+    let widths: Vec<f32> = slotted
         .iter()
-        .map(|w| {
-            let centre = at + w * 0.5;
-            at += w + GAP;
-            centre
-        })
+        .map(|(_, n)| *n as f32 * PITCH - SLOT_GAP)
         .collect();
-    Lanes {
-        lane_of,
-        offsets,
-        widths,
+    let span = span(&widths);
+    let mut at = -span * 0.5;
+    let mut offset_of = HashMap::new();
+    for ((members, _), w) in slotted.iter().zip(&widths) {
+        for &(route, slot) in members {
+            #[allow(clippy::cast_precision_loss)]
+            let o = at + BAND_WIDTH * 0.5 + slot as f32 * PITCH;
+            offset_of.insert(route, o);
+        }
+        at += w + GAP;
     }
+    Lanes { offset_of, span }
+}
+
+/// Each stretch's slot within its lane, by interval colouring, and the slots used.
+fn slots(lane: &[Stretch]) -> (Vec<(usize, usize)>, usize) {
+    let mut taken: Vec<Vec<Stretch>> = Vec::new();
+    let mut out = Vec::with_capacity(lane.len());
+    for s in lane {
+        let slot = taken
+            .iter()
+            .position(|t| !t.iter().any(|o| overlaps(o, s)))
+            .unwrap_or_else(|| {
+                taken.push(Vec::new());
+                taken.len() - 1
+            });
+        taken[slot].push(*s);
+        out.push((s.route, slot));
+    }
+    (out, taken.len().max(1))
 }
 
 /// The width bands of `widths` take side by side, with gaps between them.
@@ -188,60 +213,11 @@ fn span(widths: &[f32]) -> f32 {
     widths.iter().sum::<f32>() + GAP * gaps
 }
 
-impl Lanes {
-    /// The tray's width across all its lanes.
-    fn span(&self) -> f32 {
-        span(&self.widths)
-    }
-}
-
-/// The most stretches of one lane over any point.
-fn peak(lane: &[Stretch]) -> usize {
-    pieces(lane).iter().map(|p| p.2).max().unwrap_or(1)
-}
-
-/// A lane's stretches cut where their count changes: `(lo, hi, count)`.
-fn pieces(lane: &[Stretch]) -> Vec<(f32, f32, usize)> {
-    let mut cuts: Vec<f32> = lane.iter().flat_map(|s| [s.lo, s.hi]).collect();
-    cuts.sort_by(f32::total_cmp);
-    cuts.dedup_by(|a, b| (*a - *b).abs() < EPS);
-    cuts.windows(2)
-        .filter_map(|w| {
-            let mid = (w[0] + w[1]) * 0.5;
-            let n = lane.iter().filter(|s| s.lo <= mid && mid <= s.hi).count();
-            (n > 0).then_some((w[0], w[1], n))
-        })
-        .collect()
-}
-
-/// One end of a route: its tower, the side it plugs into, and its port.
+/// One end of a route: its tower, and the side it plugs into: +1 for the +x face.
 #[derive(Clone, Copy, Debug)]
 struct End {
     tower: ProcessId,
-    /// +1 for the +x face, -1 for the -x face.
     side: f32,
-}
-
-/// A port: where a bundle of a tower's routes plugs into one face.
-#[derive(Clone, Copy, Debug)]
-struct Port {
-    z: f32,
-    height: f32,
-    n: usize,
-}
-
-/// A horizontal run that may need humps: along x or along z at height `y` on `floor`.
-#[derive(Clone, Copy, Debug)]
-struct Run {
-    floor: u32,
-    along_x: bool,
-    /// The fixed coordinate.
-    at: f32,
-    lo: f32,
-    hi: f32,
-    y: f32,
-    width: f32,
-    part: Part,
 }
 
 /// One route: its two ends and its group.
@@ -252,18 +228,18 @@ struct Route {
     group: Group,
 }
 
-/// The routes plugging into one tower face with one group: each as (route, end), and the
-/// sum of how far their other ends lie along z.
+/// The routes plugging into one tower face with one group: each as (route, end, heading),
+/// heading being how far along z its other end lies.
 #[derive(Default)]
 struct Bundle {
-    members: Vec<(usize, usize)>,
-    heading: f32,
+    members: Vec<(usize, usize, f32)>,
 }
 
 impl Bundle {
     #[allow(clippy::cast_precision_loss)]
     fn mean_heading(&self) -> f32 {
-        self.heading / self.members.len().max(1) as f32
+        let sum: f32 = self.members.iter().map(|m| m.2).sum();
+        sum / self.members.len().max(1) as f32
     }
 }
 
@@ -271,7 +247,8 @@ impl Bundle {
 struct Plan<'a> {
     towers: &'a HashMap<ProcessId, Endpoint>,
     routes: Vec<Route>,
-    ports: HashMap<(usize, usize), Port>,
+    /// Each (route, end)'s port: its z on the face, and its height above the floor.
+    ports: HashMap<(usize, usize), (f32, f32)>,
     lanes: HashMap<Line, Lanes>,
 }
 
@@ -306,7 +283,7 @@ impl<'a> Plan<'a> {
         let mut trays: HashMap<Line, Vec<Stretch>> = HashMap::new();
         for (i, r) in plan.routes.iter().enumerate() {
             let [col_a, row, col_b] = plan.lines(r);
-            let (za, zb) = (plan.ports[&(i, 0)].z, plan.ports[&(i, 1)].z);
+            let (za, zb) = (plan.ports[&(i, 0)].0, plan.ports[&(i, 1)].0);
             let (xa, xb) = (col_a.coord(), col_b.coord());
             for (line, p, q) in [
                 (col_a, za, row.coord()),
@@ -346,157 +323,118 @@ impl<'a> Plan<'a> {
         ]
     }
 
-    /// Where route `i`'s lane in `line` runs: its fixed coordinate.
-    fn lane_at(&self, line: Line, i: usize) -> f32 {
-        let l = &self.lanes[&line];
-        line.coord() + l.offsets[l.lane_of[&i]]
+    /// Where route `i` runs in `line`: its fixed coordinate.
+    fn at(&self, line: Line, i: usize) -> f32 {
+        line.coord() + self.lanes[&line].offset_of[&i]
     }
 
-    /// Where each route actually runs in each tray, by lane: between the lanes it turns
-    /// into, each end reaching across the lane it meets so square corners close.
-    fn drawn(&self) -> HashMap<(Line, usize), Vec<Stretch>> {
-        let mut drawn: HashMap<(Line, usize), Vec<Stretch>> = HashMap::new();
-        for (i, r) in self.routes.iter().enumerate() {
-            let lines = self.lines(r);
-            let [xa, row_z, xb] = lines.map(|line| self.lane_at(line, i));
-            let (za, zb) = (self.ports[&(i, 0)].z, self.ports[&(i, 1)].z);
-            for (line, p, q) in [
-                (lines[0], za, row_z),
-                (lines[1], xa, xb),
-                (lines[2], row_z, zb),
-            ] {
-                let lane = self.lanes[&line].lane_of[&i];
-                let half = self.lanes[&line].widths[lane] * 0.5;
-                drawn.entry((line, lane)).or_default().push(Stretch {
-                    route: i,
-                    group: r.group,
-                    lo: p.min(q) - half,
-                    hi: p.max(q) + half,
-                });
-            }
+    /// Route `i`'s centreline: out of its first port, down, along its three trays (with a
+    /// riser where it changes floor) and up into its second port.
+    fn strand(&self, i: usize) -> Strand {
+        let r = &self.routes[i];
+        let (ta, tb) = (&self.towers[&r.a.tower], &self.towers[&r.b.tower]);
+        let [col_a, row, col_b] = self.lines(r);
+        let (xa, rz, xb) = (self.at(col_a, i), self.at(row, i), self.at(col_b, i));
+        let ((za, ha), (zb, hb)) = (self.ports[&(i, 0)], self.ports[&(i, 1)]);
+        let (ya, yb) = (floor_y(ta.floor) + LIFT, floor_y(tb.floor) + LIFT);
+        let yr = floor_y(row.floor) + LIFT;
+        let (face_a, face_b) = (ta.at.x + ta.half, tb.at.x - tb.half);
+        let (top_a, top_b) = (ya - LIFT + ha, yb - LIFT + hb);
+        let travel = if xb + EPS < xa { -1.0 } else { 1.0 };
+
+        let mut points = vec![
+            Vec3::new(face_a, top_a, za),
+            Vec3::new(face_a + STUB, top_a, za),
+            Vec3::new(face_a + STUB, ya, za),
+            Vec3::new(xa, ya, za),
+            Vec3::new(xa, ya, rz),
+        ];
+        if ta.floor > tb.floor {
+            let x = xa + travel * RISER_RUN;
+            points.extend([Vec3::new(x, ya, rz), Vec3::new(x, yr, rz)]);
         }
-        drawn
+        if tb.floor > ta.floor {
+            let x = xb - travel * RISER_RUN;
+            points.extend([Vec3::new(x, yr, rz), Vec3::new(x, yb, rz)]);
+        }
+        points.extend([
+            Vec3::new(xb, yb, rz),
+            Vec3::new(xb, yb, zb),
+            Vec3::new(face_b - STUB, yb, zb),
+            Vec3::new(face_b - STUB, top_b, zb),
+            Vec3::new(face_b, top_b, zb),
+        ]);
+        Strand {
+            points: simplify(points),
+            group: r.group,
+        }
     }
 
-    /// The tray lanes, each piece as wide as the bands it carries, and each tray's rails.
-    fn tray_runs(&self, runs: &mut Vec<Run>) {
+    /// Each tray's two edge rails, along the stretch its routes cover.
+    fn rails(&self, strands: &[Strand]) -> Vec<Rail> {
         let mut extents: HashMap<Line, (f32, f32)> = HashMap::new();
-        for ((line, lane), members) in &self.drawn() {
-            let part = Part::Bus {
-                category: members[0].group.1,
-                kind: members[0].group.0,
-            };
-            for (lo, hi, n) in pieces(members) {
-                let e = extents.entry(*line).or_insert((f32::MAX, f32::MIN));
-                *e = (e.0.min(lo), e.1.max(hi));
-                runs.push(Run {
-                    floor: line.floor,
-                    along_x: line.along_x,
-                    at: line.coord() + self.lanes[line].offsets[*lane],
-                    lo,
-                    hi,
-                    y: floor_y(line.floor) + LIFT,
-                    width: bundle_width(n),
-                    part,
-                });
-            }
-        }
-        for (line, (lo, hi)) in extents {
-            let half = self.lanes[&line].span() * 0.5 + GAP;
-            for edge in [-half, half] {
-                runs.push(Run {
-                    floor: line.floor,
-                    along_x: line.along_x,
-                    at: line.coord() + edge,
-                    lo,
-                    hi,
-                    y: floor_y(line.floor) + RAIL * 0.5,
-                    width: RAIL,
-                    part: Part::Rail,
-                });
-            }
-        }
-    }
-
-    /// Each port's stub, drop and floor run out to its column lane, once per port.
-    fn port_runs(&self, boxes: &mut Vec<Piece>, runs: &mut Vec<Run>) {
-        let mut done = std::collections::HashSet::new();
         for (i, r) in self.routes.iter().enumerate() {
-            let part = Part::Bus {
-                category: r.group.1,
-                kind: r.group.0,
-            };
-            let [col_a, _, col_b] = self.lines(r);
-            for (end, e, column) in [(0, &r.a, col_a), (1, &r.b, col_b)] {
-                let p = self.ports[&(i, end)];
-                if !done.insert((e.tower, e.side.to_bits(), p.z.to_bits())) {
-                    continue;
+            for line in self.lines(r) {
+                let fixed = self.at(line, i);
+                let y = floor_y(line.floor) + LIFT;
+                let on = |v: Vec3| {
+                    let across = if line.along_x { v.z } else { v.x };
+                    (v.y - y).abs() < EPS && (across - fixed).abs() < EPS
+                };
+                for w in strands[i].points.windows(2) {
+                    if on(w[0]) && on(w[1]) {
+                        let (a, b) = if line.along_x {
+                            (w[0].x, w[1].x)
+                        } else {
+                            (w[0].z, w[1].z)
+                        };
+                        let e = extents.entry(line).or_insert((f32::MAX, f32::MIN));
+                        *e = (e.0.min(a.min(b)), e.1.max(a.max(b)));
+                    }
                 }
-                let t = &self.towers[&e.tower];
-                let base = floor_y(t.floor);
-                let face = t.at.x + e.side * t.half;
-                let out = face + e.side * STUB;
-                let w = bundle_width(p.n);
-                let top = base + p.height;
-                boxes.push(boxed(
-                    Vec3::new((face + out) * 0.5, top, p.z),
-                    Vec3::new(STUB, BAND_HEIGHT, w),
-                    part,
-                ));
-                boxes.push(boxed(
-                    Vec3::new(out, (top + base + LIFT) * 0.5, p.z),
-                    Vec3::new(BAND_HEIGHT, top - base - LIFT + BAND_HEIGHT, w),
-                    part,
-                ));
-                let lane_x = self.lane_at(column, i);
-                let reach = w * 0.5;
-                runs.push(Run {
-                    floor: t.floor,
-                    along_x: true,
-                    at: p.z,
-                    lo: out.min(lane_x) - if e.side < 0.0 { reach } else { 0.0 },
-                    hi: out.max(lane_x) + if e.side > 0.0 { reach } else { 0.0 },
-                    y: base + LIFT,
-                    width: w,
-                    part,
+            }
+        }
+        let mut rails = Vec::new();
+        for (line, (lo, hi)) in extents {
+            let half = self.lanes[&line].span * 0.5 + GAP;
+            let y = floor_y(line.floor) + RAIL * 0.5;
+            let len = hi - lo + BAND_WIDTH;
+            let mid = (lo + hi) * 0.5;
+            for edge in [-half, half] {
+                let at = line.coord() + edge;
+                rails.push(if line.along_x {
+                    Rail {
+                        centre: Vec3::new(mid, y, at),
+                        size: Vec3::new(len, RAIL, RAIL),
+                    }
+                } else {
+                    Rail {
+                        centre: Vec3::new(at, y, mid),
+                        size: Vec3::new(RAIL, RAIL, len),
+                    }
                 });
             }
         }
-    }
-
-    /// A riser for each route between floors, at the corner nearest its upper end.
-    fn risers(&self, boxes: &mut Vec<Piece>) {
-        for (i, r) in self.routes.iter().enumerate() {
-            let (fa, fb) = (self.towers[&r.a.tower].floor, self.towers[&r.b.tower].floor);
-            if fa == fb {
-                continue;
-            }
-            let [col_a, row, col_b] = self.lines(r);
-            let column = if fb > fa { col_b } else { col_a };
-            let (x, z) = (self.lane_at(column, i), self.lane_at(row, i));
-            let (y0, y1) = (floor_y(fa.min(fb)), floor_y(fa.max(fb)));
-            boxes.push(boxed(
-                Vec3::new(x, (y0 + y1) * 0.5 + LIFT, z),
-                Vec3::new(BAND_WIDTH, y1 - y0 + BAND_HEIGHT, BAND_WIDTH),
-                Part::Bus {
-                    category: r.group.1,
-                    kind: r.group.0,
-                },
-            ));
-        }
+        rails
     }
 }
 
-/// Routes every relation whose two endpoints are known, and returns the boxes to draw.
-#[must_use]
-pub fn route(towers: &HashMap<ProcessId, Endpoint>, relations: &[Relation]) -> Vec<Piece> {
-    let plan = Plan::new(towers, relations);
-    let (mut boxes, mut runs) = (Vec::new(), Vec::new());
-    plan.tray_runs(&mut runs);
-    plan.port_runs(&mut boxes, &mut runs);
-    plan.risers(&mut boxes);
-    boxes.extend(hump(&runs));
-    boxes
+/// Drops repeated points and the middle of three in a line.
+fn simplify(points: Vec<Vec3>) -> Vec<Vec3> {
+    let mut out: Vec<Vec3> = Vec::with_capacity(points.len());
+    for p in points {
+        if out.last().is_some_and(|q| q.distance(p) < EPS) {
+            continue;
+        }
+        if out.len() >= 2 {
+            let (a, b) = (out[out.len() - 2], out[out.len() - 1]);
+            if (b - a).normalize().dot((p - b).normalize()) > 1.0 - 1e-5 {
+                out.pop();
+            }
+        }
+        out.push(p);
+    }
+    out
 }
 
 fn floor_y(floor: u32) -> f32 {
@@ -505,27 +443,24 @@ fn floor_y(floor: u32) -> f32 {
     f * FLOOR_HEIGHT
 }
 
-fn boxed(centre: Vec3, size: Vec3, part: Part) -> Piece {
-    Piece { centre, size, part }
-}
-
-/// Places ports: per tower face, one port per group, side by side across the face at
-/// mid-height, spreading out from the middle as more are needed. Ports are ordered by the
-/// direction their routes head, so bands leave without crossing their neighbours.
+/// Places ports: per tower face, at mid-height, side by side across the face from the
+/// middle out, bundles of one group together and ordered by the direction their routes
+/// head, so bands leave without crossing their neighbours.
 fn place_ports(
     towers: &HashMap<ProcessId, Endpoint>,
     routes: &[Route],
-) -> HashMap<(usize, usize), Port> {
+) -> HashMap<(usize, usize), (f32, f32)> {
     let mut faces: HashMap<(ProcessId, bool), HashMap<Group, Bundle>> = HashMap::new();
     for (i, r) in routes.iter().enumerate() {
         for (end, e, other) in [(0, &r.a, &r.b), (1, &r.b, &r.a)] {
-            let bundle = faces
+            let heading = towers[&other.tower].at.z - towers[&e.tower].at.z;
+            faces
                 .entry((e.tower, e.side > 0.0))
                 .or_default()
                 .entry(r.group)
-                .or_default();
-            bundle.members.push((i, end));
-            bundle.heading += towers[&other.tower].at.z - towers[&e.tower].at.z;
+                .or_default()
+                .members
+                .push((i, end, heading));
         }
     }
     let mut ports = HashMap::new();
@@ -537,100 +472,155 @@ fn place_ports(
                 .total_cmp(&b.1.mean_heading())
                 .then(a.0.cmp(&b.0))
         });
+        #[allow(clippy::cast_precision_loss)]
         let widths: Vec<f32> = bundles
             .iter()
-            .map(|(_, b)| bundle_width(b.members.len()))
+            .map(|(_, b)| b.members.len() as f32 * PITCH - SLOT_GAP)
             .collect();
-        let mut z = t.at.z - span(&widths) * 0.5;
-        for ((_, bundle), w) in bundles.iter().zip(&widths) {
-            let port = Port {
-                z: z + w * 0.5,
-                height: t.top * 0.5,
-                n: bundle.members.len(),
-            };
-            z += w + GAP;
-            for &key in &bundle.members {
-                ports.insert(key, port);
+        let mut z = t.at.z - span(&widths) * 0.5 + BAND_WIDTH * 0.5;
+        for ((_, bundle), w) in bundles.iter_mut().zip(&widths) {
+            bundle.members.sort_by(|a, b| a.2.total_cmp(&b.2));
+            let start = z;
+            for (k, &(route, end, _)) in bundle.members.iter().enumerate() {
+                #[allow(clippy::cast_precision_loss)]
+                ports.insert((route, end), (start + k as f32 * PITCH, t.top * 0.5));
             }
+            z = start + w + GAP;
         }
     }
     ports
 }
 
-/// Turns runs into boxes, raising each run along z over every run along x it crosses.
-fn hump(runs: &[Run]) -> Vec<Piece> {
+/// A straight piece of a strand on a floor's plane, along x or z.
+#[derive(Clone, Copy, Debug)]
+struct Flat {
+    strand: usize,
+    /// Index of the segment's first point in its strand.
+    segment: usize,
+    along_x: bool,
+    y: f32,
+    /// The fixed coordinate.
+    at: f32,
+    lo: f32,
+    hi: f32,
+}
+
+/// Every straight horizontal piece of every strand.
+fn flats(strands: &[Strand]) -> Vec<Flat> {
     let mut out = Vec::new();
-    for r in runs {
-        let mut humps: Vec<(f32, f32)> = Vec::new();
-        if !r.along_x && matches!(r.part, Part::Bus { .. }) {
-            for c in runs.iter().filter(|c| {
-                c.along_x
-                    && c.floor == r.floor
-                    && matches!(c.part, Part::Bus { .. })
-                    && c.lo < r.at - r.width * 0.5 - EPS
-                    && c.hi > r.at + r.width * 0.5 + EPS
-                    && r.lo < c.at - c.width * 0.5 - EPS
-                    && r.hi > c.at + c.width * 0.5 + EPS
-            }) {
-                humps.push((c.at - c.width * 0.5 - GAP, c.at + c.width * 0.5 + GAP));
+    for (s, strand) in strands.iter().enumerate() {
+        for (segment, w) in strand.points.windows(2).enumerate() {
+            let (p, q) = (w[0], w[1]);
+            if (p.y - q.y).abs() > EPS {
+                continue;
             }
-        }
-        humps.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut merged: Vec<(f32, f32)> = Vec::new();
-        for h in humps {
-            match merged.last_mut() {
-                Some(last) if h.0 <= last.1 + HUMP => last.1 = last.1.max(h.1),
-                _ => merged.push(h),
+            let along_x = (p.z - q.z).abs() < EPS;
+            let along_z = (p.x - q.x).abs() < EPS;
+            if along_x == along_z {
+                continue;
             }
+            let (at, a, b) = if along_x {
+                (p.z, p.x, q.x)
+            } else {
+                (p.x, p.z, q.z)
+            };
+            out.push(Flat {
+                strand: s,
+                segment,
+                along_x,
+                y: p.y,
+                at,
+                lo: a.min(b),
+                hi: a.max(b),
+            });
         }
-        let mut at = r.lo;
-        for (lo, hi) in merged.iter().map(|&(lo, hi)| (lo.max(r.lo), hi.min(r.hi))) {
-            out.push(run_box(r, at, lo, r.y));
-            out.push(run_box(r, lo, hi, r.y + HUMP));
-            for edge in [lo, hi] {
-                let centre = along(r, edge, r.y + HUMP * 0.5);
-                out.push(boxed(
-                    centre,
-                    if r.along_x {
-                        Vec3::new(BAND_HEIGHT, HUMP + BAND_HEIGHT, r.width)
-                    } else {
-                        Vec3::new(r.width, HUMP + BAND_HEIGHT, BAND_HEIGHT)
-                    },
-                    r.part,
-                ));
-            }
-            at = hi;
-        }
-        out.push(run_box(r, at, r.hi, r.y));
     }
-    out.retain(|p| p.size.min_element() > EPS);
     out
 }
 
-/// The point `t` along run `r` at height `y`.
-fn along(r: &Run, t: f32, y: f32) -> Vec3 {
-    if r.along_x {
-        Vec3::new(t, y, r.at)
-    } else {
-        Vec3::new(r.at, y, t)
+/// Where each run along z crosses a run along x on its plane: strand, segment, and the
+/// crossing runs' z.
+fn crossings(strands: &[Strand]) -> HashMap<usize, Vec<(usize, Vec<f32>)>> {
+    let flats = flats(strands);
+    let half = BAND_WIDTH * 0.5;
+    let mut found: HashMap<(usize, usize), Vec<f32>> = HashMap::new();
+    for z in flats.iter().filter(|f| !f.along_x) {
+        for x in flats.iter().filter(|f| f.along_x) {
+            if x.strand != z.strand
+                && (x.y - z.y).abs() < EPS
+                && x.lo < z.at - half - EPS
+                && x.hi > z.at + half + EPS
+                && z.lo < x.at - half - EPS
+                && z.hi > x.at + half + EPS
+            {
+                found.entry((z.strand, z.segment)).or_default().push(x.at);
+            }
+        }
+    }
+    let mut by_strand: HashMap<usize, Vec<(usize, Vec<f32>)>> = HashMap::new();
+    for ((s, segment), at) in found {
+        by_strand.entry(s).or_default().push((segment, at));
+    }
+    by_strand
+}
+
+/// The hop over crossings at `at` on the run from `p` to `q`: up a slope before each,
+/// across above, and down after; hops close together merge into one.
+fn hops(p: Vec3, q: Vec3, at: &[f32]) -> Vec<Vec3> {
+    let half = BAND_WIDTH * 0.5;
+    let dir = (q.z - p.z).signum();
+    let mut spans: Vec<(f32, f32)> = at
+        .iter()
+        .map(|c| (c - half - GAP, c + half + GAP))
+        .collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f32, f32)> = Vec::new();
+    for sp in spans {
+        match merged.last_mut() {
+            Some(last) if sp.0 <= last.1 + 2.0 * RAMP => last.1 = last.1.max(sp.1),
+            _ => merged.push(sp),
+        }
+    }
+    if dir < 0.0 {
+        merged.reverse();
+    }
+    let (lo, hi) = (p.z.min(q.z), p.z.max(q.z));
+    let mut out = Vec::new();
+    for (a, b) in merged {
+        let (enter, leave) = if dir > 0.0 { (a, b) } else { (b, a) };
+        for (z, up) in [
+            ((enter - dir * RAMP).clamp(lo, hi), 0.0),
+            (enter, HUMP),
+            (leave, HUMP),
+            ((leave + dir * RAMP).clamp(lo, hi), 0.0),
+        ] {
+            out.push(Vec3::new(p.x, p.y + up, z));
+        }
+    }
+    out
+}
+
+/// Raises each run along z over every run along x it crosses on the same plane.
+fn hump(strands: &mut [Strand]) {
+    for (s, mut segments) in crossings(strands) {
+        // Later segments first, so earlier indices stay valid as points go in.
+        segments.sort_by_key(|s| std::cmp::Reverse(s.0));
+        let points = &mut strands[s].points;
+        for (segment, at) in segments {
+            let hop = hops(points[segment], points[segment + 1], &at);
+            let at = segment + 1;
+            points.splice(at..at, hop);
+        }
+        *points = simplify(std::mem::take(points));
     }
 }
 
-/// The box of run `r` from `lo` to `hi` at height `y`.
-fn run_box(r: &Run, lo: f32, hi: f32, y: f32) -> Piece {
-    let len = (hi - lo).max(0.0);
-    let height = if matches!(r.part, Part::Rail) {
-        RAIL
-    } else {
-        BAND_HEIGHT
-    };
-    boxed(
-        along(r, (lo + hi) * 0.5, y),
-        if r.along_x {
-            Vec3::new(len, height, r.width)
-        } else {
-            Vec3::new(r.width, height, len)
-        },
-        r.part,
-    )
+/// Routes every relation whose two endpoints are known.
+#[must_use]
+pub fn route(towers: &HashMap<ProcessId, Endpoint>, relations: &[Relation]) -> Routing {
+    let plan = Plan::new(towers, relations);
+    let mut strands: Vec<Strand> = (0..plan.routes.len()).map(|i| plan.strand(i)).collect();
+    let rails = plan.rails(&strands);
+    hump(&mut strands);
+    Routing { strands, rails }
 }

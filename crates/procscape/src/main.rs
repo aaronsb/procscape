@@ -22,6 +22,7 @@ mod scene;
 mod select;
 mod slabs;
 mod slots;
+mod sweep;
 mod tower_parts;
 mod towers;
 

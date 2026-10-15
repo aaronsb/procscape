@@ -1,14 +1,20 @@
-//! Buses between towers (SPEC §9, ADR-301): routes every known relation and draws it as
-//! boxes of the shared faceted material.
+//! Buses between towers (SPEC §9, ADR-301): routes every known relation, sweeps each into
+//! one band with rounded bends, and draws the bands of each kind and category as one mesh of
+//! the shared faceted material, with the trays' rails as thin boxes.
 
 use std::collections::HashMap;
 
-use bevy::{mesh::MeshTag, prelude::*};
+use bevy::{
+    asset::RenderAssetUsages,
+    mesh::{Indices, MeshTag, PrimitiveTopology},
+    prelude::*,
+};
 
 use crate::{
     faceted::{self, Faceted},
     palette,
-    routes::{self, Endpoint, Kind, Part, Relation},
+    routes::{self, BAND_HEIGHT, BAND_WIDTH, Endpoint, Group, Kind, Relation},
+    sweep::MeshData,
     towers::{FeedApplied, Tower},
 };
 
@@ -21,7 +27,7 @@ const MUTE: f32 = 0.45;
 #[derive(Resource, Default, PartialEq)]
 pub struct Relations(pub Vec<Relation>);
 
-/// Marks a bus box.
+/// Marks an entity drawing buses or rails.
 #[derive(Component)]
 struct Bus;
 
@@ -35,31 +41,40 @@ impl Plugin for BusPlugin {
     }
 }
 
-/// The color of a bus of `category` and `kind`, or of a tray rail, as sRGB bytes.
-fn color(part: Part) -> [u8; 3] {
-    let base = match part {
-        Part::Bus { category, kind } => {
-            let c = palette::CATEGORIES[category % palette::CATEGORIES.len()];
-            // Kinds differ in brightness until patterns arrive with the swept meshes.
-            let lift = match kind {
-                Kind::Unix => 0.0,
-                Kind::Pipe => 0.1,
-                Kind::Inet => 0.2,
-                Kind::Shared => -0.1,
-            };
-            c.mix(&palette::FLOOR, (MUTE - lift).clamp(0.0, 1.0))
-        }
-        Part::Rail => palette::GRID,
+/// The color of a bus of `group` as sRGB bytes. Kinds differ in brightness until their
+/// patterns are drawn.
+fn color((kind, category): Group) -> [u8; 3] {
+    let c = palette::CATEGORIES[category % palette::CATEGORIES.len()];
+    let lift = match kind {
+        Kind::Unix => 0.0,
+        Kind::Pipe => 0.1,
+        Kind::Inet => 0.2,
+        Kind::Shared => -0.1,
     };
-    let [r, g, b, _] = base.to_srgba().to_u8_array();
+    let [r, g, b, _] = c
+        .mix(&palette::FLOOR, (MUTE - lift).clamp(0.0, 1.0))
+        .to_srgba()
+        .to_u8_array();
     [r, g, b]
 }
 
+fn mesh(data: MeshData) -> Mesh {
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, data.positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, data.normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, data.uvs)
+    .with_inserted_indices(Indices::U32(data.indices))
+}
+
 /// Reroutes everything when a tower or the relations change. Routing is a global pass over
-/// every relation (ADR-301 consequences); the prototype simply replaces every box.
+/// every relation (ADR-301 consequences); the meshes are simply rebuilt.
 fn follow(
     mut commands: Commands,
     faceted: Res<Faceted>,
+    mut meshes: ResMut<Assets<Mesh>>,
     relations: Res<Relations>,
     towers: Query<&Tower>,
     changed: Query<(), Changed<Tower>>,
@@ -86,13 +101,31 @@ fn follow(
             )
         })
         .collect();
-    for piece in routes::route(&ends, &relations.0) {
+    let routing = routes::route(&ends, &relations.0);
+    let mut groups: HashMap<Group, MeshData> = HashMap::new();
+    for strand in &routing.strands {
+        groups
+            .entry(strand.group)
+            .or_default()
+            .sweep(&strand.points, BAND_WIDTH, BAND_HEIGHT);
+    }
+    for (group, data) in groups {
+        commands.spawn((
+            Bus,
+            Mesh3d(meshes.add(mesh(data))),
+            MeshMaterial3d(faceted.solid.clone()),
+            MeshTag::new(faceted::tag_value(color(group), 0)),
+            Transform::IDENTITY,
+        ));
+    }
+    let [r, g, b, _] = palette::GRID.to_srgba().to_u8_array();
+    for rail in routing.rails {
         commands.spawn((
             Bus,
             Mesh3d(faceted.cube.clone()),
             MeshMaterial3d(faceted.solid.clone()),
-            MeshTag::new(faceted::tag_value(color(piece.part), 0)),
-            Transform::from_translation(piece.centre).with_scale(piece.size),
+            MeshTag::new(faceted::tag_value([r, g, b], 0)),
+            Transform::from_translation(rail.centre).with_scale(rail.size),
         ));
     }
 }
