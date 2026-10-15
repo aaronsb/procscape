@@ -141,7 +141,7 @@ fn notes(s: &Sockets) -> Vec<String> {
     let read = if s.concealed {
         "Another user's process: its sockets are not read under --conceal."
     } else if s.unreported {
-        "No sockets reported. Under --conceal, sockets of a process that isn't wholly yours (another user, a sandbox, setgid or capabilities) are not read."
+        "No sockets reported. Under --conceal that means either nothing to report, or a process that isn't wholly yours (another user, a sandbox, setgid or capabilities) whose sockets were not read."
     } else {
         descriptors(e.fds)
     };
@@ -330,7 +330,7 @@ mod tests {
         assert_eq!(
             notes(&unreported),
             [
-                "No sockets reported. Under --conceal, sockets of a process that isn't wholly yours (another user, a sandbox, setgid or capabilities) are not read."
+                "No sockets reported. Under --conceal that means either nothing to report, or a process that isn't wholly yours (another user, a sandbox, setgid or capabilities) whose sockets were not read."
             ]
         );
     }
