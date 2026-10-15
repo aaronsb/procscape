@@ -34,11 +34,13 @@ cargo run -p procscape-collector -- --dump --pid $$   # measured summary and one
 Unprivileged, the collector reads only your own processes' memory maps; other users' processes appear with their maps marked unreadable. It needs `cap_sys_ptrace` and `cap_dac_read_search` to read them all (SPEC §2). A privileged collector serves its view, every user's absolute addresses included, only to the viewer it was started for, running as you (ADR-402). Install the viewer root-owned first, then let the collector start it:
 
 ```sh
-sudo install -m 755 target/release/procscape /usr/local/bin/procscape
+sudo install -m 711 target/release/procscape /usr/local/bin/procscape
 sudo --preserve-env=WAYLAND_DISPLAY,DISPLAY,XAUTHORITY procscape-collector --viewer /usr/local/bin/procscape
 ```
 
-A privileged collector started without `--viewer` serves one viewer started separately, admitted by a code it prints when you type `code` on its terminal; it refuses that under tmux, screen, WezTerm or kitty. A privileged run serves no dev socket. `--conceal` hides other users' layouts (ADR-400). The window title shows the link state and how many towers sit outside their block; `R` rearranges. `procscape --demo` lays out a synthetic machine of 1,040 processes instead.
+Mode `0711` keeps the binary unreadable to you, so the kernel starts the viewer non-dumpable from its first instruction. The collector must be installed the same way, root-owned outside your home, on a local filesystem.
+
+A privileged collector started without `--viewer` serves one viewer started separately, admitted by a code it prints when you type `code` on its terminal. It refuses that unless its terminal is a plain terminal emulator only you type into: not tmux, screen, zellij, an editor's terminal, an ssh session, kitty, WezTerm or Konsole, and not under X11. A privileged run serves no dev socket. `--conceal` hides other users' layouts (ADR-400). The window title shows the link state and how many towers sit outside their block; `R` rearranges. `procscape --demo` lays out a synthetic machine of 1,040 processes instead.
 
 ## Preview and capture
 
