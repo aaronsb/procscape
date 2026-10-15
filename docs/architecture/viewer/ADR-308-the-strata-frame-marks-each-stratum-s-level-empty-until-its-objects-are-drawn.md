@@ -47,6 +47,14 @@ considered:
     said: "Provisionally keep the faint sheet. The quotes favour reserving room that can be seen ('enough visual vertical space to get things in without feeling crowded') and honesty ('real and honest'), and a sheet that marks a level without standing for an object is consistent with both; but no quote says how much an empty level should show from the default view, so the choice between a faint sheet and a label alone is left to the operator."
     via: implementing agent (claude) as advisor during the operator's overnight /goal run, 2026-10-15, judging quotes in ADR-304's basis
     covers: [plates]
+  - operator: advisor
+    said: "Yes: each level drawn empty and labelled 'not yet collected' is honest. It gives the up and down reference without inventing objects, and the floor is unchanged."
+    via: skeptic subagent (claude-opus-5-5) as independent advisor during the operator's overnight /goal run, 2026-10-15, judging quotes in ADR-308's basis
+    covers: [frame]
+  - operator: advisor
+    said: "Provisionally keep the faint floor-sized sheet with its label. If, from above, the stack below the near edge reads as the floor's thickness, fall back to the label alone until the stratum's first objects arrive."
+    via: skeptic subagent (claude-opus-5-5) as independent advisor during the operator's overnight /goal run, 2026-10-15, judging quotes in ADR-308's basis
+    covers: [plates]
 status: proposed
 date: 2026-10-15
 deciders:
