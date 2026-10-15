@@ -8,6 +8,8 @@ mod maps;
 #[allow(dead_code)] // read by the relations scan, wired in a later commit
 mod nettables;
 mod procfs;
+#[allow(dead_code)] // read by the relations scan, wired in a later commit
+mod relations;
 mod server;
 #[allow(dead_code)] // read by the relations scan, wired in a later commit
 mod sockdiag;
