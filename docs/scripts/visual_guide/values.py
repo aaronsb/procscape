@@ -145,6 +145,10 @@ TERM_STUB = 0.4  # procscape/src/terminals/place.rs:STUB
 TERM_REACH = 1.8  # procscape/src/terminals/place.rs:REACH
 TERM_SPACING = 0.3  # procscape/src/terminals/place.rs:SPACING
 TERM_GAP = 0.1  # procscape/src/terminals/place.rs:GAP
+# The farthest an end-piece's far side stands from the face: past REACH when the end-piece is
+# too deep to leave a floor run, at most the stub's reach and a band width from the face plus
+# the deepest end-piece at its largest (2.3; terminals/place.rs tests pin it).
+TERM_REACH_MAX = TERM_STUB + BAND_WIDTH + TERM_SCALE_MAX * max(TERM_BALL, TERM_BOX_D, TERM_CLOUD_D)
 TERM_LABEL_REACH = 45.0  # procscape/src/labels.rs:TERMINAL_REACH
 TERM_LABEL_FONT = 11.0  # procscape/src/labels.rs:TERMINAL_FONT
 BALL_ICON = "#c8d0d8"  # procscape/src/legend.rs:BALL_ICON

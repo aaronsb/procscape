@@ -254,9 +254,9 @@
 <text x="40" y="516.8" font-size="12" fill="#d8dee6">marks</text>
 <line x1="414.3" y1="568.9" x2="36" y2="555.8" stroke="#5f7584" stroke-width="1"/>
 <circle cx="414.3" cy="568.9" r="2.2" fill="#5f7584"/>
-<text x="40" y="560" font-size="12" fill="#d8dee6">each end-piece's far side at</text>
-<text x="40" y="575.6" font-size="12" fill="#d8dee6">most 1.8 from the face;</text>
-<text x="40" y="591.2" font-size="12" fill="#d8dee6">terminals 0.3 apart</text>
+<text x="40" y="560" font-size="12" fill="#d8dee6">each end-piece's far side 1.8</text>
+<text x="40" y="575.6" font-size="12" fill="#d8dee6">from the face, up to 2.3 for a</text>
+<text x="40" y="591.2" font-size="12" fill="#d8dee6">large one; terminals 0.3 apart</text>
 <line x1="628.5" y1="538.5" x2="786" y2="465.8" stroke="#5f7584" stroke-width="1"/>
 <circle cx="628.5" cy="538.5" r="2.2" fill="#5f7584"/>
 <text x="790" y="470" font-size="12" fill="#d8dee6">buses leave the ±x faces;</text>

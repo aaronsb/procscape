@@ -15,7 +15,9 @@ use crate::routes::{BAND_WIDTH, Kind, LIFT, Routing, width_of};
 /// How far a stub reaches out of the face before it bends down (ADR-301's port stub).
 const STUB: f32 = 0.4;
 
-/// The farthest an end-piece's far side stands from the face.
+/// Where an end-piece's far side stands from the face when a floor run fits within it; a
+/// deeper end-piece stands just past the stub and its bend instead, its far side up to 2.3
+/// from the face at its largest.
 const REACH: f32 = 1.8;
 
 /// Space between neighbouring terminals in a row.

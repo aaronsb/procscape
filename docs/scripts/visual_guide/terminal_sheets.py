@@ -10,7 +10,7 @@ from .values import (
     CAT, DIM, EDGE_SHADE, EPHEMERAL, LIFT, PANEL_EDGE, PITCH,
     TERM_BALL, TERM_BOX_D, TERM_BOX_H, TERM_BOX_W, TERM_CLOUD_D, TERM_CLOUD_GREY, TERM_CLOUD_H,
     TERM_CLOUD_W, TERM_DASH, TERM_DASH_GAP, TERM_DASH_WIDTH, TERM_GAP, TERM_LABEL_FONT,
-    TERM_LABEL_REACH, TERM_LINGER, TERM_REACH, TERM_SCALE_MAX, TERM_SCALE_STEP, TERM_SPACING,
+    TERM_LABEL_REACH, TERM_LINGER, TERM_REACH, TERM_REACH_MAX, TERM_SCALE_MAX, TERM_SCALE_STEP, TERM_SPACING,
     TERM_STUB, TERM_UNPLACED_STUB, TEXT, TOP_LIGHT, Z_LIGHT,
 )
 from .colour import bus_colour, bus_ink, lit
@@ -219,8 +219,8 @@ def sheet_terminals():
     callout(svg, v.p(x0, 0.0, front + 0.9), (40, 470),
             wrap(f"one stub per kind, {g(PITCH)} apart, in the kind's bus pattern; no direction marks", 190, 12))
     callout(svg, v.p(placed[2][1], 0.0, placed[2][3]), (40, 560),
-            wrap(f"each end-piece's far side at most {g(TERM_REACH)} from the face; terminals "
-                 f"{g(TERM_SPACING)} apart", 230, 12))
+            wrap(f"each end-piece's far side {g(TERM_REACH)} from the face, up to {g(TERM_REACH_MAX)} "
+                 f"for a large one; terminals {g(TERM_SPACING)} apart", 230, 12))
     callout(svg, v.p(t.x + t.half + 1.8, LIFT, t.z), (790, 470),
             wrap("buses leave the ±x faces; terminals never enter the routing", 190, 12))
     callout(svg, v.p(t.x + 0.8, t.port_y, t.z + t.half), (790, 250),
