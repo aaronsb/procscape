@@ -5,17 +5,20 @@ Usage:
     docs/scripts/visual-guide [--check] [SHEET...]
 
 Sheets: towers, marks, buses, trunks, direction, legend, terminals, strata,
-inspector, adr-303, adr-311, adr-313 and adr-314.
+inspector, adr-303, adr-310, adr-311, adr-312, adr-313 and adr-314.
 
 With no SHEET it writes every guide sheet to docs/guide/figures/SHEET.svg.
 `adr-303` is ADR-303's concept sheet, written to
-docs/architecture/viewer/figures/ADR-303-terminals.svg, and `adr-311` is
-ADR-311's, written to docs/architecture/viewer/figures/ADR-311-panel-slots.svg,
+docs/architecture/viewer/figures/ADR-303-terminals.svg; `adr-310` is
+ADR-310's, written to docs/architecture/viewer/figures/ADR-310-control-panel.svg;
+`adr-311` is ADR-311's, written to
+docs/architecture/viewer/figures/ADR-311-panel-slots.svg; `adr-312` is
+ADR-312's, written to docs/architecture/viewer/figures/ADR-312-camera-sequencing.svg;
 `adr-313` is ADR-313's, written to
-docs/architecture/viewer/figures/ADR-313-ghosts.svg, and `adr-314` is
-ADR-314's, written to docs/architecture/viewer/figures/ADR-314-routing.svg;
-each is drawn only when named. Run it after changing what the viewer draws,
-and commit the sheets.
+docs/architecture/viewer/figures/ADR-313-ghosts.svg; and `adr-314` is
+ADR-314's, written to docs/architecture/viewer/figures/ADR-314-routing.svg. Each
+is drawn only when named. Run it after changing what the viewer draws, and
+commit the sheets.
 
 --check draws in memory and exits 1 when a sheet on disk is missing or
 differs, when a value mirrored from the viewer's Rust source no longer
