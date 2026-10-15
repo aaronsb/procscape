@@ -173,9 +173,9 @@ def plan_panel(svg, y0):
          (40.0, 0.0), cf.look_weight, "path left to run (units)", "weight: 0 = along the bus, 1 = at the destination",
          marks=((cf.NEAR_RUN, "two cells"),), xticks=((40, "40"), (24, "24"), (12, "12"), (0, "0")),
          yticks=((1 / 3, "⅓"), (1, "1")))
-    plot(svg, 1020, y0 + 360, 360, 150, "Padding: progress runs at f",
+    plot(svg, 1020, y0 + 360, 360, 150, "Padding: the clock's target rate f",
          (0.0, 180.0), lambda d: cf.padding(math.radians(d)), "yaw error, the short way round (degrees)",
-         "f = 1 full speed, 0 progress held; the turn is capped at 120°/s",
+         f"falls to f at once; rises from 0 to 1 over {cf.RESUME:g} s, turn capped at 120°/s",
          marks=((45, "45°"), (90, "90°: behind")), xticks=((0, "0"), (45, "45"), (90, "90"), (180, "180")),
          yticks=((0, "0"), (1, "1")))
 
@@ -231,7 +231,8 @@ def side_panel(svg, y0):
 def reverse_panel(svg, y0):
     frame(svg, 16, y0, 700, 450, "Padding: a follow turned round half way",
           "Follow to origin pressed while following to destination: the view the camera needs is behind it. "
-          "Progress holds while the camera swings round at 120°/s, then runs again.", sub_width=670)
+          "Progress holds while the camera swings round at 120°/s, then accelerates as the swing finishes.",
+          sub_width=670)
     a, b = towers()
     pts = route(a, b)
     fwd = cf.Path(pts)
@@ -240,25 +241,52 @@ def reverse_panel(svg, y0):
     back = cf.Path(list(reversed(pts)))
     rev = cf.simulate(back, centre(a), s0=back.total - mid[1], start=(mid[2], mid[6][0], mid[3], mid[6][1]),
                       until=1.6)
-    pl = Plan(svg, 120, y0 + 170, 26)
+    pl = Plan(svg, 72, y0 + 160, 18)
     pl.floor(-2.0, -3.5, 19.0, 10.0)
     pl.polyline([(q[0], q[2]) for q in pts if q[0] > -2.0 and q[2] < 10.0], bus_colour("network"), 0.3 * pl.s)
     pl.tower(a)
     held = [f for f in rev if f[5] == 0]
     after = [f for f in rev if f[5] > 0]
     for f in held[::5]:
-        pl.camera(f[2], f[3], PAD, 30)
+        pl.camera(f[2], f[3], PAD, 24)
     for f in after[::10]:
-        pl.camera(f[2], f[3], PAD if f[5] < 1 else EYE, 18)
+        pl.camera(f[2], f[3], PAD if f[5] < 1 else EYE, 16)
     pt = back.at(held[0][1]) if held else back.at(rev[0][1])
     x, y = pl.p(pt[0], pt[2])
     svg.add(f'<circle cx="{num(x, 1)}" cy="{num(y, 1)}" r="4" fill="{SELECTION}"/>')
     svg.text(x, y + 22, "progress point, held", 11, DIM, anchor="middle")
+    timeline(svg, 470, y0 + 120, 220, 200, rev)
     hold = held[-1][0] + cf.STEP if held else 0.0
-    slow = max(f[0] for f in rev if f[5] < 1) + cf.STEP
-    svg.para(40, y0 + 400, f"Progress held {hold:.1f} s and ran slow until {slow:.1f} s (red cameras, the large ones "
-             f"every 0.08 s of the hold); the yaw swung {round(abs(math.degrees(cf.wrap(rev[0][4] - rev[0][3]))))}° "
-             "the short way round.", 650, 12, DIM)
+    full = next(f[0] for f in rev if f[0] > hold and f[5] >= 1.0)
+    turned = next((f[0] for f in rev if f[0] > hold and abs(cf.wrap(f[4] - f[3])) < math.radians(5)), rev[-1][0])
+    svg.para(40, y0 + 384, f"Progress holds {hold:.1f} s while the yaw swings "
+             f"{round(abs(math.degrees(cf.wrap(rev[0][4] - rev[0][3]))))}° the short way round (red cameras, the "
+             f"large ones every 0.08 s of the hold). Once the error is back under 90° the follow resumes and "
+             f"accelerates, reaching full speed at {full:.1f} s, while the swing finishes at {turned:.1f} s: "
+             f"turn and travel overlap.", 650, 12, DIM)
+
+
+def timeline(svg, x, y, w, h, frames):
+    """The yaw error and the clock's rate against time, for the reversed follow."""
+    t1 = frames[-1][0]
+    svg.text(x, y - 8, "Over time", 12, TEXT, weight="bold")
+    svg.add(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="#08151d" stroke="{PANEL_EDGE}"/>')
+    for deg in (45, 90):
+        py = y + h - h * deg / 180
+        svg.add(f'<line x1="{x}" y1="{num(py, 1)}" x2="{x + w}" y2="{num(py, 1)}" stroke="{LEADER}" '
+                f'stroke-dasharray="3 3"/>')
+        svg.text(x + w + 4, py + 4, f"{deg}°", 10, DIM)
+    err = [(x + w * f[0] / t1, y + h - h * abs(math.degrees(cf.wrap(f[4] - f[3]))) / 180) for f in frames]
+    rate = [(x + w * f[0] / t1, y + h - h * f[5]) for f in frames]
+    for pts, colour in ((err, GOAL_RAY), (rate, SELECTION)):
+        svg.add(f'<polyline points="{" ".join(f"{num(a, 1)},{num(b, 1)}" for a, b in pts)}" fill="none" '
+                f'stroke="{colour}" stroke-width="2"/>')
+    svg.text(x, y + h + 16, "0 s", 10, DIM)
+    svg.text(x + w, y + h + 16, f"{t1:.1f} s", 10, DIM, anchor="end")
+    for i, (label, colour) in enumerate((("yaw error (0 to 180°)", GOAL_RAY), ("clock rate (0 to 1)", SELECTION))):
+        svg.add(f'<line x1="{x}" y1="{y + h + 30 + i * 16}" x2="{x + 20}" y2="{y + h + 30 + i * 16}" '
+                f'stroke="{colour}" stroke-width="2"/>')
+        svg.text(x + 26, y + h + 34 + i * 16, label, 10, DIM)
 
 
 def iso_camera(v, eye, target, colour=EYE):
@@ -337,7 +365,7 @@ def flow_panel(svg, y0):
     arrow(svg, 1040, y + 55, 1118, y + 55, "eases")
     svg.add(f'<path d="M890,{y + 110} V{y + 140} H180 V{y + 112}" fill="none" stroke="{PAD}" stroke-width="1.4" '
             f'stroke-dasharray="5 4"/>')
-    svg.text(535, y + 156, "yaw error → padding factor f: a path's clock runs at f", 11, PAD, anchor="middle")
+    svg.text(535, y + 156, f"yaw error → target rate f: a path's clock falls to f at once, climbs back over {cf.RESUME:g} s", 11, PAD, anchor="middle")
     y2 = y + 190
     svg.text(40, y2, "A follow is one sequence; each move starts from where the camera is, keeping its speeds:", 12, TEXT)
     steps = [("Approach", "Cut or FlyTo, by", "the double-click setting"), ("Follow", "behind and above,", "toward the end chosen"),

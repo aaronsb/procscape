@@ -18,9 +18,11 @@ AHEAD = 6.0
 FAR_WEIGHT = 1 / 3
 NEAR_RUN = 24.0
 LOOK_PITCH = (-1.0, 0.6)
-# Orienting padding (decision 6).
+# Orienting padding (decision 6): the clock's target rate by yaw error, and the time the clock
+# takes to rise from held to full speed once the target allows it.
 PAD_FROM = math.radians(45)
 PAD_HOLD = math.radians(90)
+RESUME = 0.6
 # Framing (decision 4).
 FILL = 0.6
 FOV = math.pi / 4
@@ -55,11 +57,18 @@ def look_weight(left):
 
 
 def padding(error):
-    """The factor a path's progress runs at, by the yaw error."""
+    """The rate a path's clock aims for, by the yaw error: full within 45°, held past 90°."""
     e = abs(error)
     if e <= PAD_FROM:
         return 1.0
     return max(0.0, (PAD_HOLD - e) / (PAD_HOLD - PAD_FROM))
+
+
+def clock_rate(rate, target, dt):
+    """The clock's rate this frame: it falls to its target at once, so the travel never outruns
+    the swing, and rises toward it by at most 1/RESUME a second, a steady acceleration from a hold
+    to full speed while the swing finishes."""
+    return target if target < rate else min(target, rate + dt / RESUME)
 
 
 def yaw_of(d):
@@ -143,8 +152,9 @@ def desired(path, s, goal):
 def simulate(path, goal, s0=0.0, speed=FOLLOW_SPEED, dt=STEP, start=None, until=None):
     """A follow from `s0` to the end (or for `until` seconds) under a fixed step, from the
     desired pose at rest or from `start`, an actual (eye, velocity, yaw, yaw speed): each frame's
-    time, progress, actual eye and yaw, desired yaw, padding factor and the pursuer's state."""
+    time, progress, actual eye and yaw, desired yaw, clock rate and the pursuer's state."""
     s = s0
+    rate = 1.0
     if start:
         eye, vel, yaw, yaw_v = start
         vel = list(vel)
@@ -163,10 +173,10 @@ def simulate(path, goal, s0=0.0, speed=FOLLOW_SPEED, dt=STEP, start=None, until=
         turn = max(-TURN_CAP * dt, min(TURN_CAP * dt, new - yaw))
         yaw = wrap(yaw + turn)
         yaw_v = max(-TURN_CAP, min(TURN_CAP, yaw_v))
-        f = padding(wrap(want_yaw - yaw))
-        frames.append((t, s, eye, yaw, want_yaw, f, (tuple(vel), yaw_v)))
+        rate = clock_rate(rate, padding(wrap(want_yaw - yaw)), dt)
+        frames.append((t, s, eye, yaw, want_yaw, rate, (tuple(vel), yaw_v)))
         if s >= path.total:
             break
-        s = min(path.total, s + speed * f * dt)
+        s = min(path.total, s + speed * rate * dt)
         t += dt
     return frames
