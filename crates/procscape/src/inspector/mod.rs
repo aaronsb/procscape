@@ -88,7 +88,9 @@ impl Plugin for InspectorPlugin {
                         .after(SelectionSettled),
                     cache_bus_panel
                         .run_if(
-                            resource_changed::<SelectedBus>.or_else(resource_changed::<BusLines>),
+                            resource_changed::<SelectedBus>
+                                .or_else(resource_changed::<BusLines>)
+                                .or_else(tower_renamed),
                         )
                         .after(SelectionSettled),
                 ),
@@ -331,8 +333,8 @@ fn opened_process(
     })
 }
 
-/// The selected bus's panel, built when the selection or the routing changes rather than
-/// every frame: its contents, and the panel it opens.
+/// The selected bus's panel, built when the selection, the routing or a tower's name changes
+/// rather than every frame: its contents, and the panel it opens.
 #[derive(Resource, Default)]
 pub(crate) struct BusPanelCache(Option<(bus::BusPanel, Inspected, String, Tie)>);
 
@@ -342,6 +344,18 @@ impl BusPanelCache {
     pub(crate) fn title(&self) -> Option<&str> {
         self.0.as_ref().map(|(_, _, title, _)| title.as_str())
     }
+
+    /// The cached panel, while a bus panel is open.
+    #[cfg(test)]
+    pub(crate) fn panel(&self) -> Option<&bus::BusPanel> {
+        self.0.as_ref().map(|(panel, ..)| panel)
+    }
+}
+
+/// Whether a tower's name changed, as when its process execs: the feed renames it in place,
+/// and nothing is routed again, so the bus panel's names would go stale.
+fn tower_renamed(renamed: Query<(), (Changed<Name>, With<Tower>)>) -> bool {
+    !renamed.is_empty()
 }
 
 /// Rebuilds the bus panel's cache from the selected bus, once the frame's selection has

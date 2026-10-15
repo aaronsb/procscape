@@ -961,3 +961,38 @@ fn should_build_the_bus_panel_when_the_selection_or_the_routing_changes() {
     app.update();
     assert_eq!(title(&app), None, "its bus no longer routed");
 }
+
+#[test]
+fn should_name_a_renamed_end_in_the_bus_panel() {
+    let mut app = bus_app();
+    app.add_plugins(crate::inspector::InspectorPlugin);
+    let mut end = |pid: u32, name: &str| {
+        let (tower, extent) = root(pid, 2.0, 8.0);
+        app.world_mut()
+            .spawn((tower, extent, Name::new(name.to_owned())))
+            .id()
+    };
+    let shell = end(7, "bash");
+    end(9, "cat");
+    app.world_mut()
+        .write_message(SelectRequest::Bus(7, 9, None));
+    app.update();
+    let ends = |app: &App| {
+        app.world()
+            .resource::<crate::inspector::BusPanelCache>()
+            .panel()
+            .and_then(|p| p.detail.clone())
+            .map(|d| d.ends.map(|e| e.name))
+    };
+    assert_eq!(ends(&app), Some(["bash".to_owned(), "cat".to_owned()]));
+    // A quiet frame, so nothing left over from the selection rebuilds the panel.
+    app.update();
+    // The process execs and is renamed in place, as the feed does; nothing is rerouted.
+    app.world_mut().get_mut::<Name>(shell).unwrap().set("zsh");
+    app.update();
+    assert_eq!(
+        ends(&app),
+        Some(["zsh".to_owned(), "cat".to_owned()]),
+        "the panel names it anew"
+    );
+}
