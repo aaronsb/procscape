@@ -1,8 +1,8 @@
 .DEFAULT_GOAL := help
-.PHONY: help build fmt lint test check preview headless hooks
+.PHONY: help build fmt lint test docs-check check preview headless hooks
 
 help: ## Show this help
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-8s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}'
 
 build: ## Build all crates
 	cargo build --workspace
@@ -18,7 +18,10 @@ lint: ## Check formatting and run clippy
 test: ## Run the test suite
 	cargo test --workspace --all-features
 
-check: lint test ## Run every quality gate
+docs-check: ## Check the visual guide's sheets against the viewer's source
+	docs/scripts/visual-guide --check
+
+check: lint test docs-check ## Run every quality gate
 
 preview: ## Run the viewer in a window with the dev control socket
 	cargo run -p procscape --features dev
