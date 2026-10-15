@@ -36,7 +36,6 @@ use crate::{
     scene::FloorBounds,
     slabs::UpperFloors,
     slots::Stack,
-    strata::FullLayout,
     terminals::SocketEnds,
     tower_parts::{Finish, Part, parts},
 };
@@ -176,11 +175,28 @@ struct Towers {
     fitted: bool,
 }
 
+/// A full layout ran, as the feed's reset says: the highest floor it put a tower on. The
+/// strata frame holds its horizon from it (ADR-308).
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FullLayout {
+    /// Highest floor index; 0 for a single floor or no towers.
+    pub highest: u32,
+}
+
+impl FullLayout {
+    /// The full layout that placed towers at `spots`.
+    pub fn of(spots: impl IntoIterator<Item = Spot>) -> Self {
+        Self {
+            highest: spots.into_iter().map(|s| s.floor).max().unwrap_or(0),
+        }
+    }
+}
+
 /// Systems that read what the feed changed run after this set.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FeedApplied;
 
-/// Applies feed events to tower entities.
+/// Applies feed events to tower entities, and announces each full layout as a [`FullLayout`].
 pub struct TowerPlugin;
 
 impl Plugin for TowerPlugin {
@@ -339,7 +355,7 @@ fn apply_feed(
     mut boxes: Boxes,
     mut names: Query<&mut Name, With<Tower>>,
     mut cameras: Query<&mut OrbitCamera>,
-    mut laid_out: MessageWriter<FullLayout>,
+    mut layouts: MessageWriter<FullLayout>,
     mut wanted: Local<Vec<Part>>,
 ) {
     let Some(feed) = feed else { return };
@@ -347,7 +363,7 @@ fn apply_feed(
     for _ in 0..EVENTS_PER_FRAME {
         let (specs, glide) = match rx.try_recv() {
             Ok(FeedEvent::Reset(specs)) => {
-                laid_out.write(FullLayout::of(specs.iter().map(|s| s.at)));
+                layouts.write(FullLayout::of(specs.iter().map(|s| s.at)));
                 let keep: HashSet<ProcessId> = specs.iter().map(|s| s.id).collect();
                 towers.placed.retain(|id, placed| {
                     let alive = keep.contains(id);
@@ -491,6 +507,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::cards::Stripe;
     use crate::slots::Slot;
+    use crate::strata::{HeldHorizon, hold_horizon};
     use procscape_layout::Point;
     use procscape_protocol::classify::Role;
     use std::sync::mpsc::{self, Sender};
@@ -617,6 +634,57 @@ pub(crate) mod tests {
             }
             self.app.update();
         }
+    }
+
+    /// A tower with a pid of its own, standing on `floor`.
+    fn on_floor(pid: u32, floor: u32) -> TowerSpec {
+        TowerSpec {
+            id: ProcessId {
+                pid,
+                start_ticks: 0,
+            },
+            at: Spot {
+                at: Point {
+                    x: pid as f32 * 10.0,
+                    y: 0.0,
+                },
+                floor,
+            },
+            ..tower(1, spot(0.0))
+        }
+    }
+
+    #[test]
+    fn should_take_a_full_layouts_highest_floor() {
+        let spots = [0, 4, 2].map(|floor| on_floor(floor + 1, floor).at);
+        assert_eq!(FullLayout::of(spots).highest, 4);
+        assert_eq!(FullLayout::of([]).highest, 0);
+    }
+
+    #[test]
+    fn should_hold_the_strata_horizon_from_each_reset_through_the_feed() {
+        let mut frames = Frames::new();
+        frames
+            .app
+            .init_resource::<HeldHorizon>()
+            .add_systems(Update, hold_horizon.after(FeedApplied));
+        let mut held = |event| {
+            frames.run(vec![event]);
+            frames.app.world().resource::<HeldHorizon>().0.floor()
+        };
+        let laid_out = (0..=3).map(|floor| on_floor(floor + 1, floor)).collect();
+        assert_eq!(held(FeedEvent::Reset(laid_out)), 3);
+        assert_eq!(
+            held(FeedEvent::Upsert(vec![on_floor(10, 5)])),
+            4,
+            "a newcomer two floors up moves it"
+        );
+        let lower = vec![on_floor(1, 0), on_floor(2, 1)];
+        assert_eq!(
+            held(FeedEvent::Reset(lower)),
+            1,
+            "the next layout sets it afresh"
+        );
     }
 
     #[test]

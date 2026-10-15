@@ -9,8 +9,8 @@
 //! Each stratum is labelled with its name and what it holds; one whose objects are not
 //! collected yet says so, and nothing stands in for them.
 //!
-//! The horizon and the deck follow [`Horizon`]: set at each full layout, moved only when a
-//! newcomer comes within reach of the horizon.
+//! The horizon and the deck follow [`Horizon`]: set at each [`FullLayout`] the feed
+//! announces, moved only when a newcomer comes within reach of the horizon.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -19,12 +19,12 @@ use bevy::{
     prelude::*,
 };
 use bevy_egui::egui;
-use procscape_layout::{Horizon, Spot, Stratum};
+use procscape_layout::{Horizon, Stratum};
 
 use crate::{
     palette,
     scene::FloorBounds,
-    towers::{FeedApplied, Tower},
+    towers::{FeedApplied, FullLayout, Tower},
 };
 
 /// The neutral of objects no category classifies: the frame's labels and plates.
@@ -57,22 +57,6 @@ pub fn label(stratum: Stratum) -> String {
     text
 }
 
-/// A full layout ran, as the feed's reset says: the highest floor it put a tower on.
-#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FullLayout {
-    /// Highest floor index; 0 for a single floor or no towers.
-    pub highest: u32,
-}
-
-impl FullLayout {
-    /// The full layout that placed towers at `spots`.
-    pub fn of(spots: impl IntoIterator<Item = Spot>) -> Self {
-        Self {
-            highest: spots.into_iter().map(|s| s.floor).max().unwrap_or(0),
-        }
-    }
-}
-
 /// The horizon as held now; the frame above the ground follows it.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct HeldHorizon(pub Horizon);
@@ -85,13 +69,13 @@ struct FramePart {
     outline: bool,
 }
 
-/// Keeps the strata frame on the floor's extent and the held horizon.
+/// Keeps the strata frame on the floor's extent and the held horizon, which it takes from
+/// the [`FullLayout`]s the tower feed announces.
 pub struct StrataPlugin;
 
 impl Plugin for StrataPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<HeldHorizon>()
-            .add_message::<FullLayout>()
             .add_systems(Startup, spawn_frame)
             .add_systems(Update, (hold_horizon, fit_frame).chain().after(FeedApplied));
     }
@@ -167,7 +151,7 @@ fn spawn_frame(
 }
 
 /// Sets the horizon at each full layout and lets newcomers move it (ADR-308).
-fn hold_horizon(
+pub(crate) fn hold_horizon(
     mut layouts: MessageReader<FullLayout>,
     towers: Query<&Tower, Changed<Tower>>,
     mut held: ResMut<HeldHorizon>,
@@ -304,7 +288,7 @@ pub fn legend_rows(ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use procscape_layout::{OBJECT_BAND, Point};
+    use procscape_layout::{OBJECT_BAND, Point, Spot};
 
     fn spot(floor: u32) -> Spot {
         Spot {
@@ -331,12 +315,6 @@ mod tests {
             .map(Stratum::name)
             .collect();
         assert_eq!(empty, ["sky", "horizon", "machine", "storage", "bedrock"]);
-    }
-
-    #[test]
-    fn should_take_a_full_layouts_highest_floor() {
-        assert_eq!(FullLayout::of([spot(0), spot(4), spot(2)]).highest, 4);
-        assert_eq!(FullLayout::of([]).highest, 0);
     }
 
     /// An app with the horizon rule and a tower feed of our own.
