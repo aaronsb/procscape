@@ -175,17 +175,7 @@ impl State {
             .map(|o| (o.info.id.pid, o.info.id))
             .collect();
         let base = self.seq;
-        let mut delta = Delta {
-            seq: base + 1,
-            base,
-            captured_at_ms: now_ms(),
-            new_paths: Vec::new(),
-            added: Vec::new(),
-            info: Vec::new(),
-            stats: Vec::new(),
-            maps: Vec::new(),
-            exited: Vec::new(),
-        };
+        let mut delta = Delta::empty(base, now_ms());
         let mut seen = HashSet::with_capacity(observed.len());
         let mut maps_parsed = 0;
         for o in observed {
@@ -367,6 +357,8 @@ impl State {
             captured_at_ms: now_ms(),
             paths: self.paths.all().to_vec(),
             processes,
+            relations: Vec::new(),
+            ends: Vec::new(),
         }
     }
 }
@@ -477,17 +469,7 @@ mod tests {
     }
 
     fn empty_delta() -> Delta {
-        Delta {
-            seq: 0,
-            base: 0,
-            captured_at_ms: 0,
-            new_paths: Vec::new(),
-            added: Vec::new(),
-            info: Vec::new(),
-            stats: Vec::new(),
-            maps: Vec::new(),
-            exited: Vec::new(),
-        }
+        Delta::empty(0, 0)
     }
 
     #[test]
