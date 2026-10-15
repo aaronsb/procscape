@@ -96,6 +96,7 @@ fn should_set_the_bus_filter_only_with_a_bus_selected() {
         },
         at: Vec3::ZERO,
         chosen: false,
+        click: 1,
     }));
     assert_eq!(
         super::set_filter("dbus", &bus, &mut filter),

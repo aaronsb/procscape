@@ -26,6 +26,11 @@ pub struct BusSelection {
     /// Whether this bus was chosen, by its ends or from a list, rather than met by a click.
     /// A click on a stretch carrying several buses selects them all until one is chosen.
     pub chosen: bool,
+    /// Which selection this is: each click on a bus, and each selection by its ends, takes a
+    /// new number, while choosing from the list and following the routing keep it. What
+    /// belongs to one selection, such as the panel's filter and the side it stands on, is
+    /// kept by this number rather than by where the tie stands, which moves.
+    pub click: u32,
 }
 
 impl BusSelection {
@@ -36,6 +41,7 @@ impl BusSelection {
             key,
             at,
             chosen: false,
+            click: 0,
         }
     }
 
@@ -70,6 +76,7 @@ pub(crate) fn bus_between(
         key: line.key,
         at: lines::middle(line),
         chosen: true,
+        click: 0,
     })
 }
 

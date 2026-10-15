@@ -314,47 +314,6 @@ fn should_keep_a_second_panel_off_the_first_by_the_same_room_finding_rule() {
 }
 
 #[test]
-fn should_clear_the_bus_filter_only_when_a_different_stretch_is_clicked() {
-    use crate::{
-        routes::BusKey,
-        routes::Kind,
-        select::{BusSelection, SelectedBus},
-    };
-    let mut app = App::new();
-    app.add_plugins(MinimalPlugins)
-        .init_resource::<SelectedBus>()
-        .init_resource::<BusFilter>()
-        .add_systems(Update, clear_filter.run_if(resource_changed::<SelectedBus>));
-    let key = |b| BusKey {
-        a: ID,
-        b: ProcessId {
-            pid: b,
-            start_ticks: 1,
-        },
-        kind: Kind::Unix,
-    };
-    let select = |app: &mut App, b, at: Vec3, chosen| {
-        app.world_mut().resource_mut::<SelectedBus>().0 = Some(BusSelection {
-            key: key(b),
-            at,
-            chosen,
-        });
-        app.update();
-    };
-    let filter = |app: &App| app.world().resource::<BusFilter>().0.clone();
-    select(&mut app, 8, Vec3::ZERO, false);
-    app.world_mut().resource_mut::<BusFilter>().0 = "dbus".into();
-    select(&mut app, 9, Vec3::ZERO, true);
-    assert_eq!(filter(&app), "dbus", "a bus chosen from the list keeps it");
-    select(&mut app, 9, Vec3::X, false);
-    assert_eq!(filter(&app), "", "a click elsewhere clears it");
-    app.world_mut().resource_mut::<BusFilter>().0 = "dbus".into();
-    app.world_mut().resource_mut::<SelectedBus>().0 = None;
-    app.update();
-    assert_eq!(filter(&app), "", "and so does closing the panel");
-}
-
-#[test]
 fn should_keep_a_panel_larger_than_the_window_at_its_top_left() {
     let huge = Vec2::new(2000.0, 300.0);
     assert_eq!(

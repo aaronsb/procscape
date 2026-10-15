@@ -787,3 +787,56 @@ fn should_stay_on_a_clicked_stretch_when_the_bus_it_was_keyed_to_reroutes_away()
     assert_eq!(kept.key, key(7, 10), "the bus that is still there");
     assert!(kept.at.abs_diff_eq(clicked.at, 1e-4), "{}", kept.at);
 }
+
+fn filter(app: &App) -> String {
+    app.world()
+        .resource::<crate::inspector::BusFilter>()
+        .0
+        .clone()
+}
+
+fn set_filter(app: &mut App, text: &str) {
+    text.clone_into(
+        &mut app
+            .world_mut()
+            .resource_mut::<crate::inspector::BusFilter>()
+            .0,
+    );
+    app.update();
+}
+
+#[test]
+fn should_keep_the_bus_filter_until_another_click_however_its_bus_moves() {
+    let mut app = bus_app();
+    app.add_plugins(crate::inspector::InspectorPlugin);
+    click_shared(&mut app);
+    set_filter(&mut app, "dbus");
+    // The stretch's lanes shift by a hundredth: the tie moves with them.
+    let shifted = |b| BusLine {
+        counts: vec![2],
+        ..bus(7, b, 0.0, 0.01)
+    };
+    route(
+        &mut app,
+        vec![shifted(8), shifted(10), bus(7, 9, -3.0, 0.0)],
+    );
+    app.update();
+    assert!(selected_bus(&app).unwrap().at.z > 0.005, "the tie moved");
+    assert_eq!(filter(&app), "dbus", "the same click, its stretch moved");
+    // Choosing a bus from the list keeps the click, and so the filter.
+    app.world_mut()
+        .write_message(SelectRequest::Carried(key(7, 10)));
+    app.update();
+    assert_eq!(filter(&app), "dbus", "chosen from the list");
+    // A click elsewhere on the stretch is a new click.
+    app.world_mut()
+        .write_message(SelectRequest::At(Vec2::new(900.0, 450.0)));
+    app.update();
+    assert!(selected_bus(&app).is_some());
+    assert_eq!(filter(&app), "", "a new click");
+    set_filter(&mut app, "dbus");
+    app.world_mut()
+        .write_message(SelectRequest::Close(Panel::Bus));
+    app.update();
+    assert_eq!(filter(&app), "", "the panel closed");
+}

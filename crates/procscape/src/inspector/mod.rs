@@ -34,8 +34,8 @@ use crate::{
     palette,
     routes::BusKey,
     select::{
-        BusSelection, Focus, Panel, SelectRequest, Selected, SelectedBus, Selection, enter,
-        tower_box,
+        BusSelection, Focus, Panel, SelectRequest, Selected, SelectedBus, Selection,
+        SelectionSettled, enter, tower_box,
     },
     terminals::{Class, DrawnTerminal, DrawnTerminals},
     towers::{Extent, Tower},
@@ -82,7 +82,9 @@ impl Plugin for InspectorPlugin {
                 Update,
                 (
                     toggle_dock.run_if(not_flying).run_if(keyboard_free),
-                    clear_filter.run_if(resource_changed::<SelectedBus>),
+                    clear_filter
+                        .run_if(resource_changed::<SelectedBus>)
+                        .after(SelectionSettled),
                 ),
             )
             .add_systems(EguiPrimaryContextPass, show.in_set(InspectorPass));
@@ -273,21 +275,12 @@ fn title(subject: Subject, name: &str, pid: u32) -> String {
 }
 
 /// What the open panel is tied to, for holding its side as the camera moves: the selected
-/// process, or the point a bus was clicked at, which choosing another bus from its trunk's
-/// list keeps.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// process, or the click that selected a bus, which choosing another bus from its list and
+/// the bus moving with the routing both keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tie {
     Object(Selection),
-    Bus(Vec3),
-}
-
-impl Tie {
-    fn holds(self, other: Self) -> bool {
-        match (self, other) {
-            (Self::Bus(a), Self::Bus(b)) => a.distance(b) < 1e-3,
-            _ => self == other,
-        }
-    }
+    Bus(u32),
 }
 
 /// What the panel's body draws.
@@ -350,7 +343,7 @@ fn opened_bus(
         shown: inspected_bus(&buses.0[i], selection.at),
         title: bus::title(&panel),
         body: Body::Bus(panel),
-        tie: Tie::Bus(selection.at),
+        tie: Tie::Bus(selection.click),
     })
 }
 
@@ -381,14 +374,13 @@ fn opened(
 fn clear_filter(
     selected: Res<SelectedBus>,
     mut filter: ResMut<BusFilter>,
-    mut last: Local<Option<Vec3>>,
+    mut last: Local<Option<u32>>,
 ) {
-    let at = selected.0.map(|s| s.at);
-    let same = matches!((*last, at), (Some(a), Some(b)) if a.distance(b) < 1e-3);
-    if !same && !filter.0.is_empty() {
+    let click = selected.0.map(|s| s.click);
+    if click != *last && !filter.0.is_empty() {
         filter.0.clear();
     }
-    *last = at;
+    *last = click;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -434,7 +426,7 @@ fn show(
         } else {
             let keep = held
                 .get(&panel)
-                .filter(|(tie, _)| tie.holds(opened.tie))
+                .filter(|(tie, _)| *tie == opened.tie)
                 .map(|&(_, side)| side);
             let spot = spot_of(camera, view, sight, shown.bounds, viewport);
             let land = LAND_PT * zoom;

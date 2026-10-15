@@ -130,6 +130,11 @@ pub enum SelectRequest {
 #[derive(Component)]
 struct Outline(Handle<GizmoAsset>);
 
+/// The systems that settle each frame's selection: whatever reads the selection as settled
+/// for the frame runs after them.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SelectionSettled;
+
 /// Selection by click, `Esc` or request, and the tower's outline.
 pub struct SelectPlugin;
 
@@ -167,7 +172,8 @@ impl Plugin for SelectPlugin {
                 )
                     .chain()
                     .after(BusesRouted)
-                    .after(apply_requests),
+                    .after(apply_requests)
+                    .in_set(SelectionSettled),
             )
             .add_systems(
                 PostUpdate,
@@ -191,6 +197,7 @@ fn apply_requests(
     towers: Query<(Entity, &Tower, &Extent, &GlobalTransform)>,
     terminals: Res<DrawnTerminals>,
     buses: Res<BusLines>,
+    mut clicks: Local<u32>,
 ) {
     let standing = || -> Vec<Standing> {
         towers
@@ -208,7 +215,16 @@ fn apply_requests(
                     continue;
                 };
                 let per_px = pixel_reach(camera, view, at, ray);
-                target_at(ray, per_px, &standing(), &terminals.0, &buses.0)
+                match target_at(ray, per_px, &standing(), &terminals.0, &buses.0) {
+                    Some(Target::Bus(bus)) => {
+                        *clicks = clicks.wrapping_add(1);
+                        Some(Target::Bus(BusSelection {
+                            click: *clicks,
+                            ..bus
+                        }))
+                    }
+                    other => other,
+                }
             }
             SelectRequest::Pid(pid) => {
                 let Some((root, tower, ..)) = towers.iter().find(|(_, t, ..)| t.id.pid == pid)
@@ -236,7 +252,11 @@ fn apply_requests(
                 let Some(next) = bus_between(&buses.0, p, q, kind) else {
                     continue;
                 };
-                Some(Target::Bus(next))
+                *clicks = clicks.wrapping_add(1);
+                Some(Target::Bus(BusSelection {
+                    click: *clicks,
+                    ..next
+                }))
             }
             SelectRequest::Carried(key) => {
                 let (Some(current), Some(i)) = (selected_bus.0, buses.find(key)) else {
@@ -246,6 +266,7 @@ fn apply_requests(
                     key,
                     at: lines::nearest(&buses.0[i], current.at),
                     chosen: true,
+                    ..current
                 }))
             }
             SelectRequest::Close(panel) => {
