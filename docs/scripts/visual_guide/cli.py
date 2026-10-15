@@ -8,6 +8,7 @@ from . import drift, prose, values
 from .memory_sheets import sheet_legend, sheet_marks, sheet_towers
 from .bus_sheets import sheet_buses, sheet_direction, sheet_trunks
 from .adr_sheets import sheet_terminals as sheet_adr_303
+from .control_panel_sheet import sheet_control_panel as sheet_adr_310
 from .strata_sheet import sheet_strata
 from .inspector_sheet import sheet_inspector
 from .slots_sheet import sheet_slots
@@ -31,13 +32,20 @@ GUIDE_SHEETS = {
     "strata": sheet_strata,
     "inspector": sheet_inspector,
 }
-OTHER_SHEETS = {"adr-303": sheet_adr_303, "adr-311": sheet_slots, "adr-313": sheet_ghosts}
+OTHER_SHEETS = {
+    "adr-303": sheet_adr_303,
+    "adr-310": sheet_adr_310,
+    "adr-311": sheet_slots,
+    "adr-313": sheet_ghosts,
+}
 EVERY = {**GUIDE_SHEETS, **OTHER_SHEETS}
 
 
 def destination(name):
     if name == "adr-303":
         return ADR_DIR / "ADR-303-terminals.svg"
+    if name == "adr-310":
+        return ADR_DIR / "ADR-310-control-panel.svg"
     if name == "adr-311":
         return ADR_DIR / "ADR-311-panel-slots.svg"
     if name == "adr-313":
@@ -61,7 +69,7 @@ def check(names):
 def main():
     parser = argparse.ArgumentParser(
         prog=ENTRY, description="Draw the visual guide's sheets as SVG.",
-        epilog="With no SHEET, every guide sheet; adr-303, adr-311 and adr-313 (concept sheets) only "
+        epilog="With no SHEET, every guide sheet; adr-303, adr-310, adr-311 and adr-313 (concept sheets) only "
                "when named.")
     parser.add_argument("sheets", nargs="*", metavar="SHEET", help=", ".join(EVERY))
     parser.add_argument("--check", action="store_true",
