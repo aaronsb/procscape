@@ -417,6 +417,18 @@ fn send_all(feed: &Sender<FeedEvent>, events: impl IntoIterator<Item = FeedEvent
     })
 }
 
+/// Refuses a collector that speaks another protocol: postcard is not self-describing, so
+/// any other version's frames would decode wrongly or not at all.
+fn check_version(version: u32) -> io::Result<()> {
+    if version == PROTOCOL_VERSION {
+        Ok(())
+    } else {
+        Err(invalid(&format!(
+            "collector speaks protocol {version}, this viewer {PROTOCOL_VERSION}"
+        )))
+    }
+}
+
 /// Connects once and mirrors until the connection ends.
 fn stream(
     feed: &Sender<FeedEvent>,
@@ -439,11 +451,7 @@ fn stream(
     else {
         return Err(invalid("collector did not say hello"));
     };
-    if version != PROTOCOL_VERSION {
-        return Err(invalid(&format!(
-            "collector speaks protocol {version}, this viewer {PROTOCOL_VERSION}"
-        )));
-    }
+    check_version(version)?;
 
     let users = details::users();
     let mut mirror = Mirror::default();
@@ -622,6 +630,8 @@ mod tests {
                 record(1, None, "systemd"),
                 record(10, Some(1), "zsh"),
             ],
+            relations: Vec::new(),
+            ends: Vec::new(),
         });
         assert!(gone.is_empty());
         assert_eq!(specs.len(), 4);
@@ -724,15 +734,8 @@ mod tests {
 
         // An exited process takes its slots with it.
         mirror.apply(Delta {
-            seq: 1,
-            base: 0,
-            captured_at_ms: 0,
-            new_paths: Vec::new(),
-            added: Vec::new(),
-            info: Vec::new(),
-            stats: Vec::new(),
-            maps: Vec::new(),
             exited: vec![pid(2)],
+            ..Delta::empty(0, 0)
         });
         assert!(mirror.layouts.is_empty());
     }
@@ -770,6 +773,8 @@ mod tests {
             captured_at_ms: 0,
             paths: Vec::new(),
             processes: vec![kept],
+            relations: Vec::new(),
+            ends: Vec::new(),
         });
         let mut ids: Vec<ProcessId> = mirror.layouts.keys().copied().collect();
         ids.sort_unstable();
@@ -811,15 +816,8 @@ mod tests {
 
         // One agetty exits: the family falls below three and goes.
         mirror.apply(Delta {
-            seq: 1,
-            base: 0,
-            captured_at_ms: 0,
-            new_paths: Vec::new(),
-            added: Vec::new(),
-            info: Vec::new(),
-            stats: Vec::new(),
-            maps: Vec::new(),
             exited: vec![pid(12)],
+            ..Delta::empty(0, 0)
         });
         let [_, families, shaded] = mirror.layers_changed();
         assert!(matches!(families, Some(FeedEvent::Families(ref f)) if f.is_empty()));
@@ -831,18 +829,53 @@ mod tests {
         assert_eq!(ids, [(pid(10), 0.0)]);
     }
 
+    #[test]
+    fn should_accept_protocol_3_and_refuse_2() {
+        assert!(check_version(3).is_ok());
+        assert!(check_version(2).is_err());
+    }
+
+    /// Relations and ends travel in protocol 3; this viewer decodes them and draws nothing
+    /// from them yet, so a delta carrying them applies like any other.
+    #[test]
+    fn should_decode_and_ignore_relations_and_ends() {
+        use procscape_protocol::{Ends, Relation, RelationKind};
+        let mut mirror = Mirror::default();
+        mirror.processes.insert(pid(1), record(1, None, "systemd"));
+        mirror.relayout();
+        let relation = Relation {
+            a: pid(1),
+            b: pid(2),
+            kind: RelationKind::Pipe,
+            count: 1,
+            candidate: false,
+        };
+        let frame = ServerFrame::Delta(Delta {
+            added: vec![record(2, Some(1), "cat")],
+            relations: vec![relation],
+            relations_ended: vec![relation.key()],
+            ends: vec![(pid(2), Ends::not_yet_read())],
+            ..Delta::empty(0, 0)
+        });
+        let mut bytes = Vec::new();
+        framing::write_frame(&mut bytes, &frame, &mut Vec::new()).unwrap();
+        let ServerFrame::Delta(delta) =
+            framing::read_frame(&mut bytes.as_slice(), &mut Vec::new(), MAX_FRAME).unwrap()
+        else {
+            panic!("a delta decodes as a delta");
+        };
+        let applied = mirror.apply(delta);
+        assert!(applied.fits);
+        assert_eq!(applied.added, [pid(2)]);
+        assert_eq!(mirror.seq, 1);
+    }
+
     /// A delta adding these processes and changing no map.
     fn arrivals(records: Vec<ProcessRecord>, maps: Vec<(ProcessId, MapChange)>) -> Delta {
         Delta {
-            seq: 1,
-            base: 0,
-            captured_at_ms: 0,
-            new_paths: Vec::new(),
             added: records,
-            info: Vec::new(),
-            stats: Vec::new(),
             maps,
-            exited: Vec::new(),
+            ..Delta::empty(0, 0)
         }
     }
 
