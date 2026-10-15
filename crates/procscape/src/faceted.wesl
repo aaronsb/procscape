@@ -6,8 +6,8 @@
 // edge and bit 25 the top edge of side faces, for stripes stacked inside one card; bits 26-28
 // pick a pattern (faceted.rs `Pattern`).
 //
-// A pattern marks memory worth singling out. It is drawn in world units on the plane of each
-// face, so a stretched box shows the same density as any other, in its own ink from outside
+// A box's pattern marks memory worth singling out. It is drawn in world units on the plane of
+// each face, so a stretched box shows the same density as any other, in its own ink from outside
 // the card colors' families so it reads from afar (faceted.rs `Pattern::ink`). It is
 // antialiased, and fades to the plain color once one repeat spans only a few pixels.
 //
@@ -16,7 +16,7 @@
 // A mesh with a second UV channel (a bus) carries in its x how many buses the face holds;
 // a trunk's wide faces are ruled into that many lanes with lines like its edges. Its y is
 // the distance along the band in band widths: a single band's pattern runs along it, one
-// repeat across its width. The buses sharing a trunk each sweep its faces, counting their
+// repeat across its width, centred on its centre line. The buses sharing a trunk each sweep its faces, counting their
 // distance from different starts, so a trunk's pattern is anchored to the world instead,
 // as a box's is, and every copy draws it alike. Either way it is inked in a lighter tone of
 // the bus's own color. Narrow faces and caps carry zero lanes and no pattern.
@@ -80,8 +80,8 @@ fn band(t: f32, half: f32, aa: f32) -> f32 {
     return 1.0 - smoothstep(half - aa, half + aa, d);
 }
 
-// How much of this point the pattern covers, at `q` in repeats on the face plane, which
-// changes by `fw` per pixel. Derivatives are taken by the caller, outside this branch, since
+// How much of this point the pattern covers, at `q` in repeats on the face plane or, on a
+// single band, across and along it; `q` changes by `fw` per pixel. Derivatives are taken by the caller, outside this branch, since
 // a pattern is chosen per instance.
 fn pattern_coverage(kind: u32, q: vec2<f32>, fw: vec2<f32>) -> f32 {
     let aa = max(0.5 * (fw.x + fw.y), 1e-5);
@@ -168,7 +168,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var q = face_plane(in.world_position.xyz - centre, in.world_normal) / PERIOD;
     var patterned = 1.0;
     @if(VERTEX_UVS_B) {
-        q = select(q, vec2<f32>(in.uv.x, in.uv_b.y), lanes < 1.5);
+        q = select(q, vec2<f32>(in.uv.x - 0.5, in.uv_b.y), lanes < 1.5);
         patterned = select(0.0, 1.0, lanes > 0.5);
     }
     let fw = fwidth(q);

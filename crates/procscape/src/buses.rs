@@ -175,7 +175,15 @@ fn follow(
 mod tests {
     use super::*;
     use crate::{demo, sweep};
+
     use procscape_layout::Placement;
+
+    #[test]
+    fn should_tint_pattern_ink_as_the_shader_does() {
+        let shader = include_str!("faceted.wesl");
+        let line = format!("const BUS_TINT: f32 = {TINT};");
+        assert!(shader.contains(&line), "faceted.wesl lacks {line:?}");
+    }
 
     /// The demo's scene as routing sees it, every tower a nominal size.
     fn demo_scene() -> (

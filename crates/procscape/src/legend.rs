@@ -1,5 +1,5 @@
-//! The legend (SPEC §6, §15): category swatches and the memory role colors, in a small
-//! translucent panel at the bottom left.
+//! The legend (SPEC §6, §9, §15): category swatches, the memory role colors and marks, and
+//! the bus kinds, in a small translucent panel at the bottom left.
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};

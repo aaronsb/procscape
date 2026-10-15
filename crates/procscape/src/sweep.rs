@@ -8,7 +8,8 @@
 //! second UV channel carries, on the wide faces, how many buses the band holds, which the
 //! shader rules them into, and the distance along the band in band widths, which the shader
 //! lays a single band's pattern along; the narrow faces and caps carry no lanes and no
-//! pattern.
+//! pattern. The distance is measured on the centreline, so a pattern is squeezed on the
+//! inside of a bend and stretched on the outside.
 
 use bevy::math::Vec3;
 
@@ -23,8 +24,8 @@ pub struct MeshData {
     pub normals: Vec<[f32; 3]>,
     /// Vertex UVs (see the module docs).
     pub uvs: Vec<[f32; 2]>,
-    /// Second UVs: the lanes to rule across a wide face (zero elsewhere), then the
-    /// distance along the band in band widths.
+    /// Second UVs: the lanes to rule across a wide face, then the distance along the band
+    /// in band widths; narrow faces and caps carry zero lanes, and caps no distance.
     pub lanes: Vec<[f32; 2]>,
     /// Triangle indices.
     pub indices: Vec<u32>,
@@ -400,22 +401,54 @@ mod tests {
             s.windows(2).all(|w| w[1].along > w[0].along),
             "rises through every bend and taper: {s:?}"
         );
-        // The last straight is a single band: one band width per band width travelled.
-        let (a, b) = (s[s.len() - 2], s[s.len() - 1]);
-        let travelled = (b.along - a.along) * BAND_WIDTH;
-        assert!((travelled - a.at.distance(b.at)).abs() < 1e-4);
+        // Each straight counts one per its own width travelled: the trunk's first, the
+        // single band's last.
+        let step = |a: Sample, b: Sample| (b.along - a.along, a.at.distance(b.at));
+        let (along, run) = step(s[0], s[1]);
+        assert!((along * trunk_width(8) - run).abs() < 1e-4, "{along} {run}");
+        let (along, run) = step(s[s.len() - 2], s[s.len() - 1]);
+        assert!((along * BAND_WIDTH - run).abs() < 1e-4, "{along} {run}");
         let mut mesh = MeshData::default();
         mesh.sweep(&points, &[8, 8, 1], &[]);
-        let wide: Vec<_> = mesh.lanes.iter().filter(|l| l[0] > 0.5).collect();
         let end = s[s.len() - 1].along;
         assert!(
-            wide.iter().any(|l| (l[1] - end).abs() < 1e-4),
+            mesh.lanes
+                .iter()
+                .any(|l| l[0] > 0.5 && (l[1] - end).abs() < 1e-4),
             "wide faces carry it"
         );
-        assert!(
-            mesh.lanes.iter().filter(|l| l[0] < 0.5).count() == mesh.lanes.len() - wide.len(),
-            "narrow faces and caps carry no lanes, so no pattern"
+    }
+
+    #[test]
+    fn should_count_a_straight_taper_by_its_mean_width() {
+        let points = [
+            Vec3::ZERO,
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(4.0, 0.0, 0.0),
+        ];
+        let s = samples(&points, &[8, 1], &[]);
+        let (a, b) = (s[1], s[2]);
+        let expected = a.at.distance(b.at) * 2.0 / (trunk_width(8) + BAND_WIDTH);
+        assert!((b.along - a.along - expected).abs() < 1e-5, "{s:?}");
+    }
+
+    #[test]
+    fn should_give_lanes_to_wide_faces_only_so_narrow_faces_and_caps_go_unpatterned() {
+        let mut mesh = MeshData::default();
+        mesh.sweep(
+            &[
+                Vec3::ZERO,
+                Vec3::new(3.0, 0.0, 0.0),
+                Vec3::new(3.0, 0.0, 3.0),
+            ],
+            &[1, 1],
+            &[],
         );
+        // Wide faces hold v at 0.5; narrow faces hold u at 0.5; caps sit at the corners.
+        for (uv, l) in mesh.uvs.iter().zip(&mesh.lanes) {
+            let wide = (uv[1] - 0.5).abs() < 1e-6;
+            assert_eq!(l[0] > 0.5, wide, "{uv:?} {l:?}");
+        }
     }
 
     #[test]
