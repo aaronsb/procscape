@@ -1,0 +1,181 @@
+---
+contract: adr/v1
+kind: decision
+verb: add
+capability: interaction
+basis:
+  - operator: aaronsb
+    level: guided
+    said: "we should add a toggle for hulls too"
+    via: "session message while inspecting make preview on a live collector, 2026-10-15, as recorded in issue #70 (https://github.com/aaronsb/procscape/issues/70)"
+  - operator: aaronsb
+    level: directed
+    said: "before just 'adding a toggle' lets plan out control panel for things - might have collapsable window shades or something for future items"
+    via: "session message while inspecting make preview on a live collector, 2026-10-15, the reply to the agent's plan to add a hull toggle"
+  - operator: aaronsb
+    level: directed
+    said: "Legend becomes the panel (Recommended)"
+    via: "the operator's choice in a session question on where the controls live, 2026-10-15, over 'Separate panel, legend stays' and 'Right-edge dock with inspector'. The option's label and description were written by the agent: one left-edge panel of window shades; the legend's groups become shades whose rows are live toggles (realising ADR-304's legend filters, draft PR #62); Layers, Routing and View shades alongside; the panel collapses to a thin strip"
+  - operator: aaronsb
+    level: directed
+    said: "Persist to a config file (Recommended)"
+    via: "the operator's choice in a session question on persistence, 2026-10-15, over 'Reset each run'. The option's label and description were written by the agent: saved under the user's config directory on change; the dev socket can still override for headless runs"
+  - operator: aaronsb
+    level: directed
+    said: "Layers, Legend filters, Routing, View"
+    via: "the operator's choice of all four options in a multi-select session question on the first slice's shades, 2026-10-15. The option labels and descriptions were written by the agent: Layers shows and hides buses, hulls, terminals, labels, slabs and the strata frame; Legend filters make the category, bus kind and stratum rows hide and show what they name; Routing holds the trunk threshold and the bundling switch; View holds fly mode, rearrange, camera reset and the inspector dock, with their keys shown"
+  - upstream: "ADR-304, 'The landscape's height orders objects from data at rest below to the network above' (status proposed; draft PR #62, https://github.com/aaronsb/procscape/pull/62, branch adr/landscape-strata, not on main): its consequences give the legend a Strata group, 'one row per stratum, each a live filter that hides or shows its stratum (ADR-306's legend rule)'"
+  - upstream: "ADR-306, 'Graphics style of the knowledge-graph-system web front end' (draft PR #62, https://github.com/aaronsb/procscape/pull/62, branch adr/landscape-strata, not on main), section 5: 'The legend is a live filter: collapsible sections, colour swatches or a gradient bar, and edge categories as checkboxes that hide their edges'"
+  - evidence: "GitHub issue #69 (open): the inspector's following panel, standing at the window edge for an object out of view, can sit over the legend; the fix it names is to pass the legend's screen rect to the inspector's placement as an area to keep clear"
+  - evidence: "Reading of the viewer on main at 31c9b45: legend.rs draws a static two-column egui area anchored at the bottom left, interactable so a click on it selects nothing, with the groups Processes and Strata, then Memory, Marked, Buses and Terminals; the viewer's controls are keys (F fly and Esc in camera.rs, R rearrange in link.rs, I dock in inspector/mod.rs, Esc clear in select.rs), the --trunk-at flag, and the dev socket's commands (trunks, fly, rearrange, select), which exist only in builds with the dev feature; buses.rs draws the bands of each kind and category as one mesh and keeps the last routing pass in Routed; hulls.rs draws a hull per family cluster with no way to hide it; the procscape crate depends on bevy, bevy_egui, clap and the two workspace crates, so serde and toml are not direct dependencies, though both are compiled into it through bevy (toml 1.1.8 through wesl); no code reads a config directory"
+  - precedent: ADR-308
+  - precedent: ADR-309
+amends:
+  - ADR-308#decision
+observable:
+  - "see: procscape --demo opens with one panel at the window's top left, its Layers and Processes shades open and Buses, Terminals, Memory, Strata, Routing and View closed; no legend stands at the bottom left"
+  - "see: H, or the Hulls row, hides every hull and its label and shows them again unchanged, in orbit and while flying"
+  - "see: turning off the network row hides the network towers, their labels, terminals and hulls, and every bus with an end at one of them; nothing else moves; the Processes header reads '1 hidden', and the closed shade still says so"
+  - "see: N folds the panel to a strip at the left edge marked as hiding something while any filter hides anything; N again opens it as it was"
+  - "see: a selected tower's panel, sent to the window's left edge by turning the camera away, stands clear of the control panel"
+  - "see: quitting and starting again restores every toggle, the open shades, the trunk threshold and the dock; the camera starts from the layout's fit"
+  - "run: procscape dev control layers.hulls off, then procscape dev control layers.hulls, which replies off; the saved file is unchanged"
+  - "run: cargo test -p procscape controls, for every id's parse and format, the file read and written, a malformed file left as it is, and dev-socket changes kept out of the file; panel, for the panel's measured rect reserved and the inspector placed clear of it; visibility, for the cascade from a hidden category to its buses, terminals, hulls and labels, and for hidden objects left out of picking"
+  - "run: docs/scripts/visual-guide --check, with ADR-310's concept sheet"
+agent:
+  name: claude
+  model: claude-opus-5-5
+status: proposed
+date: 2026-10-15
+deciders:
+  - aaronsb
+related: []
+---
+
+# ADR-310: One control panel of window shades: the legend's rows become toggles, each control one state with three routes in
+
+## Summary
+
+- **Decided:** The viewer gets one control surface: a panel at the window's left edge that takes the legend's place. It is a stack of window shades, collapsible sections each with its own open or closed state, and the whole panel folds to a thin strip. The legend's groups become shades, and every row that names a class of drawn objects (a process category, a bus kind, a terminal class, a stratum) hides and shows what it names. Layers, Routing and View shades sit beside them. Every control is one piece of state with three routes in: its row in the panel, its key where it has one (shown beside the row), and one dev-socket command, `control <id> [<value>]`, so headless runs and tests drive the same state. An object shows only while every control that names it says show. A hidden process category takes its towers' labels, terminals, hulls and every bus touching them with it, so no line ends in empty space. Hiding never moves anything: hidden objects keep updating and come back current. The panel's state is saved to `$XDG_CONFIG_HOME/procscape/viewer.toml` when it changes; the camera is not saved.
+- **Trades away:** A strip of the window's left edge, up to 224 pt of it while the panel is open. A filter left on is saved, so a later run can start with things hidden; the panel says how many in every shade's header and on the strip. Turning a category off also hides buses that run to it from categories still shown. Persistence needs `toml` and `serde` as new direct dependencies of the viewer, though both are already compiled into it through Bevy.
+- **One-way?** No. An egui panel, Bevy resources and a small config file, with no wire or layout state; reversible in one session. Once people have saved files, the file's keys become a small compatibility surface. Ignoring unknown keys and defaulting missing ones keeps that cheap.
+- **Probes:** *Confident (panel):* you chose for the legend to become the panel. The left edge now holds one panel of sections you can open and close: the legend's rows double as on and off switches, Layers, Routing and View sit beside them, each switch shows its key where it has one, and the whole panel folds to a thin strip. Is that the panel you had in mind? *Not confident (cascade):* turning off a process category hides its towers and also every bus that touches them, including buses from categories still shown, so no line runs to an empty spot. Would you rather those buses stay, ending where the hidden towers stand, so you can still see what connects to that category?
+- **Inversion:** Between controls that live only in keys and flags (nothing on screen, but nothing to learn from either) and a settings window apart from the scene (easy to find, but a second list naming what the legend already names). The answer makes the legend itself the control surface. The names you read are the switches you press.
+
+## Context
+
+The viewer's controls are keys nobody can see (F, R, I, Esc), a command-line flag for the trunk threshold, and dev-socket commands that exist only in development builds. The legend at the bottom left names every category, bus kind, terminal class and stratum, but none of its rows does anything. ADR-308 left the legend's live filters "for an interaction decision", and ADR-304, proposed in draft PR #62, asks for them. ADR-306 there, the style of the knowledge-graph front end this project borrows from, makes the legend a live filter with collapsible sections. A request for one more toggle, to hide the family hulls that cover towers on a dense machine, raised the general question: where controls live, how they reach headless runs and tests, and whether they last between runs. The inspector's following panel can also stand over the legend (#69), so the two panels need a rule for sharing the screen.
+
+## Decision
+
+1. **One panel, in the legend's place.** The legend becomes the control panel: one egui area at the window's top left, 12 px in, one column 224 pt wide. It grows downward as shades open, up to the window's height less 24 px, and scrolls inside past that. Its header reads Controls, with the button and key that fold it. Folded, it is a strip 24 pt wide down the left edge, 12 px in, holding the button and key that open it, and a mark while any filter hides anything. The panel takes the pointer as the legend did: a click on it selects nothing, a scroll over it scrolls the panel, and a drag that starts on it is the panel's.
+
+2. **Shades.** A shade is a titled section that opens and closes on its header. Its header always shows how many of its rows hide something ("2 hidden"), open or closed, and a filter shade's header has an *all* button that shows every row again. Top to bottom, with what each holds and whether it starts open:
+
+   | Shade | Holds | Starts |
+   |---|---|---|
+   | Layers | whole layers on and off: buses, hulls (`H`), terminals, labels, slabs, the strata frame | open |
+   | Processes | the categories, each row a filter | open |
+   | Buses | the bus kinds, each row a filter; the direction marks and the inferred row, which describe | closed |
+   | Terminals | the terminal classes, each row a filter; the off-host count | closed |
+   | Memory | the memory roles and the marks, which describe | closed |
+   | Strata | the strata, each row a filter but the ground's (decision 5) | closed |
+   | Routing | Trunks at: the trunk threshold, a number of 2 or more, or off | closed |
+   | View | the actions and their keys: Fly (`F`), Rearrange (`R`), Fit all (`Home`), Dock inspector (`I`), Clear selection (`Esc`), Fold panel (`N`) | closed |
+
+3. **Rows that filter and rows that describe.** A row filters when it names a class of objects the viewer draws. A click on it hides that class and a second click shows it again. A hidden row keeps its place, its check box empties, and its swatch and name fade, so the legend still reads as a legend. A row describes when it names a colour or mark within an object (a memory role, a mark, a direction mark) or a count (off host). Such rows have no check box, since hiding them would hollow out an object rather than hide one. A family that brings new objects brings its rows under this same rule.
+
+4. **One state, three routes in.** Each control is a value in a Bevy resource owned by what it governs: the layers and filters in their own resources, the trunk threshold in `BusStyle` as now, the dock in the inspector's `Docked` as now, and the panel's own state (folded, each shade open or closed) in the panel's. The drawing modules read their resource and know nothing of the panel. One registry names every control by an id, `<shade>.<row>`, each part being the name as the panel shows it in lower case with every other run of characters replaced by a hyphen: `layers.hulls`, `processes.shell-dev`, `buses.network-socket`, `terminals.peer-unseen`, `strata.machine`, `routing.trunks-at`, `view.dock-inspector`. The panel's own state is `panel` (open or folded) and `shade.<shade>` (open or closed). Three routes reach the same value:
+   - **The panel:** the control's row.
+   - **A key, where it has one,** shown at the right of its row: `H` hulls, `N` the panel, `Home` fit all, and `F`, `R`, `I` and `Esc` as before. New keys are given only where a control is used often enough to earn one. A key does nothing while egui takes the keyboard. `H` and `N` act while flying as well, since they need no pointer and hiding hulls matters most when flying low through them. `I` keeps ADR-309's rule.
+   - **The dev socket:** `control` replies with every id and its value; `control <id>` replies with one; `control <id> <value>` sets it. Values are `on` or `off` for a filter or layer, `open`, `closed` or `folded` for the panel and its shades, and a number or `off` for `routing.trunks-at`. Actions keep their own verbs (`fly`, `rearrange`, `select none`), and fit all gains `fit`. `trunks <n>|off` stays as another name for `control routing.trunks-at`. An unknown id or value gets an error naming the ids or values allowed. The dev socket exists only in builds with the `dev` feature, so a release build has the first two routes.
+
+5. **What hiding means.**
+   - **Composition.** An object shows only while every control naming it says show. A bus shows while the Buses layer, its kind's row and the categories of both its ends are on. A row under a layer that is off keeps its own state and shows dimmed, so turning the layer on again restores each row as it was. Search by pid or name (SPEC §15), when built, filters in the same way.
+   - **A hidden category hides what belongs to its processes.** That is their towers, their labels, their terminals, the hulls of their families (a family shares one category), and every bus with an end at one of their towers. A bus or terminal standing beside a tower that is not there would point at nothing, which the landscape's honesty rule forbids (ADR-308 decision 7).
+   - **Strata.** A stratum's row hides its level as drawn (plate, outline and label) and, as families arrive, the objects standing in it. The ground's row is not a toggle: the Processes rows filter the ground's objects, and the floor is what every other level is read against.
+   - **Hiding never moves anything.** Hidden objects keep their places in the layout and their routes. The floor's extent, the held horizon and the routing are computed over everything, so turning a filter off or on moves nothing else.
+   - **Hidden objects keep updating.** They take every change from the feed, so they come back current, not as they were when hidden. Entities are hidden through `Visibility` and stay alive. An entity spawned under a hiding control spawns hidden. Buses, merged into one mesh per kind and category, are re-meshed from the last routing pass (`Routed`) without routing again, leaving out the strands a control hides.
+   - **Hidden objects can't be picked or labelled.** A click passes through them to what stands behind. The label pass skips them, and `select <pid>` on one replies with an error naming the control that hides it.
+   - **A selection that gets hidden is cleared,** as `Esc` clears it, and its panel closes. A panel tied by its hairline to something no longer drawn would point at nothing.
+
+6. **Persistence.**
+   - **What is saved:** whether the panel is folded, each shade open or closed, every layer and filter, the trunk threshold and the inspector's dock. The camera, fly mode and the selection are not: a camera saved against one run's layout lands nowhere useful in the next, and the layout's fit already frames the scene.
+   - **Where:** `$XDG_CONFIG_HOME/procscape/viewer.toml`, or `$HOME/.config/procscape/viewer.toml` when that variable is unset, or the path in `$PROCSCAPE_CONFIG`, which tests use.
+   - **The format** is TOML, one table per shade and one key per row, named as in the ids:
+
+     ```toml
+     [panel]
+     folded = false
+
+     [shades]
+     layers = "open"
+     processes = "open"
+
+     [layers]
+     hulls = false
+
+     [processes]
+     kernel-core = false
+
+     [routing]
+     trunks-at = 8
+     ```
+
+     A missing key takes its default, and an unknown key is ignored with a warning, so a row renamed or added never hides anything new.
+   - **Writing:** the file is written 1 s after the last change and at exit, through a temporary file renamed into place. A file that cannot be read is logged and left as it is, and the run starts from the defaults without writing, so a mistake in a hand edit is not overwritten.
+   - **What writes:** the file holds what the panel and the keys last set. A change from the dev socket, or from `--trunk-at`, applies to the run but not to the file: the file keeps the values the panel and keys last gave those controls, so a scripted capture never rewrites the user's choices. A headless run reads the file only when `$PROCSCAPE_CONFIG` names one, and never writes it, so captures start from the defaults or from a named file.
+
+7. **Sharing the screen.** Each frame the panel publishes the rectangle egui measured for it, open or folded, as an area reserved on screen. The inspector's panel keeps off reserved areas as it keeps off its object (ADR-309 decision 4). For an object out of view, the window's edge on a reserved area's side is that area's edge: the panel stands beside the area, its arrowhead at the area's edge, and slides along it as it would along the window's. This settles #69. Labels are not drawn under a reserved area, as they give way to the inspector's panel. The control panel is drawn first, then the inspector, then labels. Stratum labels keep ADR-308's 12 px from every edge and also keep off the reserved area. This replaces the bottom-left legend that ADR-308 decision 5 relied on.
+
+8. **Reserved, not built.** Nothing is drawn for a shade or row until what it controls exists (ADR-304 decision 8 in draft PR #62: nothing drawn for decoration). These names and places are held:
+   - **Collector**, above Layers: the link, the last scan and the collector's limits.
+   - **One shade per new family** (endpoints, devices, filesystems and the like), between Memory and Strata, in their strata's order from the sky down.
+   - **Bundled routes**, a switch in Routing, with the bundled-routing work in progress on its own branch.
+   - **Activity** and **Capture**, after View, for the activity probes and the capture journal.
+   - **Search**, at the top of the panel, under its header.
+
+9. **Cost.** A toggle changes a resource. Visibility is applied only when a control or the set of entities changes. A toggle that touches buses re-meshes them from the last routing pass, the sweep's share of a pass and not the routing's. The panel is a fixed amount of egui work each frame, within SPEC §4's exception for egui.
+
+10. **The concept sheet.** ![ADR-310 concept sheet: the control panel open with Layers and Processes shades expanded and the rest closed, the Buses, Routing and View shades opened alone, the panel folded to a strip, and one control's three routes in](figures/ADR-310-control-panel.svg)
+
+### Implementation guidance
+
+The panel replaces `legend.rs` as a module of its own (`panel/`), and the legend's row painters move into it unchanged. The registry and the file live apart from the panel (`controls/`: ids and values, parse and format; `controls/file.rs`: read, debounce, write), so the dev socket, the keys and the tests use the registry without the panel. Applying visibility is one small system per kind of object, each reading its own resource, so a new family adds a system and a resource without touching the others. Each file stays well under 500 lines.
+
+## Consequences
+
+### Positive
+
+- Every control can be seen, named and reached three ways, and a test drives exactly what a click does.
+- The legend's names and the switches are one list, so a reader learns one vocabulary and the dev socket's ids read the same.
+- Hiding is honest: nothing points at what is not drawn, nothing moves when a filter changes, and the panel always says how much is hidden.
+- New families, the collector's status and capture each have a place to land without another decision on where controls go.
+- The inspector and the panel share the screen by one rule, which settles #69.
+
+### Negative
+
+- The panel covers up to 224 pt of the window's left edge while open; folding it gives that back.
+- A saved filter can surprise a later run; the counts on the headers and the strip are the only reminder.
+- Hiding a category hides buses from categories still shown. A reader who wants to see what runs into a category must leave it on.
+- The procscape crate gains two direct dependencies, `toml` and `serde`. Both are already compiled into it through Bevy (toml 1.1.8 through wesl, serde through several crates), so no new crate enters `Cargo.lock`. They become ours to keep current, and they must be agreed before they are added.
+- A toggle that touches buses costs a re-mesh, tens of milliseconds on a busy desktop.
+
+### Neutral
+
+- ADR-308 decision 6 is amended: the strata rows become filters, and the legend's place at the bottom left is the panel's at the top left. Decision 5's stratum labels keep off the panel's reserved area.
+- SPEC §15's interaction list gains the panel, `N`, `H` and `Home` for fit all. Its Memory legend paragraph describes the panel's shades. The visual guide's legend sheet becomes the panel's.
+- Issue #70's hull toggle is the Layers shade's Hulls row and `H`. That issue asked for a key that does nothing while flying; `H` acts while flying (decision 4).
+
+## Alternatives Considered
+
+- **A separate panel, the legend left as it is.** Kept the legend's look, but two lists would name the same categories, one to read and one to press, and a reader would toggle in one and look for the result in the other. The operator chose the legend as the panel.
+- **A dock on the right edge with the inspector.** One side would carry both the controls and the docked inspector, so each would push the other down; the left edge was free.
+- **Keys and flags only, adding `H`.** The least work, but thirteen categories, four bus kinds and six strata cannot each have a key, and a key cannot be seen.
+- **A hidden category hides only its towers.** Simpler, and it shows what connects to the category, but buses and terminals would run to empty floor. Kept as the probe, since a reader tracing connections may prefer it.
+- **Dimming instead of hiding.** Keeps context, but does not clear the clutter, which is why a hull toggle was asked for. It could become a second mode of the same rows later.
+- **Resetting each run.** No surprises at start, but every session would begin by switching the same things off again. The operator chose a file.
+- **Saving the camera.** A view saved against one run's layout points at nothing useful when the layout differs, as it does on each machine and after Rearrange.
+- **Saving changes from the dev socket.** Scripted captures and tests would rewrite the user's choices.
+- **A hand-written flat file with no new dependency.** Viable, and the fallback if the dependencies are declined. It reads only the flat subset it writes, so a hand edit using any other TOML form would be refused.
+- **RON or Bevy's reflection for the file.** RON is in the build too, but fewer people can edit it by hand, and reflection would tie the file to the resources' Rust shapes.
