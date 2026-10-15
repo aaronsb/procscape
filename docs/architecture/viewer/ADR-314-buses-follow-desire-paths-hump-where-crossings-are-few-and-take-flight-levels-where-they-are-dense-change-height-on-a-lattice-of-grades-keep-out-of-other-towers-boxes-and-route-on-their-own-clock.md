@@ -301,4 +301,4 @@ Reversible. Routes are viewer geometry held in memory, rebuilt on every pass, an
 
 ## Revisions
 
-- 2026-10-15, at acceptance, on the operator's words under `considered`: decisions 1 to 5 are accepted, as built behind `bundling` and `levels`. Decision 6 stays as its heading says, proposed and not built, until its prototype meets the measure under `observable`. `levels auto` stays not built. Accepting the record builds neither.
+- 2026-10-15, at acceptance: the operator accepted the record ("Id say accept", then "All on the reading list", under `considered`). The split between decisions 1 to 5 and decision 6 is the record's own. Decisions 1 to 5 are accepted as written. Their prototype is built behind `bundling on|off` and `levels on|off`. Decision 2's `levels auto`, the default it decides, is accepted but not built. Decision 6 stays proposed and not built until its prototype meets the bar in its "Earning it" paragraph: riser overlaps at most 34 on the live capture, 0 on the demo and dense fixtures, 0 box hits on all three, within decision 5's latency budget.
