@@ -123,12 +123,20 @@ pub(super) fn swing(strand: &Strand, run: &Run, x: f32, reach: f32) -> Option<(f
         })
 }
 
+/// A hop's span, the strand of the run it crosses, and the crossing's distance along that
+/// strand.
+type Crossed = (Span, usize, f32);
+
 /// Raises each run along z over every run along x it crosses on the same plane, with a
 /// sloped hop either side, high enough to clear both bands; hops close together merge. A
-/// crossed run that turns nearby swings its bend outside its line, and the hop covers it.
-pub(super) fn hump(strands: &mut [Strand]) {
+/// crossed run that turns nearby swings its bend outside its line, and the hop covers it;
+/// a crossed run already raised there, by a hop of its own climbing through its turn, is
+/// cleared by that much more. Returns how many crossings it raised.
+pub(super) fn hump(strands: &mut [Strand]) -> usize {
     let runs = runs(strands);
-    let mut raised: HashMap<(usize, usize), Vec<Span>> = HashMap::new();
+    // Each z run's spans, with the run each crosses: its strand, and the crossing's
+    // distance along that strand.
+    let mut raised: HashMap<(usize, usize), Vec<Crossed>> = HashMap::new();
     for z in runs.iter().filter(|r| !r.along_x) {
         for x in runs.iter().filter(|r| r.along_x) {
             if x.strand != z.strand
@@ -148,12 +156,18 @@ pub(super) fn hump(strands: &mut [Strand]) {
                         lo -= radius;
                     }
                 }
-                raised.entry((z.strand, z.from)).or_default().push(Span {
-                    lo,
-                    hi,
-                    rise: (x.height + z.height) * 0.5 + CLEAR,
-                    ramp: RAMP,
-                });
+                let xp = &strands[x.strand].points;
+                let x_along = arc_length(xp, x.from) + (z.at - xp[x.from].x).abs();
+                raised.entry((z.strand, z.from)).or_default().push((
+                    Span {
+                        lo,
+                        hi,
+                        rise: (x.height + z.height) * 0.5 + CLEAR,
+                        ramp: RAMP,
+                    },
+                    x.strand,
+                    x_along,
+                ));
             }
         }
     }
@@ -164,25 +178,55 @@ pub(super) fn hump(strands: &mut [Strand]) {
         .collect();
     // Each strand's raised spans, as distances along the whole strand, so a hop near a
     // corner may begin before it and climb through the turn.
-    let mut per_strand: HashMap<usize, Vec<Span>> = HashMap::new();
+    let mut per_strand: HashMap<usize, Vec<Crossed>> = HashMap::new();
     for ((s, from), spans) in raised {
         let run = by_start[&(s, from)];
         let p = &strands[s].points;
         let start = arc_length(p, from);
         let dir = (p[run.to].z - p[from].z).signum();
         let along = |z: f32| start + (z - p[from].z) * dir;
-        for sp in spans {
+        for (sp, crossed, at) in spans {
             let (a, b) = (along(sp.lo), along(sp.hi));
-            per_strand.entry(s).or_default().push(Span {
-                lo: a.min(b),
-                hi: a.max(b),
-                ..sp
-            });
+            per_strand.entry(s).or_default().push((
+                Span {
+                    lo: a.min(b),
+                    hi: a.max(b),
+                    ..sp
+                },
+                crossed,
+                at,
+            ));
         }
     }
+    // How high a strand's own hops may lift it at a distance along it, at most: a hop near a
+    // turn climbs through it, so the run after the turn can be raised where another crosses.
+    let lifted = |s: usize, t: f32| {
+        per_strand.get(&s).map_or(0.0, |spans| {
+            spans
+                .iter()
+                .filter(|(sp, _, _)| t >= sp.lo - RAMP && t <= sp.hi + RAMP)
+                .map(|(sp, _, _)| sp.rise)
+                .fold(0.0, f32::max)
+        })
+    };
+    let per_strand: HashMap<usize, Vec<Span>> = per_strand
+        .iter()
+        .map(|(&s, spans)| {
+            let spans = spans
+                .iter()
+                .map(|&(sp, crossed, at)| Span {
+                    rise: sp.rise + lifted(crossed, at),
+                    ..sp
+                })
+                .collect();
+            (s, spans)
+        })
+        .collect();
+    let crossings = per_strand.values().map(Vec::len).sum();
     for (s, spans) in per_strand {
         raise(&mut strands[s], spans);
     }
+    crossings
 }
 
 /// Distance along `points` to point `k`.
