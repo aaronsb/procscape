@@ -16,6 +16,10 @@ from .slots_sheet import sheet_slots
 from .ghosts_sheet import sheet_ghosts
 from .routing_sheet import sheet_routing
 from .terminal_sheets import sheet_terminals
+from .strata_sheets import sheet_strata as sheet_adr_304
+from .catalog_sky import sheet_groups, sheet_networks, sheet_sky
+from .catalog_deep import sheet_devices, sheet_firmware, sheet_machine, sheet_storage
+from .callouts_sheet import sheet_callouts
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -34,30 +38,30 @@ GUIDE_SHEETS = {
     "strata": sheet_strata,
     "inspector": sheet_inspector,
 }
+# Concept sheets drawn for decision records, each with the file it is written to.
 OTHER_SHEETS = {
-    "adr-303": sheet_adr_303,
-    "adr-310": sheet_adr_310,
-    "adr-311": sheet_slots,
-    "adr-312": sheet_adr_312,
-    "adr-313": sheet_ghosts,
-    "adr-314": sheet_routing,
+    "adr-303": (sheet_adr_303, "ADR-303-terminals.svg"),
+    "adr-304": (sheet_adr_304, "ADR-304-strata.svg"),
+    "adr-305-sky": (sheet_sky, "ADR-305-sky.svg"),
+    "adr-305-networks": (sheet_networks, "ADR-305-networks.svg"),
+    "adr-305-groups": (sheet_groups, "ADR-305-groups.svg"),
+    "adr-305-devices": (sheet_devices, "ADR-305-devices.svg"),
+    "adr-305-machine": (sheet_machine, "ADR-305-machine.svg"),
+    "adr-305-storage": (sheet_storage, "ADR-305-storage.svg"),
+    "adr-305-firmware": (sheet_firmware, "ADR-305-firmware.svg"),
+    "adr-307": (sheet_callouts, "ADR-307-inspector.svg"),
+    "adr-310": (sheet_adr_310, "ADR-310-control-panel.svg"),
+    "adr-311": (sheet_slots, "ADR-311-panel-slots.svg"),
+    "adr-312": (sheet_adr_312, "ADR-312-camera-sequencing.svg"),
+    "adr-313": (sheet_ghosts, "ADR-313-ghosts.svg"),
+    "adr-314": (sheet_routing, "ADR-314-routing.svg"),
 }
-EVERY = {**GUIDE_SHEETS, **OTHER_SHEETS}
+EVERY = {**GUIDE_SHEETS, **{name: draw for name, (draw, _) in OTHER_SHEETS.items()}}
 
 
 def destination(name):
-    if name == "adr-303":
-        return ADR_DIR / "ADR-303-terminals.svg"
-    if name == "adr-310":
-        return ADR_DIR / "ADR-310-control-panel.svg"
-    if name == "adr-311":
-        return ADR_DIR / "ADR-311-panel-slots.svg"
-    if name == "adr-312":
-        return ADR_DIR / "ADR-312-camera-sequencing.svg"
-    if name == "adr-313":
-        return ADR_DIR / "ADR-313-ghosts.svg"
-    if name == "adr-314":
-        return ADR_DIR / "ADR-314-routing.svg"
+    if name in OTHER_SHEETS:
+        return ADR_DIR / OTHER_SHEETS[name][1]
     return GUIDE_DIR / f"{name}.svg"
 
 
@@ -77,8 +81,7 @@ def check(names):
 def main():
     parser = argparse.ArgumentParser(
         prog=ENTRY, description="Draw the visual guide's sheets as SVG.",
-        epilog="With no SHEET, every guide sheet; adr-303, adr-310, adr-311, adr-312, adr-313 and adr-314 "
-               "(concept sheets) only when named.")
+        epilog="With no SHEET, every guide sheet; a decision record's concept sheet (adr-N) only when named.")
     parser.add_argument("sheets", nargs="*", metavar="SHEET", help=", ".join(EVERY))
     parser.add_argument("--check", action="store_true",
                         help="draw in memory and exit 1 on a stale sheet, a drifted value or a stale number "
