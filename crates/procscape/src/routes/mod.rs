@@ -1,0 +1,447 @@
+//! Bus routing (SPEC §9, ADR-301): every relation as a flat band that plugs into the side of
+//! each endpoint's stack, bends down to the floor, and runs in trays along the gaps, humping
+//! over the bands it crosses.
+//!
+//! Pure geometry: endpoints and relations in, one polyline per relation out, with its
+//! corners still sharp; [`crate::sweep`] rounds them and builds the mesh.
+//!
+//! Buses of one kind and category that share a port or a stretch of tray run together. Below
+//! the trunk threshold they lie side by side, each its own band; at or above it they share
+//! one centreline as a trunk, a single band whose segments carry how many buses they hold,
+//! so the shader can rule it into lanes. A bus leaves a trunk where its way parts, and the
+//! trunk narrows behind it.
+
+use std::collections::HashMap;
+
+use bevy::math::Vec3;
+use procscape_layout::{CELL, FLOOR_HEIGHT};
+use procscape_protocol::ProcessId;
+
+mod hops;
+mod lanes;
+mod ports;
+mod trunks;
+mod turns;
+
+use hops::hump;
+use lanes::{Lanes, Line, MERGE_ROUNDS, Stretch, assign, colliding, span};
+use ports::place_ports;
+use trunks::count_shared;
+pub use turns::TURN_RADIUS;
+use turns::nest;
+
+/// What connects two processes; also the order of bands across a tray.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Kind {
+    /// A unix socket pair.
+    Unix,
+    /// A pipe or FIFO.
+    Pipe,
+    /// A network socket pair on this host.
+    Inet,
+    /// A shared resource (shared memory, a shared file).
+    Shared,
+}
+
+/// A connection between two processes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Relation {
+    /// One end.
+    pub a: ProcessId,
+    /// The other end.
+    pub b: ProcessId,
+    /// What connects them.
+    pub kind: Kind,
+}
+
+/// Where a tower stands, as routing needs it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Endpoint {
+    /// Centre of the tower's base; its height is ignored, the floor gives it.
+    pub at: Vec3,
+    /// Floor index.
+    pub floor: u32,
+    /// Half the width of the tower's selection box: its faces' distance from the centre.
+    pub half: f32,
+    /// Top of the selection box above the floor.
+    pub top: f32,
+    /// Category index, coloring the buses that leave it.
+    pub category: usize,
+}
+
+/// A band's group: bands of one group sharing a stretch run together.
+pub type Group = (Kind, usize);
+
+/// One relation's bus: its centreline from one port to the other, corners sharp, and how
+/// many buses each segment carries (one, or a trunk's count).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Strand {
+    /// The centreline's corners, from the lower identity's port to the other's.
+    pub points: Vec<Vec3>,
+    /// The buses each segment carries: `counts[i]` for the segment from point `i`.
+    pub counts: Vec<u32>,
+    /// The radius to round each point's corner with, or zero for the default: buses
+    /// turning together get nested radii so their bends never cut into one another.
+    pub radii: Vec<f32>,
+    /// Its kind and category.
+    pub group: Group,
+}
+
+/// A tray's edge rail: a straight box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rail {
+    /// Centre.
+    pub centre: Vec3,
+    /// Size along x, y, z.
+    pub size: Vec3,
+}
+
+/// Everything to draw.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Routing {
+    /// One per routed relation.
+    pub strands: Vec<Strand>,
+    /// Each tray's two edges.
+    pub rails: Vec<Rail>,
+}
+
+/// Band thickness.
+pub const BAND_HEIGHT: f32 = 0.1;
+/// A trunk's thickness: twice a band's, so a bundle reads as many buses at a glance.
+pub const TRUNK_HEIGHT: f32 = 0.2;
+/// A single bus's width.
+pub const BAND_WIDTH: f32 = 0.3;
+/// Space between buses side by side.
+const SLOT_GAP: f32 = 0.04;
+/// Distance between side-by-side buses' centrelines.
+const PITCH: f32 = BAND_WIDTH + SLOT_GAP;
+/// Space between lanes, and the clearance a hump keeps.
+const GAP: f32 = 0.1;
+/// Height of a band's centre above its floor: its underside sits 0.1 up.
+pub const LIFT: f32 = 0.15;
+/// Clearance a hump keeps over what it crosses.
+const CLEAR: f32 = 0.15;
+/// The horizontal run of a hump's slope.
+const RAMP: f32 = 0.3;
+/// How far a port's stub reaches out of the face before the band bends down.
+const STUB: f32 = 0.4;
+/// The run across a riser takes before it climbs, so its bends stay flatwise.
+const RISER_RUN: f32 = 0.8;
+/// Rail size across and up.
+const RAIL: f32 = 0.05;
+/// Tolerance for coordinates that should coincide.
+const EPS: f32 = 1e-3;
+/// The default trunk threshold: groups this large share one band.
+pub const TRUNK_AT: usize = 8;
+
+/// A trunk of `n` buses: wider than one, never taller, and far narrower than `n` side by
+/// side (ADR-301 §2).
+#[must_use]
+pub fn trunk_width(n: u32) -> f32 {
+    let n = f32::from(u16::try_from(n.max(1)).unwrap_or(u16::MAX));
+    (BAND_WIDTH * (1.0 + 0.5 * n.log2())).min(1.2)
+}
+
+/// The width of `n` buses lying side by side.
+fn side_by_side(n: usize) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    let n = n.max(1) as f32;
+    n * PITCH - SLOT_GAP
+}
+
+/// One end of a route: its tower, and the side it plugs into: +1 for the +x face.
+#[derive(Clone, Copy, Debug)]
+struct End {
+    tower: ProcessId,
+    side: f32,
+}
+
+/// One route: its two ends and its group.
+#[derive(Clone, Copy, Debug)]
+struct Route {
+    a: End,
+    b: End,
+    group: Group,
+}
+
+/// One routing pass: the oriented routes, their ports, and every tray's lanes.
+struct Plan<'a> {
+    towers: &'a HashMap<ProcessId, Endpoint>,
+    routes: Vec<Route>,
+    /// Each (route, end)'s port: its z on the face, and its height above the floor.
+    ports: HashMap<(usize, usize), (f32, f32)>,
+    lanes: HashMap<Line, Lanes>,
+    /// Each gap line as the tray it joins: parallel trays that would run into each other
+    /// are laid out as one.
+    snapped: HashMap<Line, Line>,
+}
+
+impl<'a> Plan<'a> {
+    /// Orients each relation from its lower identity, which leaves by its +x face, places
+    /// the ports, and assigns every tray's lanes.
+    fn new(
+        towers: &'a HashMap<ProcessId, Endpoint>,
+        relations: &[Relation],
+        trunk_at: usize,
+    ) -> Self {
+        let routes: Vec<Route> = relations
+            .iter()
+            .filter(|r| r.a != r.b && towers.contains_key(&r.a) && towers.contains_key(&r.b))
+            .map(|r| {
+                let (a, b) = if r.a < r.b { (r.a, r.b) } else { (r.b, r.a) };
+                Route {
+                    a: End {
+                        tower: a,
+                        side: 1.0,
+                    },
+                    b: End {
+                        tower: b,
+                        side: -1.0,
+                    },
+                    group: (r.kind, towers[&a].category),
+                }
+            })
+            .collect();
+        let mut plan = Self {
+            towers,
+            ports: place_ports(towers, &routes, trunk_at),
+            routes,
+            lanes: HashMap::new(),
+            snapped: HashMap::new(),
+        };
+        for _ in 0..MERGE_ROUNDS {
+            let trays = plan.trays();
+            plan.lanes = trays
+                .iter()
+                .map(|(line, stretches)| (*line, assign(&mut stretches.clone(), trunk_at)))
+                .collect();
+            let merges = colliding(&trays, &plan.lanes);
+            if merges.is_empty() {
+                break;
+            }
+            for (kept, merged) in merges {
+                let head = plan.snapped.get(&kept).copied().unwrap_or(kept);
+                for target in plan.snapped.values_mut().filter(|t| **t == merged) {
+                    *target = head;
+                }
+                plan.snapped.insert(merged, head);
+            }
+        }
+        plan
+    }
+
+    /// Every route's stretches, by the tray they run in.
+    fn trays(&self) -> HashMap<Line, Vec<Stretch>> {
+        let mut trays: HashMap<Line, Vec<Stretch>> = HashMap::new();
+        for (i, r) in self.routes.iter().enumerate() {
+            let [col_a, row, col_b] = self.lines(r);
+            let (za, zb) = (self.ports[&(i, 0)].0, self.ports[&(i, 1)].0);
+            let (xa, xb, rz) = (col_a.coord(), col_b.coord(), row.coord());
+            // Into the first column from the port, beside the face on its low side; into the
+            // row from that column; into the second column from the row.
+            for (line, entry, exit, from_high) in [
+                (col_a, za, rz, false),
+                (row, xa, xb, rz < za),
+                (col_b, rz, zb, xb < xa),
+            ] {
+                trays
+                    .entry(line)
+                    .or_default()
+                    .push(Stretch::new(i, r.group, entry, exit, from_high));
+            }
+        }
+        trays
+    }
+
+    /// The column tray beside end `e`'s face.
+    fn column(&self, e: &End) -> f32 {
+        self.towers[&e.tower].at.x + e.side * CELL.x * 0.5
+    }
+
+    /// A route's trays: the column beside its first end, the row it crosses along, and the
+    /// column beside its second end. The row lies on the lower floor, in the gap on the
+    /// second end's side of the first.
+    fn lines(&self, r: &Route) -> [Line; 3] {
+        self.raw_lines(r)
+            .map(|line| self.snapped.get(&line).copied().unwrap_or(line))
+    }
+
+    /// A route's trays as its towers place them, before colliding trays are merged.
+    fn raw_lines(&self, r: &Route) -> [Line; 3] {
+        let (ta, tb) = (&self.towers[&r.a.tower], &self.towers[&r.b.tower]);
+        let down = if tb.at.z + EPS < ta.at.z { -1.0 } else { 1.0 };
+        [
+            Line::new(ta.floor, false, self.column(&r.a)),
+            Line::new(ta.floor.min(tb.floor), true, ta.at.z + down * CELL.y * 0.5),
+            Line::new(tb.floor, false, self.column(&r.b)),
+        ]
+    }
+
+    /// Where route `i` runs in `line`: its fixed coordinate.
+    fn at(&self, line: Line, i: usize) -> f32 {
+        line.coord() + self.lanes[&line].offset_of[&i]
+    }
+
+    /// Route `i`'s centreline: out of its first port, down, along its three trays (with a
+    /// riser where it changes floor) and up into its second port.
+    fn strand(&self, i: usize) -> Strand {
+        let r = &self.routes[i];
+        let (ta, tb) = (&self.towers[&r.a.tower], &self.towers[&r.b.tower]);
+        let [col_a, row, col_b] = self.lines(r);
+        let (xa, rz, xb) = (self.at(col_a, i), self.at(row, i), self.at(col_b, i));
+        let ((za, ha), (zb, hb)) = (self.ports[&(i, 0)], self.ports[&(i, 1)]);
+        let (ya, yb) = (floor_y(ta.floor) + LIFT, floor_y(tb.floor) + LIFT);
+        let yr = floor_y(row.floor) + LIFT;
+        let (face_a, face_b) = (ta.at.x + ta.half, tb.at.x - tb.half);
+        let (top_a, top_b) = (ya - LIFT + ha, yb - LIFT + hb);
+        let travel = if xb + EPS < xa { -1.0 } else { 1.0 };
+
+        let mut points = vec![
+            Vec3::new(face_a, top_a, za),
+            Vec3::new(face_a + STUB, top_a, za),
+            Vec3::new(face_a + STUB, ya, za),
+            Vec3::new(xa, ya, za),
+            Vec3::new(xa, ya, rz),
+        ];
+        if ta.floor > tb.floor {
+            let x = xa + travel * RISER_RUN;
+            points.extend([Vec3::new(x, ya, rz), Vec3::new(x, yr, rz)]);
+        }
+        if tb.floor > ta.floor {
+            let x = xb - travel * RISER_RUN;
+            points.extend([Vec3::new(x, yr, rz), Vec3::new(x, yb, rz)]);
+        }
+        points.extend([
+            Vec3::new(xb, yb, rz),
+            Vec3::new(xb, yb, zb),
+            Vec3::new(face_b - STUB, yb, zb),
+            Vec3::new(face_b - STUB, top_b, zb),
+            Vec3::new(face_b, top_b, zb),
+        ]);
+        let points = simplify(points, None).0;
+        Strand {
+            counts: vec![1; points.len().saturating_sub(1)],
+            radii: Vec::new(),
+            points,
+            group: r.group,
+        }
+    }
+
+    /// Each tray's two edge rails, along the stretch its routes cover.
+    fn rails(&self, strands: &[Strand]) -> Vec<Rail> {
+        let mut extents: HashMap<Line, (f32, f32)> = HashMap::new();
+        for (i, r) in self.routes.iter().enumerate() {
+            for line in self.lines(r) {
+                let fixed = self.at(line, i);
+                let y = floor_y(line.floor) + LIFT;
+                let on = |v: Vec3| {
+                    let across = if line.along_x { v.z } else { v.x };
+                    (v.y - y).abs() < EPS && (across - fixed).abs() < EPS
+                };
+                for w in strands[i].points.windows(2) {
+                    if on(w[0]) && on(w[1]) {
+                        let (a, b) = if line.along_x {
+                            (w[0].x, w[1].x)
+                        } else {
+                            (w[0].z, w[1].z)
+                        };
+                        let e = extents.entry(line).or_insert((f32::MAX, f32::MIN));
+                        *e = (e.0.min(a.min(b)), e.1.max(a.max(b)));
+                    }
+                }
+            }
+        }
+        let mut rails = Vec::new();
+        for (line, (lo, hi)) in extents {
+            let half = self.lanes[&line].span * 0.5 + GAP;
+            let y = floor_y(line.floor) + RAIL * 0.5;
+            let len = hi - lo + BAND_WIDTH;
+            let mid = (lo + hi) * 0.5;
+            for edge in [-half, half] {
+                let at = line.coord() + edge;
+                rails.push(if line.along_x {
+                    Rail {
+                        centre: Vec3::new(mid, y, at),
+                        size: Vec3::new(len, RAIL, RAIL),
+                    }
+                } else {
+                    Rail {
+                        centre: Vec3::new(at, y, mid),
+                        size: Vec3::new(RAIL, RAIL, len),
+                    }
+                });
+            }
+        }
+        rails
+    }
+}
+
+/// Drops repeated points, and the middle of three in a line where both its segments carry
+/// the same count; returns the points and, when given, their segments' counts.
+fn simplify(points: Vec<Vec3>, counts: Option<Vec<u32>>) -> (Vec<Vec3>, Vec<u32>) {
+    let counts = counts.unwrap_or_else(|| vec![1; points.len().saturating_sub(1)]);
+    let mut out: Vec<Vec3> = Vec::with_capacity(points.len());
+    let mut out_counts: Vec<u32> = Vec::with_capacity(counts.len());
+    for (i, p) in points.into_iter().enumerate() {
+        // The count of the segment arriving at `p`.
+        let arriving = if i == 0 { 0 } else { counts[i - 1] };
+        if out.last().is_some_and(|q| q.distance(p) < EPS) {
+            continue;
+        }
+        if out.len() >= 2 {
+            let (a, b) = (out[out.len() - 2], out[out.len() - 1]);
+            let straight = (b - a).normalize().dot((p - b).normalize()) > 1.0 - 1e-5;
+            if straight && out_counts.last() == Some(&arriving) {
+                out.pop();
+                out_counts.pop();
+            }
+        }
+        if !out.is_empty() {
+            out_counts.push(arriving);
+        }
+        out.push(p);
+    }
+    (out, out_counts)
+}
+
+fn floor_y(floor: u32) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    let f = floor as f32;
+    f * FLOOR_HEIGHT
+}
+
+/// The band width of a segment carrying `count` buses.
+#[must_use]
+pub fn width_of(count: u32) -> f32 {
+    if count > 1 {
+        trunk_width(count)
+    } else {
+        BAND_WIDTH
+    }
+}
+
+/// The band thickness of a segment carrying `count` buses.
+#[must_use]
+pub fn height_of(count: u32) -> f32 {
+    if count > 1 { TRUNK_HEIGHT } else { BAND_HEIGHT }
+}
+
+/// Routes every relation whose two endpoints are known; groups of `trunk_at` or more
+/// sharing a port or a stretch of tray run as trunks.
+#[must_use]
+pub fn route(
+    towers: &HashMap<ProcessId, Endpoint>,
+    relations: &[Relation],
+    trunk_at: usize,
+) -> Routing {
+    let plan = Plan::new(towers, relations, trunk_at.max(2));
+    let mut strands: Vec<Strand> = (0..plan.routes.len()).map(|i| plan.strand(i)).collect();
+    let rails = plan.rails(&strands);
+    count_shared(&mut strands);
+    // Radii first, so hops know how far a nearby bend swings; again after, as hops add
+    // points (but no corners on the floor).
+    nest(&mut strands);
+    hump(&mut strands);
+    nest(&mut strands);
+    Routing { strands, rails }
+}
