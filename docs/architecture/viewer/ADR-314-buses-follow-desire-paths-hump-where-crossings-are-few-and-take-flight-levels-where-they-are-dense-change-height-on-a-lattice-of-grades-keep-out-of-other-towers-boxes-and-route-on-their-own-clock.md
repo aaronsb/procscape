@@ -103,7 +103,13 @@ considered:
     said: "Not quite because the crossing hump does help visualize the crossing. As for the flight levels that seems more helpful when there's a really busy environment. Ideally the combination of all the routing strategies including the demand path bundling should reduce the need for complex cross routing"
     via: session question on whether crossing buses passing at different heights, with humps only past the eight-level cap, is the vertical spacing array meant (the levels probe), asked after the operator saw the ADR-314 concept sheet PNG; the first reply was 'Not quite', and this is the operator's elaboration; relayed by the coordinating session
     covers: [levels]
-status: proposed
+  - operator: aaronsb
+    said: "I reviewed the docs focusing mostly on the diagrams. In particular adr 307 was the most useful. They captured my intentions quite well, since a lot of this was discussed in previous sessions. Id say accept."
+    via: "session message, 2026-10-15, after the operator read the draft records remotely, focusing on their diagrams; it answers the reading list of ADR-314, ADR-312, ADR-310 and ADR-304 to ADR-307 (PRs #99, #85, #74 and #62)"
+  - operator: aaronsb
+    said: "All on the reading list (Recommended)"
+    via: "the operator's choice in a session question, 2026-10-15, 'Which records should I accept?', over 'Only the #62 strata set (304–307)'. The option labels and descriptions were written by the agent; the chosen one read: 'ADR-314 routing, ADR-312 camera/walk, ADR-310 control panel, and ADR-304–307 strata/catalog/inspector (#62). Merge each PR; close the ramp-sheet PR #75 as superseded by ADR-314.' The operator was remote"
+status: accepted
 date: 2026-10-15
 deciders:
   - aaronsb
@@ -292,3 +298,7 @@ Reversible. Routes are viewer geometry held in memory, rebuilt on every pass, an
 - **Sliding risers along their runs** (#90): about 70 ms a pass for about 1.5% fewer riser overlaps, and it could fold a band back. Rejected.
 - **Risers in vertical trays at gap intersections, laned on their own** (#72's next approach): gives risers slots, but still sees each floor's runs separately from the risers through them. Decision 6 includes it as riser-edge capacity inside one graph.
 - **Routing on the main thread with per-route caching.** Bundling, lanes and levels couple routes, so per-route reuse needs a dependency model of the pass (ADR-313). Off the frame, the whole pass fits the latency budget. Deferred to ADR-313's trigger.
+
+## Revisions
+
+- 2026-10-15, at acceptance, on the operator's words under `considered`: decisions 1 to 5 are accepted, as built behind `bundling` and `levels`. Decision 6 stays as its heading says, proposed and not built, until its prototype meets the measure under `observable`. `levels auto` stays not built. Accepting the record builds neither.
