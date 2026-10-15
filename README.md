@@ -6,6 +6,8 @@ Two processes share the work. `procscape-collector` holds a few Linux capabiliti
 
 The design lives in [docs/SPEC.md](docs/SPEC.md); [docs/HANDOFF.md](docs/HANDOFF.md) carries session-to-session state.
 
+[docs/guide/visual-guide.md](docs/guide/visual-guide.md) shows what each thing the viewer draws means.
+
 ## Layout
 
 | Crate | Role |
