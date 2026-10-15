@@ -9,6 +9,8 @@ use crate::{
     },
 };
 
+use std::time::Instant;
+
 use procscape_layout::Placement;
 use procscape_protocol::ProcessId;
 
@@ -34,7 +36,7 @@ fn should_run_a_pipes_distance_along_from_writer_to_reader() {
             kind: Kind::Pipe,
             candidate: false,
         };
-        let routing = routes::route(&towers, &[pipe], TRUNK_AT);
+        let routing = routes::route(&towers, &[pipe], TRUNK_AT, routes::BUNDLING);
         let mut data = MeshData::default();
         sweep_strand(&mut data, &routing.strands[0]);
         let (i, _) = data
@@ -56,7 +58,7 @@ fn should_run_a_pipes_distance_along_from_writer_to_reader() {
 fn should_sweep_a_reversed_strand_into_the_same_band() {
     let (ends, relations) = demo_scene();
     for trunk_at in [routes::TRUNK_AT, 3] {
-        let routing = routes::route(&ends, &relations, trunk_at);
+        let routing = routes::route(&ends, &relations, trunk_at, routes::BUNDLING);
         for strand in &routing.strands {
             // As a pipe, so every strand takes the reversal path.
             let strand = &Strand {
@@ -186,6 +188,14 @@ fn should_tint_pattern_ink_as_the_shader_does() {
     let shader = include_str!("../faceted.wesl");
     let line = format!("const BUS_TINT: f32 = {TINT};");
     assert!(shader.contains(&line), "faceted.wesl lacks {line:?}");
+}
+
+/// Every trunk threshold of `trunk_at`, with desire paths and without.
+fn sweeps(trunk_at: &[usize]) -> Vec<(usize, bool)> {
+    trunk_at
+        .iter()
+        .flat_map(|&t| [(t, false), (t, true)])
+        .collect()
 }
 
 /// The demo's scene as routing sees it, every tower a nominal size.
@@ -320,8 +330,8 @@ fn collisions(probes: &[Probe]) -> Vec<(Probe, Probe)> {
 #[test]
 fn should_never_set_a_turn_tighter_than_half_a_band_in_the_demo_scene() {
     let (ends, relations) = demo_scene();
-    for trunk_at in [routes::TRUNK_AT, 3] {
-        let routing = routes::route(&ends, &relations, trunk_at);
+    for (trunk_at, bundling) in sweeps(&[routes::TRUNK_AT, 3]) {
+        let routing = routes::route(&ends, &relations, trunk_at, bundling);
         let tightest = routing
             .strands
             .iter()
@@ -330,7 +340,7 @@ fn should_never_set_a_turn_tighter_than_half_a_band_in_the_demo_scene() {
             .fold(f32::MAX, f32::min);
         assert!(
             tightest >= routes::BAND_WIDTH * 0.5 - 1e-5,
-            "trunks at {trunk_at}: {tightest}"
+            "trunks at {trunk_at}, bundling {bundling}: {tightest}"
         );
     }
 }
@@ -338,13 +348,13 @@ fn should_never_set_a_turn_tighter_than_half_a_band_in_the_demo_scene() {
 #[test]
 fn should_never_fold_a_band_back_on_itself_in_the_demo_scene() {
     let (ends, relations) = demo_scene();
-    for trunk_at in [routes::TRUNK_AT, 3, 2] {
-        let routing = routes::route(&ends, &relations, trunk_at);
+    for (trunk_at, bundling) in sweeps(&[routes::TRUNK_AT, 3, 2]) {
+        let routing = routes::route(&ends, &relations, trunk_at, bundling);
         for (i, strand) in routing.strands.iter().enumerate() {
             let folded = sweep::fold_steps(&strand.points, &strand.counts, &strand.radii);
             assert!(
                 folded.is_empty(),
-                "trunks at {trunk_at}, strand {i}: {folded:?}"
+                "trunks at {trunk_at}, bundling {bundling}, strand {i}: {folded:?}"
             );
         }
     }
@@ -354,8 +364,8 @@ fn should_never_fold_a_band_back_on_itself_in_the_demo_scene() {
 fn should_keep_every_bus_clear_of_every_other_in_the_demo_scene() {
     let (ends, relations) = demo_scene();
     // With trunks off, a port's floor run can lie along another bus's lane (#46).
-    for trunk_at in [routes::TRUNK_AT, 3, 2] {
-        let routing = routes::route(&ends, &relations, trunk_at);
+    for (trunk_at, bundling) in sweeps(&[routes::TRUNK_AT, 3, 2]) {
+        let routing = routes::route(&ends, &relations, trunk_at, bundling);
         assert_eq!(
             routing.strands.len(),
             relations.len(),
@@ -374,7 +384,7 @@ fn should_keep_every_bus_clear_of_every_other_in_the_demo_scene() {
             .collect();
         assert!(
             hits.is_empty(),
-            "trunk_at {trunk_at}: {} overlaps, e.g. {shown:#?}",
+            "trunk_at {trunk_at}, bundling {bundling}: {} overlaps, e.g. {shown:#?}",
             hits.len()
         );
     }
@@ -428,7 +438,8 @@ fn doubles_back(points: &[Vec3]) -> bool {
 #[test]
 fn should_keep_every_band_face_up_where_it_doubles_back_at_a_port() {
     let (towers, relations) = doubling_back();
-    let routing = routes::route(&towers, &relations, TRUNK_AT);
+    // The fixed shape: a desire path would take these buses another way, past the doubling.
+    let routing = routes::route(&towers, &relations, TRUNK_AT, false);
     let doubled: Vec<Group> = routing
         .strands
         .iter()
@@ -450,6 +461,175 @@ fn should_keep_every_band_face_up_where_it_doubles_back_at_a_port() {
             inward.len(),
             strand.points
         );
+    }
+}
+
+/// The demo's scene with `extra` more relations, each between a tower and another within a
+/// few cells of it on any floor, picked by `seed`: denser than the demo, with more buses
+/// climbing between floors (#48, #72).
+fn dense_scene(
+    extra: usize,
+    seed: u64,
+) -> (
+    HashMap<procscape_protocol::ProcessId, Endpoint>,
+    Vec<Relation>,
+) {
+    let (ends, mut relations) = demo_scene();
+    let mut ids: Vec<ProcessId> = ends.keys().copied().collect();
+    ids.sort();
+    let mut state = seed.max(1);
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state as usize
+    };
+    let mut added = 0;
+    while added < extra {
+        let a = ids[next() % ids.len()];
+        let at = ends[&a].at;
+        let near: Vec<ProcessId> = ids
+            .iter()
+            .copied()
+            .filter(|b| {
+                let d = ends[b].at - at;
+                *b != a && d.x.abs() < 40.0 && d.z.abs() < 40.0
+            })
+            .collect();
+        if near.is_empty() {
+            continue;
+        }
+        relations.push(Relation {
+            a,
+            b: near[next() % near.len()],
+            kind: Kind::ALL[next() % Kind::ALL.len()],
+            candidate: false,
+        });
+        added += 1;
+    }
+    (ends, relations)
+}
+
+/// A scene `procscape dev routes <path>` wrote: every tower's endpoint and every relation.
+fn captured_scene(
+    path: &str,
+) -> (
+    HashMap<procscape_protocol::ProcessId, Endpoint>,
+    Vec<Relation>,
+) {
+    let text = std::fs::read_to_string(path).expect("a routes capture");
+    let mut ends = HashMap::new();
+    let mut relations = Vec::new();
+    for line in text.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let id = |p: &str, t: &str| ProcessId {
+            pid: p.parse().unwrap(),
+            start_ticks: t.parse().unwrap(),
+        };
+        let num = |s: &str| s.parse::<f32>().unwrap();
+        match words[..] {
+            ["tower", p, t, x, z, floor, half, top, category] => {
+                ends.insert(
+                    id(p, t),
+                    Endpoint {
+                        at: Vec3::new(num(x), 0.0, num(z)),
+                        floor: floor.parse().unwrap(),
+                        half: num(half),
+                        top: num(top),
+                        category: category.parse().unwrap(),
+                    },
+                );
+            }
+            ["relation", ap, at, bp, bt, kind, candidate] => relations.push(Relation {
+                a: id(ap, at),
+                b: id(bp, bt),
+                kind: Kind::ALL[kind.parse::<usize>().unwrap()],
+                candidate: candidate == "1",
+            }),
+            _ => panic!("unreadable line {line:?}"),
+        }
+    }
+    (ends, relations)
+}
+
+/// What a routing pass draws, for comparing desire paths with the fixed shape.
+fn measure(
+    ends: &HashMap<procscape_protocol::ProcessId, Endpoint>,
+    relations: &[Relation],
+    bundling: bool,
+) -> String {
+    let trunk_at = routes::TRUNK_AT;
+    // The pass's time: the fastest of a few, after one to warm up.
+    let mut fastest = f64::MAX;
+    let mut routing = routes::route(ends, relations, trunk_at, bundling);
+    for _ in 0..3 {
+        let started = Instant::now();
+        routing = routes::route(ends, relations, trunk_at, bundling);
+        fastest = fastest.min(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    let length: f32 = routing
+        .strands
+        .iter()
+        .flat_map(|s| s.points.windows(2).map(|w| w[0].distance(w[1])))
+        .sum();
+    // Each tray has two rails, each as long as the tray.
+    let trays = routing.rails.len() / 2;
+    let ink: f32 = routing
+        .rails
+        .iter()
+        .map(|r| r.size.x.max(r.size.z))
+        .sum::<f32>()
+        * 0.5;
+    let hits = collisions(&probes(&routing));
+    let mut pairs: Vec<(usize, usize, bool)> = hits
+        .iter()
+        .map(|(p, q)| {
+            let climb = p.along.y.abs() > 0.7 || q.along.y.abs() > 0.7;
+            (p.strand.min(q.strand), p.strand.max(q.strand), climb)
+        })
+        .collect();
+    pairs.sort_unstable();
+    pairs.dedup_by_key(|p| (p.0, p.1));
+    let climbing = pairs.iter().filter(|p| p.2).count();
+    format!(
+        "| {} | {} | {} | {length:.0} | {trays} | {ink:.0} | {} | {} ({climbing} at a riser) | {} | {fastest:.1} |",
+        if bundling { "on" } else { "off" },
+        routing.strands.len(),
+        routing.bundled,
+        routing.crossings,
+        pairs.len(),
+        routing.stuck_risers,
+    )
+}
+
+/// Prints routing's measures with desire paths and without, over the demo, the demo with
+/// 200 more relations nearby (#48's dense case), and a capture from a live viewer when
+/// `PROCSCAPE_ROUTES` names one. Run in a release build:
+/// `PROCSCAPE_ROUTES=/abs/routes.txt cargo test --release -p procscape -- --ignored
+/// should_print_routing_measures --nocapture`.
+#[test]
+#[ignore = "prints measures; run by hand"]
+fn should_print_routing_measures() {
+    let mut scenes = vec![
+        ("demo".to_owned(), demo_scene()),
+        ("demo + 200 nearby (seed 7)".to_owned(), dense_scene(200, 7)),
+    ];
+    if let Ok(path) = std::env::var("PROCSCAPE_ROUTES") {
+        scenes.push((format!("capture {path}"), captured_scene(&path)));
+    }
+    for (name, (ends, relations)) in scenes {
+        eprintln!(
+            "\n{name}: {} towers, {} relations",
+            ends.len(),
+            relations.len()
+        );
+        eprintln!(
+            "| bundling | strands | bundled | length | trays | tray length | humps | overlapping pairs | stuck risers | ms |"
+        );
+        eprintln!("|---|---|---|---|---|---|---|---|---|---|");
+        for bundling in [false, true] {
+            eprintln!("{}", measure(&ends, &relations, bundling));
+        }
     }
 }
 
@@ -491,12 +671,14 @@ fn should_keep_a_riser_clear_of_a_run_on_the_floor_it_climbs_to() {
         (3, 0.0, -20.0, 1),
         (4, 28.0, 30.0, 1),
     ]);
-    let routing = routes::route(&towers, &[unix(1, 2), unix(3, 4)], TRUNK_AT);
-    let hits = collisions(&probes(&routing));
-    assert!(
-        hits.is_empty(),
-        "{} overlaps, first at {:?}",
-        hits.len(),
-        hits.first().map(|(p, q)| (p.at, q.at))
-    );
+    for bundling in [false, true] {
+        let routing = routes::route(&towers, &[unix(1, 2), unix(3, 4)], TRUNK_AT, bundling);
+        let hits = collisions(&probes(&routing));
+        assert!(
+            hits.is_empty(),
+            "bundling {bundling}: {} overlaps, first at {:?}",
+            hits.len(),
+            hits.first().map(|(p, q)| (p.at, q.at))
+        );
+    }
 }

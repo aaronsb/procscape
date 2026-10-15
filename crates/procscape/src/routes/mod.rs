@@ -17,6 +17,7 @@ use bevy::math::Vec3;
 use procscape_layout::{CELL, FLOOR_HEIGHT};
 use procscape_protocol::ProcessId;
 
+mod bundle;
 mod hops;
 mod lanes;
 mod ports;
@@ -154,9 +155,17 @@ pub struct Routing {
     pub strands: Vec<Strand>,
     /// Each tray's two edges.
     pub rails: Vec<Rail>,
+    /// How many routes took a desire path over the tray graph rather than the fixed shape.
+    pub bundled: usize,
+    /// How many times a band humps over another: crossings on a floor's plane.
+    pub crossings: usize,
     /// How many risers found no spot clear of every other band and climb where they meet one.
     pub stuck_risers: usize,
 }
+
+/// Whether long buses route over the tray graph along desire paths by default
+/// (see the `bundle` module); `bundling off` at the dev socket compares the fixed shape.
+pub const BUNDLING: bool = true;
 
 /// Band thickness.
 pub const BAND_HEIGHT: f32 = 0.1;
@@ -221,10 +230,15 @@ struct Route {
     relation: usize,
 }
 
-/// One routing pass: the oriented routes, their ports, and every tray's lanes.
+/// One routing pass: the oriented routes, their ports and trays, and every tray's lanes.
 struct Plan<'a> {
     towers: &'a HashMap<ProcessId, Endpoint>,
     routes: Vec<Route>,
+    /// Each route's trays as its towers place them, before colliding trays are merged:
+    /// columns and rows alternating, a column first and last.
+    paths: Vec<Vec<Line>>,
+    /// How many routes took a desire path.
+    bundled: usize,
     /// Each (route, end)'s port: its z on the face, and its height above the floor.
     ports: HashMap<(usize, usize), (f32, f32)>,
     lanes: HashMap<Line, Lanes>,
@@ -235,12 +249,14 @@ struct Plan<'a> {
 
 impl<'a> Plan<'a> {
     /// Orients each relation from its lower identity, which leaves by its +x face, places
-    /// the ports, and assigns every tray's lanes.
+    /// the ports, picks each route's trays (desire paths for long ones when `bundling`), and
+    /// assigns every tray's lanes.
     fn new(
         towers: &'a HashMap<ProcessId, Endpoint>,
         relations: &[Relation],
         trunk_at: usize,
         rounds: usize,
+        bundling: bool,
     ) -> Self {
         let routes: Vec<Route> = relations
             .iter()
@@ -264,10 +280,22 @@ impl<'a> Plan<'a> {
                 }
             })
             .collect();
+        let ports = place_ports(towers, &routes, trunk_at);
+        let mut paths: Vec<Vec<Line>> = routes
+            .iter()
+            .map(|r| fixed_lines(towers, r).to_vec())
+            .collect();
+        let bundled = if bundling {
+            bundle::desire_paths(towers, &routes, &ports, &mut paths)
+        } else {
+            0
+        };
         let mut plan = Self {
             towers,
-            ports: place_ports(towers, &routes, trunk_at),
+            ports,
             routes,
+            paths,
+            bundled,
             lanes: HashMap::new(),
             snapped: HashMap::new(),
         };
@@ -340,16 +368,8 @@ impl<'a> Plan<'a> {
     fn trays(&self) -> HashMap<Line, Vec<Stretch>> {
         let mut trays: HashMap<Line, Vec<Stretch>> = HashMap::new();
         for (i, r) in self.routes.iter().enumerate() {
-            let [col_a, row, col_b] = self.lines(r);
             let (za, zb) = (self.ports[&(i, 0)].0, self.ports[&(i, 1)].0);
-            let (xa, xb, rz) = (col_a.coord(), col_b.coord(), row.coord());
-            // Into the first column from the port, beside the face on its low side; into the
-            // row from that column; into the second column from the row.
-            for (leg, (line, entry, exit, from_high)) in (0..).zip([
-                (col_a, za, rz, false),
-                (row, xa, xb, rz < za),
-                (col_b, rz, zb, xb < xa),
-            ]) {
+            for (leg, (line, entry, exit, from_high)) in (0..).zip(legs(&self.lines(i), za, zb)) {
                 trays.entry(line).or_default().push(Stretch::new(
                     (i, leg),
                     r.group,
@@ -362,28 +382,12 @@ impl<'a> Plan<'a> {
         trays
     }
 
-    /// The column tray beside end `e`'s face.
-    fn column(&self, e: &End) -> f32 {
-        self.towers[&e.tower].at.x + e.side * CELL.x * 0.5
-    }
-
-    /// A route's trays: the column beside its first end, the row it crosses along, and the
-    /// column beside its second end. The row lies on the lower floor, in the gap on the
-    /// second end's side of the first.
-    fn lines(&self, r: &Route) -> [Line; 3] {
-        self.raw_lines(r)
-            .map(|line| self.snapped.get(&line).copied().unwrap_or(line))
-    }
-
-    /// A route's trays as its towers place them, before colliding trays are merged.
-    fn raw_lines(&self, r: &Route) -> [Line; 3] {
-        let (ta, tb) = (&self.towers[&r.a.tower], &self.towers[&r.b.tower]);
-        let down = if tb.at.z + EPS < ta.at.z { -1.0 } else { 1.0 };
-        [
-            Line::new(ta.floor, false, self.column(&r.a)),
-            Line::new(ta.floor.min(tb.floor), true, ta.at.z + down * CELL.y * 0.5),
-            Line::new(tb.floor, false, self.column(&r.b)),
-        ]
+    /// Route `i`'s trays, colliding trays merged.
+    fn lines(&self, i: usize) -> Vec<Line> {
+        self.paths[i]
+            .iter()
+            .map(|line| self.snapped.get(line).copied().unwrap_or(*line))
+            .collect()
     }
 
     /// Where route `i` runs in `line`: its fixed coordinate.
@@ -391,46 +395,58 @@ impl<'a> Plan<'a> {
         line.coord() + self.lanes[&line].offset_of[&(i, leg)]
     }
 
-    /// Route `i`'s centreline: out of its first port, down, along its three trays (with a
-    /// riser where it changes floor) and up into its second port.
+    /// Route `i`'s centreline: out of its first port, down, along its trays (with a riser
+    /// where it changes floor) and up into its second port.
     fn strand(&self, i: usize) -> Strand {
         let r = &self.routes[i];
         let (ta, tb) = (&self.towers[&r.a.tower], &self.towers[&r.b.tower]);
-        let [col_a, row, col_b] = self.lines(r);
-        let (xa, rz, xb) = (
-            self.at(col_a, i, 0),
-            self.at(row, i, 1),
-            self.at(col_b, i, 2),
-        );
+        let lines = self.lines(i);
+        let at: Vec<f32> = (0..)
+            .zip(&lines)
+            .map(|(leg, line)| self.at(*line, i, leg))
+            .collect();
+        let n = lines.len();
+        let (xa, xb) = (at[0], at[n - 1]);
         let ((za, ha), (zb, hb)) = (self.ports[&(i, 0)], self.ports[&(i, 1)]);
         let (ya, yb) = (floor_y(ta.floor) + LIFT, floor_y(tb.floor) + LIFT);
-        let yr = floor_y(row.floor) + LIFT;
         let (face_a, face_b) = (ta.at.x + ta.half, tb.at.x - tb.half);
         let (top_a, top_b) = (ya - LIFT + ha, yb - LIFT + hb);
         let travel = if xb + EPS < xa { -1.0 } else { 1.0 };
 
-        // Both columns in one tray at one place: the route runs straight along it from port
-        // to port, never out to the row and back.
-        let through = (xa - xb).abs() < EPS && ta.floor == tb.floor;
         let mut points = vec![
             Vec3::new(face_a, top_a, za),
             Vec3::new(face_a + STUB, top_a, za),
             Vec3::new(face_a + STUB, ya, za),
             Vec3::new(xa, ya, za),
         ];
-        if !through {
-            points.push(Vec3::new(xa, ya, rz));
-        }
-        if ta.floor > tb.floor {
-            let x = xa + travel * RISER_RUN;
-            points.extend([Vec3::new(x, ya, rz), Vec3::new(x, yr, rz)]);
-        }
-        if tb.floor > ta.floor {
-            let x = xb - travel * RISER_RUN;
-            points.extend([Vec3::new(x, yr, rz), Vec3::new(x, yb, rz)]);
-        }
-        if !through {
-            points.push(Vec3::new(xb, yb, rz));
+        if let [_, row, _] = lines[..] {
+            let (rz, yr) = (at[1], floor_y(row.floor) + LIFT);
+            // Both columns in one tray at one place: the route runs straight along it from
+            // port to port, never out to the row and back.
+            let through = (xa - xb).abs() < EPS && ta.floor == tb.floor;
+            if !through {
+                points.push(Vec3::new(xa, ya, rz));
+            }
+            if ta.floor > tb.floor {
+                let x = xa + travel * RISER_RUN;
+                points.extend([Vec3::new(x, ya, rz), Vec3::new(x, yr, rz)]);
+            }
+            if tb.floor > ta.floor {
+                let x = xb - travel * RISER_RUN;
+                points.extend([Vec3::new(x, yr, rz), Vec3::new(x, yb, rz)]);
+            }
+            if !through {
+                points.push(Vec3::new(xb, yb, rz));
+            }
+        } else {
+            // A desire path, on one floor: a corner wherever a column meets a row.
+            for k in 1..n {
+                points.push(if lines[k].along_x {
+                    Vec3::new(at[k - 1], ya, at[k])
+                } else {
+                    Vec3::new(at[k], ya, at[k - 1])
+                });
+            }
         }
         points.extend([
             Vec3::new(xb, yb, zb),
@@ -453,15 +469,15 @@ impl<'a> Plan<'a> {
     /// Each tray's two edge rails, along the stretch its routes cover.
     fn rails(&self, strands: &[Strand]) -> Vec<Rail> {
         let mut extents: HashMap<Line, (f32, f32)> = HashMap::new();
-        for (i, r) in self.routes.iter().enumerate() {
-            for (leg, line) in (0..).zip(self.lines(r)) {
+        for (i, strand) in strands.iter().enumerate() {
+            for (leg, line) in (0..).zip(self.lines(i)) {
                 let fixed = self.at(line, i, leg);
                 let y = floor_y(line.floor) + LIFT;
                 let on = |v: Vec3| {
                     let across = if line.along_x { v.z } else { v.x };
                     (v.y - y).abs() < EPS && (across - fixed).abs() < EPS
                 };
-                for w in strands[i].points.windows(2) {
+                for w in strand.points.windows(2) {
                     if on(w[0]) && on(w[1]) {
                         let (a, b) = if line.along_x {
                             (w[0].x, w[1].x)
@@ -497,6 +513,36 @@ impl<'a> Plan<'a> {
         }
         rails
     }
+}
+
+/// A route's tray lines as (line, entry, exit, from high side): where it comes into each
+/// along the line and where it leaves, and whether it comes in from the line's high side.
+/// The first column is entered from its port beside the face on its low side; each later
+/// tray from the one before.
+fn legs(lines: &[Line], za: f32, zb: f32) -> Vec<(Line, f32, f32, bool)> {
+    let n = lines.len();
+    let entry = |k: usize| if k == 0 { za } else { lines[k - 1].coord() };
+    (0..n)
+        .map(|k| {
+            let exit = if k + 1 == n { zb } else { lines[k + 1].coord() };
+            let from_high = k > 0 && entry(k - 1) > lines[k].coord();
+            (lines[k], entry(k), exit, from_high)
+        })
+        .collect()
+}
+
+/// A route's fixed trays: the column beside its first end, the row it crosses along, and the
+/// column beside its second end. The row lies on the lower floor, in the gap on the second
+/// end's side of the first.
+fn fixed_lines(towers: &HashMap<ProcessId, Endpoint>, r: &Route) -> [Line; 3] {
+    let (ta, tb) = (&towers[&r.a.tower], &towers[&r.b.tower]);
+    let column = |e: &End| towers[&e.tower].at.x + e.side * CELL.x * 0.5;
+    let down = if tb.at.z + EPS < ta.at.z { -1.0 } else { 1.0 };
+    [
+        Line::new(ta.floor, false, column(&r.a)),
+        Line::new(ta.floor.min(tb.floor), true, ta.at.z + down * CELL.y * 0.5),
+        Line::new(tb.floor, false, column(&r.b)),
+    ]
 }
 
 /// Drops repeated points, and the middle of three in a line where both its segments carry
@@ -550,14 +596,16 @@ pub fn height_of(count: u32) -> f32 {
 }
 
 /// Routes every relation whose two endpoints are known; groups of `trunk_at` or more
-/// sharing a port or a stretch of tray run as trunks.
+/// sharing a port or a stretch of tray run as trunks; with `bundling`, long buses take
+/// desire paths over the tray graph, and otherwise every bus takes the fixed shape.
 #[must_use]
 pub fn route(
     towers: &HashMap<ProcessId, Endpoint>,
     relations: &[Relation],
     trunk_at: usize,
+    bundling: bool,
 ) -> Routing {
-    let plan = Plan::new(towers, relations, trunk_at.max(2), MERGE_ROUNDS);
+    let plan = Plan::new(towers, relations, trunk_at.max(2), MERGE_ROUNDS, bundling);
     let mut strands: Vec<Strand> = (0..plan.routes.len()).map(|i| plan.strand(i)).collect();
     let rails = plan.rails(&strands);
     count_shared(&mut strands);
@@ -565,11 +613,13 @@ pub fn route(
     // Radii first, so hops know how far a nearby bend swings; again after, as hops add
     // points (but no corners on the floor).
     nest(&mut strands);
-    hump(&mut strands);
+    let crossings = hump(&mut strands);
     nest(&mut strands);
     Routing {
         strands,
         rails,
+        bundled: plan.bundled,
+        crossings,
         stuck_risers,
     }
 }
@@ -620,8 +670,8 @@ mod tests {
     #[test]
     fn should_trace_a_relation_and_its_reverse_alike() {
         let towers = HashMap::from([(id(1), tower(0.0, 0.0)), (id(2), tower(28.8, 39.0))]);
-        let there = route(&towers, &[unix(1, 2)], TRUNK_AT);
-        let back = route(&towers, &[unix(2, 1)], TRUNK_AT);
+        let there = route(&towers, &[unix(1, 2)], TRUNK_AT, BUNDLING);
+        let back = route(&towers, &[unix(2, 1)], TRUNK_AT, BUNDLING);
         let mut turned = back.strands.clone();
         turned[0].reversed = false;
         assert_eq!(
@@ -640,11 +690,12 @@ mod tests {
         // Neighbouring cells: the first tower's +x column is the second's -x column.
         let towers = HashMap::from([(id(1), tower(0.0, 0.0)), (id(2), tower(9.6, 0.0))]);
         for trunk_at in [2, TRUNK_AT] {
-            sound(&route(&towers, &[unix(1, 2)], trunk_at));
+            sound(&route(&towers, &[unix(1, 2)], trunk_at, BUNDLING));
             sound(&route(
                 &towers,
                 &[unix(1, 2), unix(1, 2), unix(1, 2), unix(1, 2)],
                 trunk_at,
+                BUNDLING,
             ));
         }
     }
@@ -665,10 +716,10 @@ mod tests {
                 relations.push(unix(k + 1, far));
             }
         }
-        let plan = Plan::new(&towers, &relations, TRUNK_AT, 1);
+        let plan = Plan::new(&towers, &relations, TRUNK_AT, 1, false);
         let strands: Vec<Strand> = (0..plan.routes.len()).map(|i| plan.strand(i)).collect();
         assert_eq!(strands.len(), relations.len());
-        let routing = route(&towers, &relations, TRUNK_AT);
+        let routing = route(&towers, &relations, TRUNK_AT, BUNDLING);
         sound(&routing);
     }
 
@@ -687,15 +738,108 @@ mod tests {
                 relations.push(unix(k + 1, far));
             }
         }
-        let plan = Plan::new(&towers, &relations, TRUNK_AT, MERGE_ROUNDS);
-        let rows: Vec<f32> = plan
-            .routes
-            .iter()
-            .map(|r| plan.lines(r)[1].coord())
+        let plan = Plan::new(&towers, &relations, TRUNK_AT, MERGE_ROUNDS, false);
+        let rows: Vec<f32> = (0..plan.routes.len())
+            .map(|i| plan.lines(i)[1].coord())
             .collect();
         assert!(
             rows.iter().all(|&z| z > 7.5 && z < 12.1),
             "merged rows stay off the outermost gap lines: {rows:?}"
         );
+    }
+
+    /// Two clusters far apart: `n` towers stacked in a column at x 0 and `n` more twelve
+    /// cells across and eight deep, each of the first joined to one of the second.
+    fn clusters(n: u32) -> (HashMap<ProcessId, Endpoint>, Vec<Relation>) {
+        let mut towers = HashMap::new();
+        let mut relations = Vec::new();
+        #[allow(clippy::cast_precision_loss)]
+        for k in 0..n {
+            towers.insert(id(k + 1), tower(0.0, k as f32 * CELL.y));
+            towers.insert(
+                id(k + 101),
+                tower(12.0 * CELL.x + k as f32 * CELL.x, 8.0 * CELL.y),
+            );
+            relations.push(unix(k + 1, k + 101));
+        }
+        (towers, relations)
+    }
+
+    /// How much tray the plan's routes share: along each tray, the length at least two of
+    /// them run over.
+    fn shared_length(plan: &Plan) -> f32 {
+        let mut trays: HashMap<Line, Vec<(f32, f32)>> = HashMap::new();
+        for i in 0..plan.routes.len() {
+            let (za, zb) = (plan.ports[&(i, 0)].0, plan.ports[&(i, 1)].0);
+            for (line, entry, exit, _) in legs(&plan.lines(i), za, zb) {
+                trays
+                    .entry(line)
+                    .or_default()
+                    .push((entry.min(exit), entry.max(exit)));
+            }
+        }
+        trays
+            .values()
+            .map(|spans| {
+                let mut cuts: Vec<f32> = spans.iter().flat_map(|s| [s.0, s.1]).collect();
+                cuts.sort_by(f32::total_cmp);
+                cuts.windows(2)
+                    .filter(|w| {
+                        let mid = (w[0] + w[1]) * 0.5;
+                        spans.iter().filter(|s| s.0 <= mid && mid <= s.1).count() >= 2
+                    })
+                    .map(|w| w[1] - w[0])
+                    .sum::<f32>()
+            })
+            .sum()
+    }
+
+    #[test]
+    fn should_run_long_parallel_buses_along_one_shared_stretch() {
+        let (towers, relations) = clusters(5);
+        let fixed = Plan::new(&towers, &relations, TRUNK_AT, MERGE_ROUNDS, false);
+        let bundled = Plan::new(&towers, &relations, TRUNK_AT, MERGE_ROUNDS, true);
+        assert_eq!(bundled.bundled, relations.len(), "every bus is long enough");
+        let (before, after) = (shared_length(&fixed), shared_length(&bundled));
+        assert!(
+            after > before + 4.0 * CELL.x,
+            "desire paths share more tray: {before} before, {after} after"
+        );
+        sound(&route(&towers, &relations, TRUNK_AT, true));
+    }
+
+    #[test]
+    fn should_leave_a_short_hop_in_the_fixed_shape() {
+        let towers = HashMap::from([(id(1), tower(0.0, 0.0)), (id(2), tower(19.2, 13.0))]);
+        let relations = [unix(1, 2)];
+        let bundled = route(&towers, &relations, TRUNK_AT, true);
+        assert_eq!(bundled.bundled, 0);
+        assert_eq!(
+            bundled.strands,
+            route(&towers, &relations, TRUNK_AT, false).strands
+        );
+    }
+
+    #[test]
+    fn should_keep_every_desire_path_within_the_detour_cap() {
+        let (towers, mut relations) = clusters(6);
+        // Traffic the other way too, so routes are drawn to stretches off their way.
+        relations.extend((0..6).map(|k| unix(k + 101, 6 - k)));
+        let plan = Plan::new(&towers, &relations, TRUNK_AT, MERGE_ROUNDS, true);
+        assert!(plan.bundled > 0);
+        for i in 0..plan.routes.len() {
+            let (za, zb) = (plan.ports[&(i, 0)].0, plan.ports[&(i, 1)].0);
+            let path = &plan.paths[i];
+            let manhattan =
+                (path[0].coord() - path[path.len() - 1].coord()).abs() + (za - zb).abs();
+            let length: f32 = legs(path, za, zb)
+                .iter()
+                .map(|(_, entry, exit, _)| (exit - entry).abs())
+                .sum();
+            assert!(
+                length <= bundle::DETOUR_CAP * manhattan + 0.01,
+                "route {i}: {length} against {manhattan}"
+            );
+        }
     }
 }

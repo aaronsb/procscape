@@ -166,6 +166,7 @@ fn main() -> AppExit {
         .insert_resource(link)
         .insert_resource(buses::BusStyle {
             trunk_at: cli.trunk_at,
+            ..default()
         })
         .add_plugins((
             FrameTimeDiagnosticsPlugin::default(),
