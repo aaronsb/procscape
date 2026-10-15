@@ -161,7 +161,13 @@ pub(super) fn target_at(
         }));
     let object = pick(ray, boxes);
     let bus = lines::hit(ray, per_px, buses);
-    if let Some(bus) = bus.filter(|b| object.is_none_or(|(t, _)| b.depth < t)) {
+    // A band the ray meets wins if it is nearer than the box; a near miss beside a band
+    // only where the ray meets no box at all.
+    let beats = |b: &lines::Hit| match object {
+        None => true,
+        Some((t, _)) => b.on_band && b.depth < t,
+    };
+    if let Some(bus) = bus.filter(beats) {
         return Some(Target::Bus(BusSelection::clicked(
             buses[bus.line].key,
             bus.at,

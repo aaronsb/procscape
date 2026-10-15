@@ -108,8 +108,8 @@ fn approach(ray: Ray3d, p0: Vec3, p1: Vec3) -> (Vec3, f32) {
     (p0 + seg * along, depth)
 }
 
-/// A bus a click picked: which, the point on its centreline the click was nearest, and how
-/// far that point lies along the click's ray.
+/// A bus a click picked: which, the point on its centreline the click was nearest, how far
+/// that point lies along the click's ray, and whether the ray met the band itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
     /// Its index in the lines.
@@ -118,15 +118,21 @@ pub struct Hit {
     pub at: Vec3,
     /// How far along the ray.
     pub depth: f32,
+    /// Whether the ray passed within the band's half width of its centreline, rather than
+    /// only within the few pixels' reach beside it.
+    pub on_band: bool,
 }
 
-/// The bus `ray` passes most squarely over: within each band's half width and [`PICK_PX`]
-/// pixels of its centreline, `per_px` being how far a pixel reaches at unit distance from the
-/// camera. Of several in reach, the one nearest its centreline for its reach wins, the nearer
-/// on a tie, as for buses sharing a trunk.
+/// The bus `ray` picks, in two tiers. A ray that passes within a band's half width of its
+/// centreline meets the band, and of the bands it meets the nearest wins, so a bus hopping
+/// over another is picked over the one under it, and of buses sharing a trunk the first.
+/// Only when it meets no band does a near miss count: within [`PICK_PX`] pixels beside a
+/// band, `per_px` being how far a pixel reaches at unit distance from the camera, the band
+/// the ray passes most squarely over wins, the nearer on a tie.
 #[must_use]
 pub fn hit(ray: Ray3d, per_px: f32, lines: &[BusLine]) -> Option<Hit> {
-    let mut best: Option<(f32, Hit)> = None;
+    let mut met: Option<Hit> = None;
+    let mut near: Option<(f32, Hit)> = None;
     for (i, line) in lines.iter().enumerate() {
         for (k, w) in line.drawn.windows(2).enumerate() {
             let (at, depth) = approach(ray, w[0], w[1]);
@@ -134,20 +140,39 @@ pub fn hit(ray: Ray3d, per_px: f32, lines: &[BusLine]) -> Option<Hit> {
                 continue;
             }
             let half = line.half_widths[k].max(line.half_widths[k + 1]);
-            let reach = half + PICK_PX * per_px * depth;
-            let miss = at.distance(ray.get_point(depth)) / reach;
+            let off = at.distance(ray.get_point(depth));
+            if off <= half {
+                if met.is_none_or(|m| depth < m.depth - 1e-4) {
+                    met = Some(Hit {
+                        line: i,
+                        at,
+                        depth,
+                        on_band: true,
+                    });
+                }
+                continue;
+            }
+            let miss = off / (half + PICK_PX * per_px * depth);
             if miss > 1.0 {
                 continue;
             }
-            let better = best.is_none_or(|(m, h)| {
+            let better = near.is_none_or(|(m, h)| {
                 miss < m - 1e-4 || ((miss - m).abs() <= 1e-4 && depth < h.depth)
             });
             if better {
-                best = Some((miss, Hit { line: i, at, depth }));
+                near = Some((
+                    miss,
+                    Hit {
+                        line: i,
+                        at,
+                        depth,
+                        on_band: false,
+                    },
+                ));
             }
         }
     }
-    best.map(|(_, h)| h)
+    met.or(near.map(|(_, h)| h))
 }
 
 /// The point of the polyline `points` nearest `p`, and the index of the segment it lies on.

@@ -480,6 +480,53 @@ fn should_pick_whichever_of_a_bus_and_a_tower_the_ray_meets_first() {
     );
 }
 
+/// `line` laid along z instead of x, through `x`, its points raised by `rise`.
+fn across(mut line: BusLine, x: f32, rise: f32) -> BusLine {
+    let turn = |p: &mut Vec3| *p = Vec3::new(x, p.y + rise, p.x);
+    line.corners.iter_mut().for_each(turn);
+    line.drawn.iter_mut().for_each(turn);
+    line
+}
+
+#[test]
+fn should_pick_the_bus_that_hops_over_another_where_the_ray_meets_both() {
+    // 7 to 8 runs along x on the floor; 7 to 9 crosses it along z, hopping 0.35 over it.
+    let under = bus(7, 8, 0.15, 0.0);
+    let over = across(bus(7, 9, 0.15, 0.0), 0.0, 0.35);
+    // Straight down onto the crossing, a little off the hopping bus's centreline and dead on
+    // the floor bus's: both bands are under the ray, and the hop is the one seen.
+    let ray = down_from(Vec3::new(0.05, 20.0, 0.0), Vec3::new(0.05, 0.0, 0.0));
+    let Some(Target::Bus(picked)) = target_at(ray, 1e-3, &[], &[], &[under, over]) else {
+        panic!("a bus under the ray");
+    };
+    assert_eq!(picked.key.b, pid(9), "the band on top");
+}
+
+#[test]
+fn should_pick_a_tower_over_a_bus_running_along_its_foot_that_the_ray_only_nears() {
+    let root = Entity::from_bits(42);
+    let tower = [(root, pid(7), Vec3::ZERO, size(2.0, 8.0))];
+    // A bus along z at the foot of the tower's +x face, 0.3 out.
+    let foot = across(bus(7, 8, 0.15, 0.0), 1.3, 0.0);
+    // From out in front, low onto the face 0.45 above the bus: the band is under no part of
+    // the ray, which at 5 px of 4 milliradians passes within reach of it.
+    let ray = down_from(Vec3::new(20.0, 2.0, 0.0), Vec3::new(1.0, 0.6, 0.0));
+    assert_eq!(
+        target_at(ray, 4e-3, &tower, &[], std::slice::from_ref(&foot)),
+        Some(Target::Object(Selection {
+            id: pid(7),
+            root,
+            focus: Focus::Process,
+        })),
+        "the tower the ray meets"
+    );
+    // With no tower there, the near miss picks the bus.
+    assert!(matches!(
+        target_at(ray, 4e-3, &[], &[], &[foot]),
+        Some(Target::Bus(_))
+    ));
+}
+
 /// A camera 10 from the origin on +z looking at it, with a 90° vertical field of view on a
 /// 1600 × 900 window, as the renderer would compute it, and the orbit marking it as the
 /// scene's camera.
