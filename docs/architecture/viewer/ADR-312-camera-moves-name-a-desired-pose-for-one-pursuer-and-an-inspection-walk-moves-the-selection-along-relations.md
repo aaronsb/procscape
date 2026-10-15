@@ -72,7 +72,13 @@ considered:
     said: "Kind it has most of"
     via: the operator's choice in a session question on ADR-312's not-confident probe (related), whether the largest set of related pipes is the kind of connection the process has most of or the busiest bundle leaving one side of its tower, over 'Busiest bundle on the tower'; the option labels were written by the agent; relayed by the coordinating session, 2026-10-15
     covers: [related]
-status: proposed
+  - operator: aaronsb
+    said: "I reviewed the docs focusing mostly on the diagrams. In particular adr 307 was the most useful. They captured my intentions quite well, since a lot of this was discussed in previous sessions. Id say accept."
+    via: "session message, 2026-10-15, after the operator read the draft records remotely, focusing on their diagrams; it answers the reading list of ADR-314, ADR-312, ADR-310 and ADR-304 to ADR-307 (PRs #99, #85, #74 and #62)"
+  - operator: aaronsb
+    said: "All on the reading list (Recommended)"
+    via: "the operator's choice in a session question, 2026-10-15, 'Which records should I accept?', over 'Only the #62 strata set (304–307)'. The option labels and descriptions were written by the agent; the chosen one read: 'ADR-314 routing, ADR-312 camera/walk, ADR-310 control panel, and ADR-304–307 strata/catalog/inspector (#62). Merge each PR; close the ramp-sheet PR #75 as superseded by ADR-314.' The operator was remote"
+status: accepted
 date: 2026-10-15
 deciders:
   - aaronsb
@@ -382,3 +388,6 @@ The concept sheet shows:
   - **Relation to Open related buses:** that option gives the starting set, and the list moves among the rest.
   - **Counts:** headers count what they list.
   - **Probes:** no new probe; the request is specific enough to act on.
+- 2026-10-15, at acceptance, after ADR-310 was accepted (PR #74):
+  - **Control ids** (decision 8): ADR-310 as accepted names a control `<shade>.<row>` and has no case for a group within a shade. Decision 8's rows therefore take the ids this record named for that case: `view.camera-double-click`, `view.camera-fly-speed`, `view.camera-follow-speed`, `view.camera-follow-toward`, `view.navigation-select-on-arrival` and `view.navigation-open-related-buses`. In the settings file they are keys of the `[view]` table under the same names. The `camera.*` and `navigation.*` ids in decision 8's table do not apply.
+  - **The other two dependencies:** ADR-310 as accepted names neither toggles inside other panels as a route to a control nor these rows among what it saves. They stand as decision 8 states them.
