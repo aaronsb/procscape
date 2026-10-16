@@ -116,7 +116,7 @@ fn should_select_a_terminals_process_with_the_terminal_in_focus() {
     // Low from the front: through the end-piece, then the tower's +z face behind it.
     let through = down_from(Vec3::new(0.0, 3.0, 20.0), Vec3::new(0.0, 0.4, 2.6));
     assert_eq!(
-        target_at(through, 1e-3, &towers, &terminals, &[], &[], &[]),
+        target_at(through, 1e-3, &towers, &terminals, &[], &[], &[], &[]),
         Some(Target::Object(Selection {
             id,
             root,
@@ -126,7 +126,7 @@ fn should_select_a_terminals_process_with_the_terminal_in_focus() {
     // Over the end-piece's top at 0.8: the tower's face at mid-height.
     let over = down_from(Vec3::new(0.0, 3.0, 20.0), Vec3::new(0.0, 5.0, 0.0));
     assert_eq!(
-        target_at(over, 1e-3, &towers, &terminals, &[], &[], &[]),
+        target_at(over, 1e-3, &towers, &terminals, &[], &[], &[], &[]),
         Some(Target::Object(Selection {
             id,
             root,
@@ -134,7 +134,7 @@ fn should_select_a_terminals_process_with_the_terminal_in_focus() {
         }))
     );
     assert_eq!(
-        target_at(through, 1e-3, &[], &terminals, &[], &[], &[]),
+        target_at(through, 1e-3, &[], &terminals, &[], &[], &[], &[]),
         None,
         "a terminal whose tower is gone selects nothing"
     );
@@ -202,17 +202,17 @@ fn should_select_a_beams_process_with_the_beam_in_focus_by_its_riser_or_its_coll
     // From the front, through the riser halfway up.
     let riser = down_from(Vec3::new(-4.4, 30.0, 40.0), Vec3::new(-4.4, 30.0, 5.65));
     assert_eq!(
-        target_at(riser, 1e-3, &towers, &[], &beams, &[], &[]),
+        target_at(riser, 1e-3, &towers, &[], &beams, &[], &[], &[]),
         selection
     );
     // From above, onto the collar beside the riser.
     let collar = down_from(Vec3::new(-3.9, 80.0, 5.65), Vec3::new(-3.9, 54.0, 5.65));
     assert_eq!(
-        target_at(collar, 1e-3, &towers, &[], &beams, &[], &[]),
+        target_at(collar, 1e-3, &towers, &[], &beams, &[], &[], &[]),
         selection
     );
     assert_eq!(
-        target_at(riser, 1e-3, &[], &[], &beams, &[], &[]),
+        target_at(riser, 1e-3, &[], &[], &beams, &[], &[], &[]),
         None,
         "a beam whose tower is gone selects nothing"
     );
@@ -402,6 +402,43 @@ fn should_clear_the_selection_when_its_tower_goes() {
     assert!(!outlined(&mut app).1, "the outline is no longer drawn");
 }
 
+#[test]
+fn should_select_a_queued_tower_only_once_it_stands() {
+    use crate::towers::{
+        Backlog, FeedEvent,
+        tests::{Frames, pid, spot, tower_of},
+    };
+    let mut frames = Frames::new();
+    frames
+        .app
+        .add_plugins(SelectPlugin)
+        .init_resource::<BusLines>()
+        .init_resource::<crate::buses::Routed>()
+        .init_resource::<Assets<GizmoAsset>>()
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<EguiWantsInput>();
+    // More boxes than a frame spawns, process 60's tower last among them.
+    let burst = (1..=60)
+        .map(|n| tower_of(pid(n), 20, spot(n as f32 * 10.0)))
+        .collect();
+    frames.run(vec![FeedEvent::Upsert(burst)]);
+    let select = |frames: &mut Frames| {
+        frames.app.world_mut().write_message(SelectRequest::Pid(60));
+        frames.run(Vec::new());
+        selected_process(&frames.app)
+    };
+    assert_eq!(select(&mut frames), None, "still queued");
+    while !frames.app.world().resource::<Backlog>().is_empty() {
+        frames.run(Vec::new());
+    }
+    let selection = select(&mut frames).expect("it stands now");
+    assert_eq!(selection.id, pid(60));
+    let root = frames.app.world().entity(selection.root);
+    assert_eq!(root.get::<Tower>().map(|t| t.id), Some(pid(60)));
+}
+
 fn press_escape(app: &mut App) {
     let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
     keys.release(KeyCode::Escape);
@@ -536,7 +573,8 @@ fn should_pick_whichever_of_a_bus_and_a_tower_the_ray_meets_first() {
     let root = Entity::from_bits(42);
     let behind = [(root, pid(7), Vec3::new(0.0, 0.0, -3.0), size(2.0, 8.0))];
     let lines = [bus(7, 8, 0.15, 0.0)];
-    let Some(Target::Bus(picked)) = target_at(ray, 1e-3, &behind, &[], &[], &[], &lines) else {
+    let Some(Target::Bus(picked)) = target_at(ray, 1e-3, &behind, &[], &[], &[], &lines, &[])
+    else {
         panic!("the bus stands before the tower");
     };
     assert_eq!(picked.key, lines[0].key);
@@ -547,7 +585,7 @@ fn should_pick_whichever_of_a_bus_and_a_tower_the_ray_meets_first() {
     );
     let before = [(root, pid(7), Vec3::new(0.0, 0.0, 6.0), size(2.0, 8.0))];
     assert_eq!(
-        target_at(ray, 1e-3, &before, &[], &[], &[], &lines),
+        target_at(ray, 1e-3, &before, &[], &[], &[], &lines, &[]),
         Some(Target::Object(Selection {
             id: pid(7),
             root,
@@ -573,7 +611,8 @@ fn should_pick_the_bus_that_hops_over_another_where_the_ray_meets_both() {
     // Straight down onto the crossing, a little off the hopping bus's centreline and dead on
     // the floor bus's: both bands are under the ray, and the hop is the one seen.
     let ray = down_from(Vec3::new(0.05, 20.0, 0.0), Vec3::new(0.05, 0.0, 0.0));
-    let Some(Target::Bus(picked)) = target_at(ray, 1e-3, &[], &[], &[], &[], &[under, over]) else {
+    let Some(Target::Bus(picked)) = target_at(ray, 1e-3, &[], &[], &[], &[], &[under, over], &[])
+    else {
         panic!("a bus under the ray");
     };
     assert_eq!(picked.key.b, pid(9), "the band on top");
@@ -596,7 +635,8 @@ fn should_pick_a_tower_over_a_bus_running_along_its_foot_that_the_ray_only_nears
             &[],
             &[],
             &[],
-            std::slice::from_ref(&foot)
+            std::slice::from_ref(&foot),
+            &[]
         ),
         Some(Target::Object(Selection {
             id: pid(7),
@@ -607,7 +647,7 @@ fn should_pick_a_tower_over_a_bus_running_along_its_foot_that_the_ray_only_nears
     );
     // With no tower there, the near miss picks the bus.
     assert!(matches!(
-        target_at(ray, 4e-3, &[], &[], &[], &[], &[foot]),
+        target_at(ray, 4e-3, &[], &[], &[], &[], &[foot], &[]),
         Some(Target::Bus(_))
     ));
 }
@@ -1245,4 +1285,36 @@ fn should_select_a_plate_seen_from_above_past_the_floors_edge() {
     // plate without crossing the floor.
     let (_, storage) = click_the_root_plate_from(Vec3::new(0.0, 20.0, 600.0));
     assert_eq!(storage, Some(StorageKey::Fs(crate::demo::ROOT)));
+}
+
+#[test]
+fn should_select_a_core_its_ray_meets_before_any_tower() {
+    use crate::cores::Pyramid;
+    let cores = [
+        Pyramid {
+            number: 3,
+            base: Vec3::new(0.0, -35.5, 0.0),
+        },
+        Pyramid {
+            number: 4,
+            base: Vec3::new(2.8, -35.5, 0.0),
+        },
+    ];
+    // From below the floor, toward the second pyramid's middle.
+    let ray = down_from(Vec3::new(2.8, -30.0, 40.0), Vec3::new(2.8, -34.5, 0.0));
+    assert_eq!(
+        target_at(ray, 1e-3, &[], &[], &[], &[], &[], &cores),
+        Some(Target::Core(4))
+    );
+    // A tower in front of it on the ray wins.
+    let root = Entity::from_bits(42);
+    let id = ProcessId {
+        pid: 7,
+        start_ticks: 1,
+    };
+    let towers = [(root, id, Vec3::new(2.8, -34.0, 20.0), size(4.0, 8.0))];
+    assert!(matches!(
+        target_at(ray, 1e-3, &towers, &[], &[], &[], &[], &cores),
+        Some(Target::Object(_))
+    ));
 }

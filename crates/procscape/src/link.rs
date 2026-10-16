@@ -16,6 +16,11 @@
 //! ([`relations`]). The firmware the collector read at its start comes with every snapshot
 //! and goes to the scene as it is ([`FeedEvent::Firmware`]).
 //!
+//! The machine's CPUs are mirrored from the snapshot and each delta's moved busy shares. After
+//! each frame the cores, with the core lines of the running processes and of the selected one
+//! (ADR-305 §8), go to the scene ([`FeedEvent::Cores`]) when they differ from what was last
+//! sent.
+//!
 //! What the collector's `Hello` says about its peer rule (ADR-402) is checked against how it
 //! was reached. A viewer a privileged collector started (`--collector-fd`) links over that
 //! socket pair once and never reconnects. A collector reached by path is either open
@@ -41,7 +46,7 @@ use std::{
 use bevy::prelude::*;
 use procscape_layout::{Family, Node, Placement, UpperFloor};
 use procscape_protocol::{
-    ClientFrame, Delta, Ends, MapState, PROTOCOL_VERSION, PathId, PeerRule, ProcessId,
+    ClientFrame, Cpu, Delta, Ends, MapState, PROTOCOL_VERSION, PathId, PeerRule, ProcessId,
     ProcessRecord, Refusal, Relation, RelationKey, ServerFrame, Snapshot,
     framing::{self, MAX_FRAME},
     local_socket,
@@ -51,6 +56,7 @@ use crate::{
     camera::keyboard_free,
     cards::{self, Card},
     category,
+    cores::Cores,
     details::{self, Details, DetailsSlot, Sockets},
     palette,
     peer::{self, DevGate},
@@ -147,6 +153,10 @@ struct Mirror {
     conceal: Option<u32>,
     /// Storage and every process's file links (ADR-203).
     storage: storage::StorageMirror,
+    /// The machine's CPUs, by number.
+    cpus: Vec<Cpu>,
+    /// The cores last sent to the scene on this connection; none before the first.
+    cores: Option<Cores>,
 }
 
 impl Mirror {
@@ -185,6 +195,19 @@ impl Mirror {
             && details.sockets.buses.is_empty();
         details.files = self.storage.open_files(id);
         Some(details)
+    }
+
+    /// The cores and core lines, when they differ from what was last sent.
+    fn cores_changed(&mut self, selected: Option<ProcessId>) -> Option<FeedEvent> {
+        let cores = Cores::of(
+            &self.cpus,
+            self.processes.iter().map(|(&id, p)| (id, &p.stats)),
+            selected,
+        );
+        (self.cores.as_ref() != Some(&cores)).then(|| {
+            self.cores = Some(cores.clone());
+            FeedEvent::Cores(cores)
+        })
     }
 
     /// A process's memory cards; none when its map is empty or unreadable.
@@ -380,6 +403,7 @@ impl Mirror {
         self.seq = snapshot.seq;
         self.paths = snapshot.paths;
         self.processes = fresh;
+        self.cpus = snapshot.cpus;
         self.take_relations(snapshot.relations, snapshot.ends);
         self.storage
             .take(snapshot.storage, snapshot.files, snapshot.captured_at_ms);
@@ -453,6 +477,11 @@ impl Mirror {
                 self.ends.remove(&id);
             } else {
                 self.ends.insert(id, ends);
+            }
+        }
+        for (number, busy) in delta.cpu_busy {
+            if let Ok(i) = self.cpus.binary_search_by_key(&number, |c| c.number) {
+                self.cpus[i].busy = busy;
             }
         }
         self.seq = delta.seq;
@@ -726,6 +755,7 @@ fn stream(
                     .into_iter()
                     .map(|p| (p.info.id, p))
                     .collect();
+                mirror.cpus = snapshot.cpus;
                 mirror.take_relations(snapshot.relations, snapshot.ends);
                 mirror
                     .storage
@@ -782,6 +812,7 @@ fn stream(
                     .into_iter()
                     .flatten(),
             )
+            || !send_all(feed, mirror.cores_changed(*selected))
         {
             return Ok(());
         }

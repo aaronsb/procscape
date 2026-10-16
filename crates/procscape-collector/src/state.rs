@@ -22,6 +22,7 @@ use procscape_protocol::{
 
 pub use self::relations::{Limits, Sources};
 use crate::{
+    cpus::Cpus,
     fds::{Budget, Descriptors, FdRead},
     maps::{MapsError, PathTable, conceal, parse_maps},
     procfs::{self, Buffers, Identity, MapsRead, Observed, Reader, Scan},
@@ -89,6 +90,8 @@ pub struct TickReport {
     pub maps_parsed: usize,
     /// The relations scan, on a tick that ran one.
     pub scan: Option<ScanReport>,
+    /// Wall time spent reading and parsing `/proc/stat`, microseconds.
+    pub cpus_us: f64,
 }
 
 /// The path table is compacted once it holds more entries than this and twice as many
@@ -134,6 +137,8 @@ pub struct State {
     unread: HashSet<ProcessId>,
     /// Disks, filesystems, swap and each process's file links (ADR-203).
     storage: StorageState,
+    /// The machine's CPUs, their topology read at the first live tick (ADR-305 §8).
+    cpus: Option<Cpus>,
     /// The host's firmware, read once at start and sent in every snapshot (ADR-305 §11).
     firmware: Firmware,
     /// Figures from the last tick.
@@ -190,6 +195,7 @@ impl State {
             dropped: 0,
             unread: HashSet::new(),
             storage: StorageState::new(own_uid, UsagePolicy::for_run(conceal, privileged)),
+            cpus: None,
             firmware: Firmware::default(),
             report: TickReport::default(),
         }
@@ -290,6 +296,9 @@ impl State {
         };
         let observed = self.read_all(scanning.then_some(&scan));
         let mut delta = self.advance(observed, scanning, scan::ms(started), Sources::live);
+        let (moved, micros) = self.cpus.get_or_insert_with(Cpus::read).sample();
+        delta.cpu_busy = moved;
+        self.report.cpus_us = micros;
         self.storage_tick(scanning, &mut delta);
         delta
     }
@@ -384,6 +393,7 @@ impl State {
             processes: self.entries.len(),
             maps_parsed,
             scan: report,
+            cpus_us: 0.0,
         };
         delta
     }
@@ -624,6 +634,10 @@ impl State {
             ends: self.table.ends(),
             storage,
             files,
+            cpus: self
+                .cpus
+                .as_ref()
+                .map_or_else(Vec::new, |c| c.all().to_vec()),
             firmware: self.firmware.clone(),
         }
     }

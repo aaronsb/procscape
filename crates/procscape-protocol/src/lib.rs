@@ -109,6 +109,26 @@ pub struct ProcessStats {
     pub minor_faults: u64,
     /// Major page faults since start.
     pub major_faults: u64,
+    /// The CPU the process's main thread last ran on (`stat` field 39, ADR-305 §8).
+    pub processor: u32,
+}
+
+/// Most CPUs a collector reports: the kernel's own ceiling (`NR_CPUS` at most 8192).
+pub const MAX_CPUS: usize = 8192;
+
+/// One logical CPU of the machine (ADR-305 §8): its place in the topology, read once when
+/// the collector starts, and its busy share, read every tick.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Cpu {
+    /// Its number, as `stat` field 39 names it.
+    pub number: u32,
+    /// Its core, named by the lowest-numbered CPU on it: its SMT siblings share this.
+    pub core: u32,
+    /// Its package (`physical_package_id`).
+    pub package: u32,
+    /// The part of the last tick it spent other than idle or waiting for I/O, in whole
+    /// percent; the first tick's covers the time since boot.
+    pub busy: u8,
 }
 
 /// The memory map of a process as the collector last read it.
@@ -221,6 +241,8 @@ pub struct Snapshot {
     pub storage: Storage,
     /// The [`FileLinks`] of every process that has open regular files, sorted by identity.
     pub files: ProcessFiles,
+    /// The machine's online CPUs, by number.
+    pub cpus: Vec<Cpu>,
     /// The host's firmware, read once at the collector's start (ADR-305 §11); no delta
     /// changes it.
     pub firmware: Firmware,
@@ -260,6 +282,8 @@ pub struct Delta {
     /// tick for a process whose counts may no longer go out (one `--conceal` now hides).
     /// An empty one says the process holds no regular files, or none that may be sent.
     pub files: ProcessFiles,
+    /// CPUs whose busy share moved, by number, with the new share.
+    pub cpu_busy: Vec<(u32, u8)>,
 }
 
 impl Delta {
@@ -281,6 +305,7 @@ impl Delta {
             ends: Vec::new(),
             storage: StorageChange::default(),
             files: Vec::new(),
+            cpu_busy: Vec::new(),
         }
     }
 }
@@ -438,6 +463,12 @@ mod tests {
             ends,
             storage: storage::tests::sample(),
             files: vec![(id(1), FileLinks::from_counts([(0x10301, 3)], 2))],
+            cpus: vec![Cpu {
+                number: 3,
+                core: 1,
+                package: 0,
+                busy: 42,
+            }],
             firmware: Firmware {
                 system: Some(SystemFirmware {
                     vendor: "American Megatrends International, LLC.".into(),
@@ -471,6 +502,7 @@ mod tests {
         delta.exited = vec![id(9)];
         delta.storage = StorageChange::between(&Storage::default(), &storage::tests::sample());
         delta.files = vec![(id(1), FileLinks::default())];
+        delta.cpu_busy = vec![(3, 17)];
         let frame = ServerFrame::Delta(delta);
         assert_eq!(round_trip(&frame), frame);
     }

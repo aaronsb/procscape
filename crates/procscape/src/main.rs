@@ -8,6 +8,7 @@ mod buses;
 mod camera;
 mod cards;
 mod category;
+mod cores;
 mod demo;
 mod details;
 #[cfg(feature = "dev")]
@@ -193,6 +194,7 @@ fn main() -> AppExit {
                 select::SelectPlugin,
                 details::DetailsPlugin,
                 inspector::InspectorPlugin,
+                cores::CorePlugin,
             ),
         ));
     if !cli.demo {

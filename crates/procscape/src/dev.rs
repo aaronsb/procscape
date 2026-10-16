@@ -10,13 +10,14 @@
 //! | Request | Reply |
 //! |---|---|
 //! | `ping` | `{"ok":true}` |
-//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the selected piece of firmware's name and each piece drawn with the centre of its top, the last routing pass (relations given, routed, milliseconds, passes run), and what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds) |
+//! | `state` | pid, frame, fps, tower count, feed steps still queued (a pid selected while its tower is queued selects nothing: wait for `queued` to reach 0), entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the selected piece of firmware's name and each piece drawn with the centre of its top, the cores (CPUs drawn, core lines, the selected CPU), the last routing pass (relations given, routed, milliseconds, passes run), and what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds) |
+//! | `timings` or `timings reset` | the frame intervals since the viewer started or the last reset: frames, mean, median, 99th percentile and longest in milliseconds, how many took over 33 and over 100 ms, and the eight longest with their frame numbers; `reset` empties the record |
 //! | `wait <frames>` | sent once that many more frames have run |
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
 //! | `fly <x> <y> <z> <yaw> <pitch>`, `fly on` or `fly off` | enters fly mode at that pose or from the current view (as `F` does), or returns to orbit; fly pitch is look elevation, negative looking down (the opposite sense to `orbit`'s) |
 //! | `look <pid> [<distance>]` or `look storage [<distance>]` | points the camera at that process's tower, from 40 away by default, or at the middle of the storage stratum, from 80 |
-//! | `select <pid> [listening\|unpaired\|unplaced\|beam]`, `select bus <pid> <pid> [unix\|pipe\|inet\|shared]`, `select disk <name>`, `select fs <mount point>`, `select firmware <system\|efi\|tpm\|microcode\|cardN\|nvmeN>` or `select none` | selects that process's tower, its terminal of that class or its beam, the bus between two processes tied at the middle of its route, the disk with that kernel or device-mapper name, the filesystem mounted there, or that piece of firmware on bedrock, opening its panel beside any other (ADR-309); or clears every selection; an error when no tower has that pid, no such terminal, beam, disk, filesystem or piece of firmware is drawn or no such bus is routed |
+//! | `select <pid> [listening\|unpaired\|unplaced\|beam]`, `select bus <pid> <pid> [unix\|pipe\|inet\|shared]`, `select disk <name>`, `select fs <mount point>`, `select firmware <system\|efi\|tpm\|microcode\|cardN\|nvmeN>`, `select core <cpu>` or `select none` | selects that process's tower, its terminal of that class or its beam, the bus between two processes tied at the middle of its route, the disk with that kernel or device-mapper name, the filesystem mounted there, that piece of firmware on bedrock, or the core of that CPU, opening its panel beside any other (ADR-309); or clears every selection; an error when no tower has that pid, no such terminal, beam, disk, filesystem, piece of firmware or core is drawn or no such bus is routed |
 //! | `click <x> <y>` | picks at that viewport point, in logical pixels, as a click there would, without a real click's egui and fly-mode checks |
 //! | `filter [<text>]` | narrows the bus panel's list to the buses whose text holds that text, ignoring case, or with none shows them all; a new bus selection clears it, so `wait` a frame after `select` or `click` first |
 //! | `rearrange` | asks the collector link for a fresh layout |
@@ -58,15 +59,16 @@ use crate::{
     beams::DrawnBeams,
     buses::{BusStyle, RouteStats, lines::BusLines},
     camera::{FLY_PITCH_LIMIT, FlyCamera, FlyRequest, OrbitCamera, apply_orbit},
+    cores::{Cores, DrawnCores},
     firmware::{DrawnFirmware, Piece, SelectedFirmware},
     inspector::BusFilter,
     link::{Link, LinkCommand, LinkStatus},
     peer::{Closer, DevGate},
     routes::Kind,
-    select::{SelectRequest, Selected, SelectedBus, bus_between},
+    select::{SelectRequest, Selected, SelectedBus, SelectedCore, bus_between},
     storage::{DrawnStorage, SelectedStorage, StorageKey, StorageScene},
     terminals::{Class, DrawnTerminals, TerminalStats},
-    towers::Tower,
+    towers::{Backlog, Tower},
 };
 
 /// Longest request line accepted, in bytes.
@@ -118,6 +120,8 @@ impl Plugin for DevControlPlugin {
             stop,
         })
         .init_resource::<PendingWaits>()
+        .init_resource::<FrameTimes>()
+        .add_systems(First, clock_frame)
         .add_systems(
             Update,
             (handle_requests, release_waits).chain().before(apply_orbit),
@@ -152,6 +156,65 @@ impl Requests {
         } else {
             queued
         }
+    }
+}
+
+/// Each frame's interval since the one before it, by frame number, for `timings`: the time
+/// from one frame's start to the next's, so whatever held the main thread is in it.
+#[derive(Resource, Default)]
+struct FrameTimes {
+    last: Option<Instant>,
+    intervals: Vec<(u32, f32)>,
+}
+
+impl FrameTimes {
+    /// The reply to `timings`: the record, or with `reset`, empties it.
+    fn answer(&mut self, args: &str) -> String {
+        if args == "reset" {
+            self.intervals.clear();
+            return ok_reply();
+        }
+        self.json()
+    }
+
+    /// The record as one reply line.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn json(&self) -> String {
+        let mut ms: Vec<f32> = self.intervals.iter().map(|&(_, ms)| ms).collect();
+        ms.sort_by(f32::total_cmp);
+        let at = |q: f32| {
+            ms.get((ms.len().saturating_sub(1) as f32 * q).round() as usize)
+                .copied()
+                .unwrap_or(0.0)
+        };
+        let mean = ms.iter().sum::<f32>() / ms.len().max(1) as f32;
+        let mut worst = self.intervals.clone();
+        worst.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let worst: Vec<String> = worst
+            .iter()
+            .take(8)
+            .map(|(frame, ms)| format!("[{frame},{ms:.1}]"))
+            .collect();
+        format!(
+            r#"{{"ok":true,"frames":{},"mean":{mean:.2},"p50":{:.2},"p99":{:.2},"max":{:.1},"over33":{},"over100":{},"worst":[{}]}}"#,
+            ms.len(),
+            at(0.5),
+            at(0.99),
+            at(1.0),
+            ms.iter().filter(|&&m| m > 33.0).count(),
+            ms.iter().filter(|&&m| m > 100.0).count(),
+            worst.join(","),
+        )
+    }
+}
+
+/// Records how long it has been since the last frame started.
+fn clock_frame(mut times: ResMut<FrameTimes>, frame: Res<FrameCount>) {
+    let now = Instant::now();
+    if let Some(last) = times.last.replace(now) {
+        times
+            .intervals
+            .push((frame.0, (now - last).as_secs_f32() * 1000.0));
     }
 }
 
@@ -595,7 +658,8 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
         let usage = || {
             "usage: select <pid> [listening|unpaired|unplaced|beam] \
              | select bus <pid> <pid> [unix|pipe|inet|shared] \
-             | select firmware <system|efi|tpm|microcode|cardN|nvmeN> | select none"
+             | select firmware <system|efi|tpm|microcode|cardN|nvmeN> | select core <cpu> \
+             | select none"
                 .to_owned()
         };
         let words: Vec<&str> = args.split_whitespace().collect();
@@ -613,6 +677,7 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
                 .ok_or_else(usage),
             ["bus", p, q] => Ok(SelectRequest::Bus(pid(p)?, pid(q)?, None)),
             ["bus", p, q, k] => Ok(SelectRequest::Bus(pid(p)?, pid(q)?, Some(kind(k)?))),
+            ["core", n] => pid(n).map(SelectRequest::Core),
             [p] => pid(p).map(SelectRequest::Pid),
             [p, "beam"] => pid(p).map(SelectRequest::Beam),
             [p, class] => {
@@ -637,12 +702,12 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
     }
 }
 
-/// `request` when what it names stands: a tower for its pid, the terminal or the beam it asks
-/// for, or a bus routed between its pids.
+/// `request` when what it names stands: a tower for its pid, the terminal, beam, piece of
+/// firmware or core it asks for, or a bus routed between its pids.
 fn present(
     request: SelectRequest,
     towers: &Query<(&Tower, &Transform)>,
-    (drawn, beams, firmware): (&DrawnTerminals, &DrawnBeams, &DrawnFirmware),
+    (drawn, beams, firmware, cores): (&DrawnTerminals, &DrawnBeams, &DrawnFirmware, &DrawnCores),
     buses: &BusLines,
 ) -> Result<SelectRequest, String> {
     match request {
@@ -662,6 +727,9 @@ fn present(
         }
         SelectRequest::Firmware(piece) if firmware.find(piece).is_none() => {
             Err(format!("no firmware {} drawn", piece.name()))
+        }
+        SelectRequest::Core(n) if cores.get(n).is_none() => {
+            Err(format!("no core drawn for cpu {n}"))
         }
         _ => Ok(request),
     }
@@ -705,8 +773,8 @@ fn capture(
 }
 
 /// What the requests read of what is drawn: the last routing pass, what drawing terminals
-/// cost, the terminals, beams and firmware as drawn, every bus's centreline, and the storage
-/// stratum.
+/// cost, the terminals, beams and firmware as drawn, every bus's centreline, the storage
+/// stratum, and the cores as drawn and fed with the selected one.
 type Drawing<'w> = (
     Res<'w, RouteStats>,
     Res<'w, TerminalStats>,
@@ -716,6 +784,7 @@ type Drawing<'w> = (
     Res<'w, BusLines>,
     Res<'w, DrawnStorage>,
     Res<'w, StorageScene>,
+    (Res<'w, DrawnCores>, Res<'w, Cores>, Res<'w, SelectedCore>),
 );
 
 /// The disk or filesystem `select disk <name>` or `select fs <mount point>` names, while it
@@ -767,6 +836,18 @@ fn storage_json(selected: SelectedStorage, drawn: &DrawnStorage) -> String {
     )
 }
 
+/// The cores as JSON: CPUs drawn, core lines, and the selected CPU.
+fn cores_json(drawn: &DrawnCores, cores: &Cores, selected: SelectedCore) -> String {
+    format!(
+        r#"{{"drawn":{},"lines":{},"selected":{}}}"#,
+        drawn.0.len(),
+        cores.lines.len(),
+        selected
+            .0
+            .map_or_else(|| "null".to_owned(), |n| n.to_string())
+    )
+}
+
 /// Every slot's selection, and the bus panel's filter.
 type Selections<'w> = (
     Res<'w, Selected>,
@@ -792,8 +873,8 @@ fn handle_requests(
     mut fly: MessageWriter<FlyRequest>,
     mut select: MessageWriter<SelectRequest>,
     (selected, selected_bus, mut filter, selected_firmware, selected_storage): Selections,
-    mut buses: ResMut<BusStyle>,
-    (routing, terminals, drawn, beams, firmware, lines, stratum, scene): Drawing,
+    (mut buses, mut times, backlog): (ResMut<BusStyle>, ResMut<FrameTimes>, Res<Backlog>),
+    (routing, terminals, drawn, beams, firmware, lines, stratum, scene, (drawn_cores, cores, core)): Drawing,
 ) {
     if requests.stop.load(Ordering::SeqCst) {
         waits.0.clear();
@@ -804,6 +885,7 @@ fn handle_requests(
         let response = match (verb, args) {
             ("ping", "") => Some(ok_reply()),
             ("trunks", n) => Some(set_trunks(n, &mut buses)),
+            ("timings", "" | "reset") => Some(times.answer(args)),
             ("state", "") => {
                 let fps = diagnostics
                     .get(&FrameTimeDiagnosticsPlugin::FPS)
@@ -816,11 +898,13 @@ fn handle_requests(
                 let (selected, bus) = selection_json(&selected, &selected_bus, &filter);
                 let storage = storage_json(*selected_storage, &stratum);
                 let firmware = firmware_json(*selected_firmware, &firmware);
+                let cores = cores_json(&drawn_cores, &cores, *core);
                 Some(format!(
-                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},"bus":{bus},"firmware":{firmware},"storage":{storage},{drawing}}}"#,
+                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"queued":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},"bus":{bus},"firmware":{firmware},"cores":{cores},"storage":{storage},{drawing}}}"#,
                     std::process::id(),
                     frame.0,
                     towers.iter().count(),
+                    backlog.len(),
                     entities.iter().count(),
                 ))
             }
@@ -877,9 +961,10 @@ fn handle_requests(
                 })
             }
             ("select" | "click", args) => Some(
-                match parse_select(verb, args)
-                    .and_then(|r| present(r, &towers, (&drawn, &beams, &firmware), &lines))
-                {
+                match parse_select(verb, args).and_then(|r| {
+                    let drawn = (&*drawn, &*beams, &*firmware, &*drawn_cores);
+                    present(r, &towers, drawn, &lines)
+                }) {
                     Ok(request) => {
                         select.write(request);
                         ok_reply()
