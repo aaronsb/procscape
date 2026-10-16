@@ -10,7 +10,7 @@
 //! | Request | Reply |
 //! |---|---|
 //! | `ping` | `{"ok":true}` |
-//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the last routing pass (relations given, routed, milliseconds, passes run), and what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds) |
+//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the last routing pass (relations given, routed, milliseconds, passes run, passes skipped as unchanged, the longest main-thread frame routing took), and what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds) |
 //! | `wait <frames>` | sent once that many more frames have run |
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
@@ -23,6 +23,7 @@
 //! | `trunks <n>` or `trunks off` | sets the bus trunk threshold, or turns trunks off |
 //! | `bundling on` or `bundling off` | routes long buses along desire paths, or every bus in the fixed shape |
 //! | `levels on` or `levels off` | cruises buses at flight levels, or keeps them on the tray plane humping where they cross |
+//! | `background on` or `background off` | routes off the main thread, or on it with the frame waiting, to compare frame times |
 //! | `routes <absolute path>` | writes what routing is given (every tower's endpoint and every relation) as text, for measuring routing offline |
 //! | `quit` | exits the viewer |
 //!
@@ -63,7 +64,7 @@ use procscape_protocol::{
 use crate::{
     ViewTarget,
     beams::DrawnBeams,
-    buses::{self, BusStyle, Relations, RouteStats, lines::BusLines},
+    buses::{self, BusStyle, Relations, RouteStats, RoutingJob, lines::BusLines},
     camera::{FLY_PITCH_LIMIT, FlyCamera, FlyRequest, OrbitCamera, apply_orbit},
     inspector::BusFilter,
     link::{Link, LinkCommand, LinkStatus},
@@ -426,6 +427,18 @@ fn write_routes(
     }
 }
 
+/// Routes off the main thread from `background on`, or on it, the frame waiting for each
+/// pass, from `background off`.
+fn set_background(args: &str, job: &mut RoutingJob) -> String {
+    match args {
+        "on" | "off" => {
+            job.inline = args == "off";
+            ok_reply()
+        }
+        _ => error_reply("usage: background on | off"),
+    }
+}
+
 /// Parses `trunks <n>`, the bus trunk threshold, or `trunks off`.
 fn parse_trunks(args: &str) -> Result<usize, String> {
     const USAGE: &str = "usage: trunks <n of 2 or more> | off";
@@ -517,11 +530,13 @@ fn camera_json((o, t, fly): (&OrbitCamera, &Transform, Option<&FlyCamera>)) -> S
 /// `terminals` members of a JSON object.
 fn drawing_json(r: &RouteStats, t: &TerminalStats) -> String {
     format!(
-        r#""routing":{{"relations":{},"routed":{},"ms":{:.1},"passes":{}}},"terminals":{{"runs":{},"obstacles":{},"rows":{},"meshes":{},"spawned":{},"ms":{:.1}}}"#,
+        r#""routing":{{"relations":{},"routed":{},"ms":{:.1},"passes":{},"skipped":{},"frame_ms_max":{:.1}}},"terminals":{{"runs":{},"obstacles":{},"rows":{},"meshes":{},"spawned":{},"ms":{:.1}}}"#,
         r.relations,
         r.routed,
         r.ms,
         r.passes,
+        r.skipped,
+        r.frame_ms_max,
         t.runs,
         t.obstacles,
         t.rows,
@@ -745,7 +760,7 @@ fn handle_requests(
     mut fly: MessageWriter<FlyRequest>,
     mut select: MessageWriter<SelectRequest>,
     (selected, selected_bus, mut filter): (Res<Selected>, Res<SelectedBus>, ResMut<BusFilter>),
-    (mut buses, relations): (ResMut<BusStyle>, Res<Relations>),
+    (mut buses, relations, mut job): (ResMut<BusStyle>, Res<Relations>, ResMut<RoutingJob>),
     (routing, terminals, drawn, beams, lines): Drawing,
 ) {
     if requests.stop.load(Ordering::SeqCst) {
@@ -757,6 +772,7 @@ fn handle_requests(
         let response = match (verb, args) {
             ("ping", "") => Some(ok_reply()),
             ("trunks" | "bundling" | "levels", args) => Some(set_style(verb, args, &mut buses)),
+            ("background", args) => Some(set_background(args, &mut job)),
             ("routes", path) => Some(write_routes(path, &towers, &relations.0)),
             ("state", "") => {
                 let fps = diagnostics

@@ -134,6 +134,7 @@ fn should_reroute_only_for_a_tower_a_bus_reaches() {
 /// and how many routing passes have run.
 fn joined() -> (Frames, u64) {
     let mut frames = Frames::scene();
+    inline(&mut frames);
     frames.run(vec![
         FeedEvent::Upsert(
             [0.0, 14.4, 28.8]
@@ -155,6 +156,54 @@ fn joined() -> (Frames, u64) {
 
 fn passes(frames: &Frames) -> u64 {
     frames.app.world().resource::<RouteStats>().passes
+}
+
+/// Routes on the main thread, each frame waiting for its pass, so a test counts passes
+/// frame by frame.
+fn inline(frames: &mut Frames) {
+    frames.app.world_mut().resource_mut::<RoutingJob>().inline = true;
+}
+
+#[test]
+fn should_keep_the_last_routing_until_a_background_pass_lands() {
+    let mut frames = Frames::scene();
+    frames.run(vec![
+        FeedEvent::Upsert(
+            [0.0, 14.4]
+                .into_iter()
+                .zip(1..)
+                .map(|(x, n)| tower_of(pid(n), 2, spot(x)))
+                .collect(),
+        ),
+        FeedEvent::Relations(vec![Relation {
+            a: pid(1),
+            b: pid(2),
+            kind: Kind::Unix,
+            candidate: false,
+        }]),
+    ]);
+    let started = Instant::now();
+    while passes(&frames) == 0 && started.elapsed().as_secs() < 10 {
+        assert_eq!(
+            frames.app.world().resource::<Routed>().0.strands.len(),
+            0,
+            "nothing is drawn before the first pass lands"
+        );
+        frames.run(Vec::new());
+    }
+    assert_eq!(passes(&frames), 1, "the pass lands within ten seconds");
+    assert_eq!(frames.app.world().resource::<Routed>().0.strands.len(), 1);
+    assert!(!frames.app.world().resource::<RoutingJob>().busy());
+}
+
+#[test]
+fn should_skip_a_pass_when_nothing_it_reads_has_changed() {
+    let (mut frames, before) = joined();
+    let style = frames.app.world().resource::<BusStyle>().0;
+    frames.app.world_mut().resource_mut::<BusStyle>().0 = style;
+    frames.run(Vec::new());
+    let stats = *frames.app.world().resource::<RouteStats>();
+    assert_eq!((stats.passes, stats.skipped), (before, 1));
 }
 
 #[test]

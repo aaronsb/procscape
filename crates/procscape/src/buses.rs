@@ -16,6 +16,7 @@ use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, MeshTag, PrimitiveTopology},
     prelude::*,
+    tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future},
 };
 
 use crate::{
@@ -49,10 +50,101 @@ pub struct RouteStats {
     pub relations: usize,
     /// Relations routed: both ends stand.
     pub routed: usize,
-    /// How long the pass took, in milliseconds, sweeping and the lines for picking included.
+    /// How long the pass took, in milliseconds, sweeping and the lines for picking included:
+    /// how stale the buses were by the time it landed.
     pub ms: f32,
     /// Passes run since the viewer started.
     pub passes: u64,
+    /// Passes not run because nothing routing reads had changed since the last one.
+    pub skipped: u64,
+    /// The longest the main thread has spent on routing in one frame, in milliseconds:
+    /// snapshotting a pass's inputs, or putting its meshes in place.
+    pub frame_ms_max: f32,
+}
+
+/// What a routing pass hands back: the routing, each group's swept band, the lines for
+/// picking, and how long it took.
+struct Finished {
+    routing: Routing,
+    bands: Vec<((Group, bool), MeshData)>,
+    lines: Vec<lines::BusLine>,
+    relations: usize,
+    ms: f32,
+}
+
+/// The routing pass in flight, at most one: routing runs off the main thread, the frame
+/// drawing the last pass that landed until the next one does. Changes while a pass runs
+/// are gathered into the next.
+#[derive(Resource, Default)]
+pub struct RoutingJob {
+    task: Option<Task<Finished>>,
+    /// Something routing reads changed since the last pass began.
+    dirty: bool,
+    /// The last pass's inputs, hashed, so a pass over the same inputs is skipped.
+    last: Option<u64>,
+    /// Route on the main thread instead, the frame waiting for the pass: for tests, and
+    /// for comparing frame times (`background off` at the dev socket).
+    pub inline: bool,
+}
+
+#[cfg(test)]
+impl RoutingJob {
+    /// Whether a pass is running or waiting to begin.
+    #[must_use]
+    pub fn busy(&self) -> bool {
+        self.task.is_some() || self.dirty
+    }
+}
+
+/// A hash of everything a routing pass reads: the style, each tower's place and box, and
+/// each relation's ends and kind.
+fn inputs_hash(
+    ends: &HashMap<ProcessId, Endpoint>,
+    relations: &[Relation],
+    style: routes::Style,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (style.trunk_at, style.bundling, style.levels).hash(&mut h);
+    let mut ids: Vec<&ProcessId> = ends.keys().collect();
+    ids.sort();
+    for id in ids {
+        let e = &ends[id];
+        id.hash(&mut h);
+        [e.at.x, e.at.z, e.half, e.top]
+            .map(f32::to_bits)
+            .hash(&mut h);
+        (e.floor, e.category).hash(&mut h);
+    }
+    for r in relations {
+        (r.a, r.b, r.kind, r.candidate).hash(&mut h);
+    }
+    h.finish()
+}
+
+/// One routing pass, off the main thread: route, sweep every band, and build the lines.
+fn pass(
+    ends: &HashMap<ProcessId, Endpoint>,
+    relations: &[Relation],
+    style: routes::Style,
+) -> Finished {
+    let started = Instant::now();
+    let routing = routes::route(ends, relations, style);
+    let mut groups: HashMap<(Group, bool), MeshData> = HashMap::new();
+    for strand in &routing.strands {
+        sweep_strand(
+            groups.entry((strand.group, strand.candidate)).or_default(),
+            strand,
+        );
+    }
+    let lines = lines::build(&routing, relations);
+    Finished {
+        routing,
+        bands: groups.into_iter().collect(),
+        lines,
+        relations: relations.len(),
+        ms: started.elapsed().as_secs_f32() * 1000.0,
+    }
 }
 
 /// How buses are drawn: the trunk threshold, a level of detail for processes with more
@@ -97,6 +189,7 @@ impl Plugin for BusPlugin {
             .init_resource::<RouteStats>()
             .init_resource::<BusStyle>()
             .init_resource::<BusLines>()
+            .init_resource::<RoutingJob>()
             .add_systems(Update, follow.in_set(BusesRouted).after(FeedApplied));
     }
 }
@@ -190,9 +283,10 @@ fn touches(relations: &[Relation], mut changed: impl Iterator<Item = ProcessId>)
 }
 
 /// Reroutes everything when the relations, the style, or a tower at the end of a relation
-/// change. Routing is a global pass over every relation (ADR-301 consequences, #48) that
-/// takes about 170 ms at a live desktop's 1,400 relations, so a tower that no bus reaches,
-/// such as a short-lived process starting, never triggers it; the meshes are simply rebuilt.
+/// change. Routing is a global pass over every relation (ADR-301 consequences, #48, #91), so
+/// it runs on the async compute pool: this system snapshots what the pass reads, skips it
+/// when nothing it reads has changed, and puts the meshes in place when it lands. A tower
+/// that no bus reaches, such as a short-lived process starting, never triggers a pass.
 #[allow(clippy::too_many_arguments)]
 fn follow(
     mut commands: Commands,
@@ -203,30 +297,46 @@ fn follow(
     towers: Query<&Tower>,
     changed: Query<&Tower, Changed<Tower>>,
     existing: Query<Entity, With<Bus>>,
-    mut routed: ResMut<Routed>,
-    mut lines: ResMut<BusLines>,
-    mut stats: ResMut<RouteStats>,
+    mut job: ResMut<RoutingJob>,
+    (mut routed, mut lines, mut stats): (ResMut<Routed>, ResMut<BusLines>, ResMut<RouteStats>),
 ) {
-    if !relations.is_changed()
-        && !style.is_changed()
-        && !touches(&relations.0, changed.iter().map(|t| t.id))
-    {
-        return;
-    }
     let started = Instant::now();
+    if relations.is_changed()
+        || style.is_changed()
+        || touches(&relations.0, changed.iter().map(|t| t.id))
+    {
+        job.dirty = true;
+    }
+    if job.task.is_none() && job.dirty {
+        job.dirty = false;
+        let ends = endpoints(towers.iter());
+        let hash = inputs_hash(&ends, &relations.0, style.0);
+        if job.last == Some(hash) {
+            stats.skipped += 1;
+        } else {
+            job.last = Some(hash);
+            let (rels, style) = (relations.0.clone(), style.0);
+            job.task =
+                Some(AsyncComputeTaskPool::get().spawn(async move { pass(&ends, &rels, style) }));
+        }
+    }
+    let inline = job.inline;
+    let Some(task) = job.task.as_mut() else {
+        return;
+    };
+    let done = if inline {
+        Some(block_on(task))
+    } else {
+        block_on(future::poll_once(task))
+    };
+    let Some(done) = done else {
+        return;
+    };
+    job.task = None;
     for entity in &existing {
         commands.entity(entity).despawn();
     }
-    let ends = endpoints(towers.iter());
-    let routing = routes::route(&ends, &relations.0, style.0);
-    let mut groups: HashMap<(Group, bool), MeshData> = HashMap::new();
-    for strand in &routing.strands {
-        sweep_strand(
-            groups.entry((strand.group, strand.candidate)).or_default(),
-            strand,
-        );
-    }
-    for ((group, candidate), data) in groups {
+    for ((group, candidate), data) in done.bands {
         let marks = if candidate {
             Arrows::None
         } else {
@@ -244,7 +354,7 @@ fn follow(
         ));
     }
     let [r, g, b, _] = palette::GRID.to_srgba().to_u8_array();
-    for rail in &routing.rails {
+    for rail in &done.routing.rails {
         commands.spawn((
             Bus,
             Mesh3d(faceted.cube.clone()),
@@ -253,18 +363,22 @@ fn follow(
             Transform::from_translation(rail.centre).with_scale(rail.size),
         ));
     }
-    lines.0 = lines::build(&routing, &relations.0);
+    lines.0 = done.lines;
     *stats = RouteStats {
-        relations: relations.0.len(),
-        routed: routing.strands.len(),
-        ms: started.elapsed().as_secs_f32() * 1000.0,
+        relations: done.relations,
+        routed: done.routing.strands.len(),
+        ms: done.ms,
         passes: stats.passes + 1,
+        skipped: stats.skipped,
+        frame_ms_max: stats
+            .frame_ms_max
+            .max(started.elapsed().as_secs_f32() * 1000.0),
     };
     debug!(
         "routed {} of {} relations in {:.1} ms",
         stats.routed, stats.relations, stats.ms
     );
-    routed.0 = routing;
+    routed.0 = done.routing;
 }
 
 #[cfg(test)]
