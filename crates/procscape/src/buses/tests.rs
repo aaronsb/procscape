@@ -209,6 +209,21 @@ fn should_skip_a_pass_when_nothing_it_reads_has_changed() {
 }
 
 #[test]
+fn should_key_the_inputs_hash_per_run() {
+    let (ends, relations) = demo_scene();
+    let style = routes::Style::default();
+    let none = BTreeSet::new();
+    let (one, other) = (RandomState::new(), RandomState::new());
+    let hash = |keys| inputs_hash(keys, &ends, &relations, style, &none);
+    assert_eq!(hash(&one), hash(&one), "one key hashes one scene alike");
+    assert_ne!(
+        hash(&one),
+        hash(&other),
+        "another run's key hashes it otherwise"
+    );
+}
+
+#[test]
 fn should_route_once_more_when_a_tower_at_the_end_of_a_bus_moves() {
     let (mut frames, before) = joined();
     assert_eq!(before, 1, "the first frame routes the bus");

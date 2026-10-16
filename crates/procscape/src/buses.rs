@@ -7,6 +7,7 @@
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
+    hash::{BuildHasher, Hash, Hasher, RandomState},
     time::Instant,
 };
 
@@ -82,6 +83,9 @@ pub struct RoutingJob {
     dirty: bool,
     /// The last pass's inputs, hashed, so a pass over the same inputs is skipped.
     last: Option<u64>,
+    /// This run's key for that hash (ADR-313 §5): other users control what it reads of
+    /// their processes, and a per-run key leaves them no collision to aim for.
+    keys: RandomState,
     /// Route on the main thread instead, the frame waiting for the pass: for tests, and
     /// for comparing frame times (`background off` at the dev socket).
     pub inline: bool,
@@ -96,16 +100,16 @@ impl RoutingJob {
     }
 }
 
-/// A hash of everything a routing pass reads: the style, each tower's place and box, each
-/// relation's ends and kind, and the floors the drawn routing found busy.
+/// A hash, keyed by `keys`, of everything a routing pass reads: the style, each tower's
+/// place and box, each relation's ends and kind, and the floors the drawn routing found busy.
 fn inputs_hash(
+    keys: &RandomState,
     ends: &HashMap<ProcessId, Endpoint>,
     relations: &[Relation],
     style: routes::Style,
     was_busy: &BTreeSet<u32>,
 ) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut h = keys.build_hasher();
     (style.trunk_at, style.bundling, style.levels, was_busy).hash(&mut h);
     let mut ids: Vec<&ProcessId> = ends.keys().collect();
     ids.sort();
@@ -314,7 +318,7 @@ fn follow(
         job.dirty = false;
         let ends = endpoints(towers.iter());
         let was_busy = routed.0.busy();
-        let hash = inputs_hash(&ends, &relations.0, style.0, &was_busy);
+        let hash = inputs_hash(&job.keys, &ends, &relations.0, style.0, &was_busy);
         if job.last == Some(hash) {
             stats.skipped += 1;
         } else {
