@@ -61,7 +61,17 @@ considered:
     said: "Yes, provisional: under --conceal only my own processes' endpoints and devices are sent, and an address only another user's process uses does not appear."
     via: skeptic subagent (claude-opus-5-5) as advisor during the operator's overnight /goal run, 2026-10-15, judging the operator's quoted intent
     covers: [conceal]
-status: proposed
+  - operator: aaronsb
+    said: "Default mode should be the users own, and then it can be invoked for full system awareness"
+    via: chat in the strata session, 2026-10-15; no figure shown (exposure, not a visual); first answer to the default probe
+  - operator: aaronsb
+    said: "There's a lot of decisions to hold in my head and if we recorded the opposite then we follow the plan we settled"
+    via: chat in the strata session, 2026-10-15; no figure shown (exposure, not a visual); told the record sends every user's data by default
+  - operator: aaronsb
+    said: "Generally, the convention for tools is you can run them non sudo and they're user scoped and then with sudo they become system scoped (generally)"
+    via: chat in the strata session, 2026-10-15; no figure shown (exposure, not a visual); an unprivileged run reads only the user's own descriptors (ADR-200 decision 7), so this record's decision 7 every-user default applies to a privileged run, which matches this convention
+    covers: [default, conceal]
+status: accepted
 date: 2026-10-15
 deciders:
   - aaronsb
