@@ -571,6 +571,8 @@ impl State {
             processes,
             relations: self.table.relations(),
             ends: self.table.ends(),
+            storage: procscape_protocol::Storage::default(),
+            files: Vec::new(),
         }
     }
 }

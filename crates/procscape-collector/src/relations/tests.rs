@@ -621,6 +621,8 @@ fn should_send_no_inode_address_or_remote_port_in_a_snapshot_of_relations() {
         processes: Vec::new(),
         relations,
         ends: paired.ends.into_iter().collect(),
+        storage: procscape_protocol::Storage::default(),
+        files: Vec::new(),
     });
     let mut bytes = Vec::new();
     procscape_protocol::framing::write_frame(&mut bytes, &snapshot, &mut Vec::new()).unwrap();

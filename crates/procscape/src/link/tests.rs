@@ -48,6 +48,8 @@ fn should_place_a_new_parent_and_child_from_a_resync_without_moving_survivors() 
         ],
         relations: Vec::new(),
         ends: Vec::new(),
+        storage: procscape_protocol::Storage::default(),
+        files: Vec::new(),
     });
     assert!(gone.is_empty());
     assert_eq!(specs.len(), 4);
@@ -191,6 +193,8 @@ fn should_drop_the_slots_of_processes_a_resync_no_longer_lists() {
         processes: vec![kept],
         relations: Vec::new(),
         ends: Vec::new(),
+        storage: procscape_protocol::Storage::default(),
+        files: Vec::new(),
     });
     let mut ids: Vec<ProcessId> = mirror.layouts.keys().copied().collect();
     ids.sort_unstable();

@@ -11,6 +11,7 @@ pub mod framing;
 pub mod local_socket;
 mod regions;
 mod relations;
+mod storage;
 
 use serde::{Deserialize, Serialize};
 
@@ -19,9 +20,13 @@ pub use relations::{
     Ends, FdState, Listening, MAX_ENDS_BYTES, MAX_PORTS, MAX_RELATION_BYTES, Port, PortProto,
     PortScope, Relation, RelationKey, RelationKind, Unpaired,
 };
+pub use storage::{
+    BlockDevice, DiskIo, DiskKind, FileLinks, Filesystem, FsKind, Fuse, MAX_FILE_LINKS, MAX_MOUNTS,
+    Partition, ProcessFiles, Storage, StorageChange, SwapArea, SwapKind, Usage,
+};
 
 /// Protocol version carried in [`ServerFrame::Hello`]; bumped on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// Who may receive a collector's view (ADR-402). Every connection learns it from
 /// [`ServerFrame::Hello`].
@@ -210,6 +215,10 @@ pub struct Snapshot {
     /// The [`Ends`] of every process that has something to say (a terminal, or descriptors
     /// not fully read), sorted by identity; any other process's are [`Ends::default`].
     pub ends: Vec<(ProcessId, Ends)>,
+    /// Block devices, filesystems with their usage, swap areas and I/O totals (ADR-203).
+    pub storage: Storage,
+    /// The [`FileLinks`] of every process that has open regular files, sorted by identity.
+    pub files: ProcessFiles,
 }
 
 /// Changes since `base`.
@@ -240,6 +249,11 @@ pub struct Delta {
     pub relations_ended: Vec<RelationKey>,
     /// Processes whose [`Ends`] changed, each sent whole.
     pub ends: Vec<(ProcessId, Ends)>,
+    /// How storage changed (ADR-203).
+    pub storage: StorageChange,
+    /// Processes whose [`FileLinks`] changed, each sent whole; on scan ticks only. An
+    /// empty one says the process holds no regular files any more.
+    pub files: ProcessFiles,
 }
 
 impl Delta {
@@ -259,6 +273,8 @@ impl Delta {
             relations: Vec::new(),
             relations_ended: Vec::new(),
             ends: Vec::new(),
+            storage: StorageChange::default(),
+            files: Vec::new(),
         }
     }
 }
@@ -414,6 +430,8 @@ mod tests {
             processes: Vec::new(),
             relations,
             ends,
+            storage: storage::tests::sample(),
+            files: vec![(id(1), FileLinks::from_counts([(0x10301, 3)], 2))],
         });
         assert_eq!(round_trip(&frame), frame);
     }
@@ -426,6 +444,8 @@ mod tests {
         delta.relations = relations;
         delta.ends = ends;
         delta.exited = vec![id(9)];
+        delta.storage = StorageChange::between(&Storage::default(), &storage::tests::sample());
+        delta.files = vec![(id(1), FileLinks::default())];
         let frame = ServerFrame::Delta(delta);
         assert_eq!(round_trip(&frame), frame);
     }
