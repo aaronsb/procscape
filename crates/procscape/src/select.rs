@@ -1,22 +1,25 @@
-//! Selecting a tower, a terminal, a beam, a piece of firmware, a core or a bus (SPEC §15,
-//! ADR-309, ADR-311).
+//! Selecting a tower, a terminal, a beam, a piece of firmware, a core, a bus, an endpoint or a
+//! cloud (SPEC §15, ADR-309, ADR-311, ADR-307 decision 1).
 //!
 //! A left click whose pointer stays within 5 pixels of where it was pressed selects the nearest
-//! tower, terminal end-piece, beam, piece of firmware, core or bus under the pointer ([`pick`]);
-//! a drag orbits instead. A piece of firmware or a core below the floor is picked only where the
-//! floor does not hide it, as from below in fly mode, and is selected in a slot of its own
-//! ([`SelectedFirmware`], [`SelectedCore`]), an object independent of the process selection. A terminal or a beam
+//! tower, terminal end-piece, beam, piece of firmware, core, bus, endpoint or cloud under the
+//! pointer ([`pick`]); a drag orbits instead. A piece of firmware or a core below the floor is
+//! picked only where the floor does not hide it, as from below in fly mode, and is selected in a
+//! slot of its own ([`SelectedFirmware`], [`SelectedCore`]), an object independent of the
+//! process selection. A terminal or a beam
 //! selects its process with itself in [`Focus`], so its own panel opens (ADR-309). A bus is
 //! selected in a slot of its own ([`SelectedBus`], [`bus`]), at the point on its centreline the
-//! click was nearest, where its panel's hairline ends. Each [`Panel`] keeps its own selection,
-//! so the process's and the bus's panels stand open together (ADR-311, which amends ADR-309's
-//! one panel at a time). A click on empty floor clears every slot; `Esc` while orbiting closes
-//! one, the firmware's, then the core's, then the bus's, then the process's; a panel's close
-//! button closes its own. The selected process exiting, the selected bus's stretch no longer
-//! being routed, or the selected core no longer being drawn, clears its slot. A press is dropped on any frame the camera flies or the pointer is over an
-//! egui area, so a click never reaches the scene through a panel or out of fly mode, and `Esc`
-//! is left alone while a panel has the keyboard. Clicks, `Esc`, the panels and the dev socket
-//! all go through [`SelectRequest`], so they share one path.
+//! click was nearest, where its panel's hairline ends. An endpoint or a cloud is selected in the
+//! sky's slot ([`SelectedSky`]). Each [`Panel`] keeps its own selection, so the process's and
+//! the bus's panels stand open together (ADR-311, which amends ADR-309's one panel at a time). A
+//! click on empty floor clears every slot; `Esc` while orbiting closes one, the sky's, then the
+//! firmware's, then the core's, then the bus's, then the process's; a panel's close button
+//! closes its own. The selected process exiting, the selected bus's stretch no longer being
+//! routed, or the selected core, endpoint or cloud no longer being drawn, clears its slot. A
+//! press is dropped on any frame the camera flies or the pointer is over an egui area, so a
+//! click never reaches the scene through a panel or out of fly mode, and `Esc` is left alone
+//! while a panel has the keyboard. Clicks, `Esc`, the panels and the dev socket all go through
+//! [`SelectRequest`], so they share one path.
 //!
 //! The selected tower is outlined by a wireframe box a little larger than the tower. The
 //! outline is one retained gizmo built once; selecting moves and scales it. Retained gizmos
@@ -39,6 +42,7 @@ use crate::{
     palette,
     routes::{BusKey, Kind},
     scene::FloorBounds,
+    sky::{CloudKey, DrawnSky},
     strata::{hidden_by_floor, ray_crosses_floor},
     terminals::{Class, DrawnTerminal, DrawnTerminals},
     towers::{Extent, FeedApplied, Tower},
@@ -106,15 +110,42 @@ pub enum Panel {
     Firmware,
     /// The selected core ([`SelectedCore`]).
     Core,
+    /// The selected endpoint or cloud ([`SelectedSky`]).
+    Sky,
 }
 
 impl Panel {
     /// Every slot, in the order their panels are placed and docked.
-    pub const ALL: [Self; 4] = [Self::Process, Self::Bus, Self::Firmware, Self::Core];
+    pub const ALL: [Self; 5] = [
+        Self::Process,
+        Self::Bus,
+        Self::Firmware,
+        Self::Core,
+        Self::Sky,
+    ];
     /// Every slot, in the order `Esc` closes them: the independent objects' before the
     /// process's.
-    const ESCAPE: [Self; 4] = [Self::Firmware, Self::Core, Self::Bus, Self::Process];
+    const ESCAPE: [Self; 5] = [
+        Self::Sky,
+        Self::Firmware,
+        Self::Core,
+        Self::Bus,
+        Self::Process,
+    ];
 }
+
+/// What of the sky is selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkyPick {
+    /// An endpoint, by its id in the table.
+    Endpoint(u32),
+    /// A cloud, by its key.
+    Cloud(CloudKey),
+}
+
+/// The selected endpoint or cloud.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectedSky(pub Option<SkyPick>);
 
 /// A change to the selection.
 #[derive(Message, Debug, Clone, Copy, PartialEq)]
@@ -143,6 +174,9 @@ pub enum SelectRequest {
     /// Select the core of the CPU with this number; nothing changes when none is drawn.
     #[cfg_attr(not(feature = "dev"), allow(dead_code))] // only the dev socket names a CPU
     Core(u32),
+    /// Select this endpoint or cloud; nothing changes when it is not drawn.
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))] // only the dev socket selects by id
+    Sky(SkyPick),
     /// Select this bus where the selected bus is tied, as a trunk's list in the bus's panel
     /// does: the buses a trunk carries share its centreline there. Nothing changes when no
     /// bus is selected or this one is not routed.
@@ -176,6 +210,8 @@ impl Plugin for SelectPlugin {
             .init_resource::<SelectedFirmware>()
             .init_resource::<SelectedCore>()
             .init_resource::<DrawnFirmware>()
+            .init_resource::<SelectedSky>()
+            .init_resource::<DrawnSky>()
             .init_resource::<HeldBuses>()
             .init_resource::<DrawnTerminals>()
             .init_resource::<DrawnBeams>()
@@ -208,6 +244,7 @@ impl Plugin for SelectPlugin {
                     highlight::highlight.run_if(
                         resource_changed::<SelectedBus>.or_else(resource_changed::<BusLines>),
                     ),
+                    forget_sky.run_if(resource_changed::<DrawnSky>),
                 )
                     .chain()
                     .after(BusesRouted)
@@ -228,14 +265,13 @@ fn clear_on_escape(keys: Res<ButtonInput<KeyCode>>, mut requests: MessageWriter<
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one arm per request
 fn apply_requests(
     mut requests: MessageReader<SelectRequest>,
     mut slots: Slots,
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
     towers: Query<(Entity, &Tower, &Extent, &GlobalTransform)>,
-    terminals: Res<DrawnTerminals>,
-    beams: Res<DrawnBeams>,
+    (terminals, beams, sky): (Res<DrawnTerminals>, Res<DrawnBeams>, Res<DrawnSky>),
     (firmware, cores, bounds): (Res<DrawnFirmware>, Res<DrawnCores>, Res<FloorBounds>),
     buses: Res<BusLines>,
     mut clicks: Local<u32>,
@@ -258,13 +294,8 @@ fn apply_requests(
                 };
                 let per_px = pixel_reach(camera, view, at, ray);
                 let drawn = (&terminals.0[..], &beams.0[..], &buses.0[..]);
-                match clicked(
-                    ray,
-                    per_px,
-                    &standing(),
-                    drawn,
-                    (&firmware, &cores, &bounds),
-                ) {
+                let below = (&*firmware, &*cores, &*bounds);
+                match clicked(ray, per_px, &standing(), drawn, below, &sky) {
                     Some(Target::Bus(bus)) => {
                         *clicks = clicks.wrapping_add(1);
                         Some(Target::Bus(BusSelection {
@@ -319,6 +350,16 @@ fn apply_requests(
                     ..current
                 }))
             }
+            SelectRequest::Sky(pick) => {
+                let drawn = match pick {
+                    SkyPick::Endpoint(id) => sky.endpoint(id).is_some(),
+                    SkyPick::Cloud(key) => sky.cloud(key).is_some(),
+                };
+                if !drawn {
+                    continue;
+                }
+                Some(Target::Sky(pick))
+            }
             SelectRequest::Close(panel) => {
                 slots.close(panel);
                 continue;
@@ -346,6 +387,7 @@ fn clicked(
     towers: &[Standing],
     (terminals, beams, buses): (&[DrawnTerminal], &[DrawnBeam], &[lines::BusLine]),
     (firmware, cores, bounds): (&DrawnFirmware, &DrawnCores, &FloorBounds),
+    sky: &DrawnSky,
 ) -> Option<Target> {
     let slabs = seen_firmware(firmware, ray.origin, bounds);
     let cores = if ray_crosses_floor(ray, bounds) {
@@ -353,7 +395,9 @@ fn clicked(
     } else {
         &cores.0[..]
     };
-    target_at(ray, per_px, towers, terminals, beams, &slabs, buses, cores)
+    target_at(
+        ray, per_px, towers, terminals, beams, &slabs, buses, cores, sky,
+    )
 }
 
 /// The pieces of firmware a click from `eye` may pick: those the floor does not hide.
@@ -377,6 +421,7 @@ struct Slots<'w> {
     bus: ResMut<'w, SelectedBus>,
     firmware: ResMut<'w, SelectedFirmware>,
     core: ResMut<'w, SelectedCore>,
+    sky: ResMut<'w, SelectedSky>,
 }
 
 impl Slots<'_> {
@@ -395,6 +440,9 @@ impl Slots<'_> {
             Some(Target::Core(number)) => {
                 self.core.set_if_neq(SelectedCore(Some(number)));
             }
+            Some(Target::Sky(pick)) => {
+                self.sky.set_if_neq(SelectedSky(Some(pick)));
+            }
             None => {
                 for panel in Panel::ALL {
                     self.close(panel);
@@ -410,6 +458,7 @@ impl Slots<'_> {
             Panel::Bus => self.bus.0.is_some(),
             Panel::Firmware => self.firmware.0.is_some(),
             Panel::Core => self.core.0.is_some(),
+            Panel::Sky => self.sky.0.is_some(),
         }
     }
 
@@ -434,6 +483,9 @@ impl Slots<'_> {
             }
             Panel::Core => {
                 self.core.set_if_neq(SelectedCore(None));
+            }
+            Panel::Sky => {
+                self.sky.set_if_neq(SelectedSky(None));
             }
         }
     }
@@ -469,6 +521,17 @@ fn part_selection(
     }
 }
 
+/// Clears the sky's slot once its endpoint or cloud is no longer drawn.
+fn forget_sky(sky: Res<DrawnSky>, mut picked: ResMut<SelectedSky>) {
+    let gone = match picked.0 {
+        Some(SkyPick::Endpoint(id)) => sky.endpoint(id).is_none(),
+        Some(SkyPick::Cloud(key)) => sky.cloud(key).is_none(),
+        None => false,
+    };
+    if gone {
+        picked.0 = None;
+    }
+}
 fn spawn_outline(mut commands: Commands, mut assets: ResMut<Assets<GizmoAsset>>) {
     let mut cube = GizmoAsset::default();
     cube.cube(Transform::IDENTITY, palette::SELECTION);

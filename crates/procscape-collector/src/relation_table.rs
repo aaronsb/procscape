@@ -185,17 +185,41 @@ impl Table {
         out
     }
 
+    /// Every process's ends that say something, unsorted.
+    pub fn each_ends(&self) -> impl Iterator<Item = &Ends> {
+        self.ends.values()
+    }
+
     /// The ends sent for `id`.
     pub fn ends_of(&self, id: ProcessId) -> Ends {
         self.ends.get(&id).cloned().unwrap_or_default()
     }
 }
 
-/// Sorts what a tick's steps added to `delta` of relations and ends, as they travel. Each
-/// process's ends travel at most once per delta.
+/// Sorts what a tick's steps added to `delta` of relations, ends and endpoints, as they
+/// travel. Each process's ends travel at most once per delta.
 pub fn seal(delta: &mut Delta) {
     delta.relations.sort_unstable_by_key(Relation::key);
     delta.relations_ended.sort_unstable();
+    delta.endpoints.sort_unstable_by_key(|e| e.id);
+    delta.endpoints_ended.sort_unstable();
+    // An id entered and ended in one tick was never named by an end the viewer holds: it
+    // travels in neither list. The table never does this; this holds the line if it did.
+    let entered: std::collections::HashSet<u32> = delta.endpoints.iter().map(|e| e.id).collect();
+    let both: std::collections::HashSet<u32> = delta
+        .endpoints_ended
+        .iter()
+        .copied()
+        .filter(|id| entered.contains(id))
+        .collect();
+    debug_assert!(
+        both.is_empty(),
+        "endpoints entered and ended in one delta: {both:?}"
+    );
+    if !both.is_empty() {
+        delta.endpoints.retain(|e| !both.contains(&e.id));
+        delta.endpoints_ended.retain(|id| !both.contains(id));
+    }
     delta.ends.sort_unstable_by_key(|(id, _)| *id);
     debug_assert!(
         delta.ends.windows(2).all(|w| w[0].0 != w[1].0),

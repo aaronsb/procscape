@@ -11,8 +11,9 @@
 //! a stratum, its slab under them ([`crate::cores`]) replaces the empty plate, and the outline
 //! still marks the level.
 //!
-//! The horizon and the deck follow [`Horizon`]: set at each [`FullLayout`] the feed
-//! announces, moved only when a newcomer comes within reach of the horizon.
+//! The horizon follows [`Horizon`]: set at each [`FullLayout`] the feed announces, moved only
+//! when a newcomer comes within reach of the horizon. The deck stands where the sky's scale
+//! puts it above the horizon, and its label and the box the landscape stands in follow it.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -39,13 +40,14 @@ pub const NOT_DRAWN: &str = "not yet drawn";
 /// Text size of the note under the legend's Strata rows.
 const NOTE_FONT: f32 = 10.0;
 
-/// What of a stratum's objects the viewer does not draw yet: none of the ground's or bedrock's
-/// (its firmware, ADR-305 §11), and of the machine's everything but the cores (ADR-305 §8). Each object family that is built takes
-/// its objects off this list (ADR-308).
+/// What of a stratum's objects the viewer does not draw yet: none of the ground's, bedrock's
+/// (its firmware, ADR-305 §11) or the sky's (its endpoints and clouds, ADR-305 §4), and of the
+/// machine's everything but the cores (ADR-305 §8). Each object family that is built takes its
+/// objects off this list (ADR-308).
 #[must_use]
 fn not_drawn(stratum: Stratum) -> Option<&'static str> {
     match stratum {
-        Stratum::Ground | Stratum::Bedrock => None,
+        Stratum::Ground | Stratum::Bedrock | Stratum::Sky => None,
         Stratum::Machine => Some("memory, device nodes"),
         _ => Some(stratum.holds()),
     }
@@ -103,7 +105,7 @@ impl Labels {
     pub fn placed(
         &self,
         bounds: &FloorBounds,
-        held: Horizon,
+        (held, deck): (Horizon, f32),
         eye: Vec3,
         project: impl Fn(Vec3) -> Option<Vec2>,
         sight: impl Fn(&str) -> Option<Rect>,
@@ -111,7 +113,7 @@ impl Labels {
         let floor = bounds.floor();
         self.0.iter().filter_map(move |(stratum, text)| {
             let view = sight(text)?;
-            let at = label_anchor(stratum.level(held.floor()), floor, eye, &project, view)?;
+            let at = label_anchor(level(*stratum, held, deck), floor, eye, &project, view)?;
             Some((text.as_str(), at))
         })
     }
@@ -121,15 +123,25 @@ impl Labels {
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct HeldHorizon(pub Horizon);
 
+/// A stratum's level under the held horizon, the sky's at `deck`: the deck stands where the
+/// sky's scale puts it rather than at the layout's own level (ADR-202).
+fn level(stratum: Stratum, held: Horizon, deck: f32) -> f32 {
+    if stratum == Stratum::Sky {
+        deck
+    } else {
+        stratum.level(held.floor())
+    }
+}
+
 /// The box the whole landscape stands in, as its lowest and highest corners: the floor's
-/// extent across, and from bedrock's slab up to a band of objects on the sky deck.
+/// extent across, and from bedrock's slab up to a band of objects on the sky deck at `deck`.
 #[must_use]
-pub fn landscape(bounds: &FloorBounds, held: Horizon) -> (Vec3, Vec3) {
+pub fn landscape(bounds: &FloorBounds, held: Horizon, deck: f32) -> (Vec3, Vec3) {
     let (centre, half) = bounds.floor();
     let (lo, hi) = (centre - half, centre + half);
     (
         Vec3::new(lo.x, Stratum::Bedrock.level(held.floor()), lo.y),
-        Vec3::new(hi.x, Stratum::Sky.level(held.floor()) + OBJECT_BAND, hi.y),
+        Vec3::new(hi.x, deck + OBJECT_BAND, hi.y),
     )
 }
 
@@ -379,7 +391,7 @@ mod tests {
         assert_eq!(
             labels.map(|(_, text)| text),
             [
-                "sky · remote endpoints · not yet drawn",
+                "sky · remote endpoints",
                 "horizon · network interfaces · not yet drawn",
                 "ground · processes",
                 "machine · cores, memory, device nodes · memory, device nodes not yet drawn",
@@ -387,6 +399,20 @@ mod tests {
                 "bedrock · firmware, EFI variables, TPM",
             ]
         );
+    }
+
+    #[test]
+    fn should_stand_the_sky_label_and_the_landscape_top_on_the_deck_given() {
+        let held = Horizon::laid_out(1);
+        let deck = held.height() + 216.0;
+        assert!((level(Stratum::Sky, held, deck) - deck).abs() < f32::EPSILON);
+        assert!(
+            (level(Stratum::Horizon, held, deck) - held.height()).abs() < f32::EPSILON,
+            "only the sky follows the deck"
+        );
+        let (lo, hi) = landscape(&FloorBounds::default(), held, deck);
+        assert!((hi.y - (deck + OBJECT_BAND)).abs() < f32::EPSILON);
+        assert!((lo.y - Stratum::Bedrock.level(1)).abs() < f32::EPSILON);
     }
 
     /// What the frame spawns and fits over a floor, the horizon held at floor 1: each part's

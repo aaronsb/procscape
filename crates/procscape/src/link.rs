@@ -61,6 +61,7 @@ use crate::{
     palette,
     peer::{self, DevGate},
     routes,
+    sky::SkyTable,
     slots::{Layout, Stacked},
     towers::{FeedEvent, TowerSpec},
 };
@@ -148,6 +149,10 @@ struct Mirror {
     buses: Option<Vec<routes::Relation>>,
     /// The ends changed since they were last sent.
     ends_stale: bool,
+    /// The endpoint table and the bridges (ADR-202).
+    sky: SkyTable,
+    /// The endpoint table or the bridges changed since they were last sent.
+    sky_stale: bool,
     /// Under `--conceal`, the viewer's own user: the collector reads no other user's
     /// descriptors then, and sends their processes no ends.
     conceal: Option<u32>,
@@ -402,6 +407,7 @@ impl Mirror {
         self.processes = fresh;
         self.cpus = snapshot.cpus;
         self.take_relations(snapshot.relations, snapshot.ends);
+        self.take_sky(snapshot.endpoints, snapshot.bridges);
         self.families_stale = true;
         let mut specs = self.settle(added);
         specs.extend(survivors.into_iter().filter_map(|id| self.spec(id)));
@@ -458,6 +464,13 @@ impl Mirror {
             self.layouts.remove(id);
             self.ends_stale |= self.ends.remove(id).is_some();
         }
+        // Endpoints before ends, so every endpoint an end names is held here.
+        self.apply_sky(
+            delta.endpoints,
+            &delta.endpoints_ended,
+            delta.bridges,
+            &delta.bridges_ended,
+        );
         // Processes before relations, so every relation joins two processes held here.
         for relation in delta.relations {
             self.relations.insert(relation.key(), relation);
@@ -751,6 +764,7 @@ fn stream(
                     .collect();
                 mirror.cpus = snapshot.cpus;
                 mirror.take_relations(snapshot.relations, snapshot.ends);
+                mirror.take_sky(snapshot.endpoints, snapshot.bridges);
                 laid_out = true;
                 synced = true;
                 send_all(feed, [firmware]) && send_all(feed, mirror.relayout())
@@ -796,7 +810,13 @@ fn stream(
         if !alive
             || (rearrange && !send_all(feed, mirror.relayout()))
             || !send_all(feed, mirror.layers_changed().into_iter().flatten())
-            || !send_all(feed, mirror.relations_changed().into_iter().flatten())
+            || !send_all(
+                feed,
+                mirror
+                    .sky_changed()
+                    .into_iter()
+                    .chain(mirror.relations_changed().into_iter().flatten()),
+            )
             || !send_all(feed, mirror.cores_changed(*selected))
         {
             return Ok(());

@@ -36,6 +36,7 @@ use crate::{
     hulls::Families,
     routes::Relation,
     scene::FloorBounds,
+    sky::SkyTable,
     slabs::UpperFloors,
     slots::Stack,
     terminals::SocketEnds,
@@ -90,6 +91,9 @@ pub enum FeedEvent {
     Relations(Vec<Relation>),
     /// Every process's ends that have something to say, whenever any changes.
     Ends(Vec<(ProcessId, Ends)>),
+    /// The endpoint table and the bridges, whenever either changes; sent before the ends
+    /// that name them (ADR-202).
+    Sky(SkyTable),
     /// The host's firmware, with every snapshot (ADR-305 §11).
     Firmware(Firmware),
     /// The machine's cores and the core lines, whenever any changes (ADR-305 §8).
@@ -340,6 +344,7 @@ pub struct TowerPlugin;
 impl Plugin for TowerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Towers>()
+            .init_resource::<SkyTable>()
             .init_resource::<Backlog>()
             .init_resource::<Cores>()
             .add_message::<FullLayout>()
@@ -505,13 +510,14 @@ fn spawn_tower(
 }
 
 /// The scene's layers that a feed event replaces whole: the upper floors, the families, the
-/// relations, the ends, the firmware and the cores.
+/// relations, the ends, the sky's table, the firmware and the cores.
 #[derive(bevy::ecs::system::SystemParam)]
 struct Layers<'w> {
     floors: ResMut<'w, UpperFloors>,
     families: ResMut<'w, Families>,
     relations: ResMut<'w, Relations>,
     ends: ResMut<'w, SocketEnds>,
+    sky: ResMut<'w, SkyTable>,
     firmware: ResMut<'w, FirmwareInfo>,
     cores: ResMut<'w, Cores>,
 }
@@ -532,6 +538,9 @@ impl Layers<'_> {
             }
             FeedEvent::Ends(list) => {
                 self.ends.set_if_neq(SocketEnds(list.into_iter().collect()));
+            }
+            FeedEvent::Sky(table) => {
+                self.sky.set_if_neq(table);
             }
             FeedEvent::Firmware(read) => {
                 self.firmware.set_if_neq(FirmwareInfo(Some(read)));

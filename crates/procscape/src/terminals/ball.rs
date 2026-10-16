@@ -127,7 +127,7 @@ fn undrawn_edges(faces: &[[usize; 3]]) -> Vec<usize> {
 /// flat-shaded so its facets show. The faceted shader darkens edges where a UV coordinate
 /// meets 0; each triangle puts the corner opposite its undrawn edge at (0, 0), so its other
 /// two edges lie on u = 0 and v = 0 and are drawn.
-pub(super) fn ball_mesh() -> Mesh {
+pub(crate) fn ball_mesh() -> Mesh {
     let (points, faces) = icosphere();
     let undrawn = undrawn_edges(&faces);
     let mut positions = Vec::with_capacity(faces.len() * 3);

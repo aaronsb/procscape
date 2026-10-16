@@ -10,15 +10,16 @@
 //! | Request | Reply |
 //! |---|---|
 //! | `ping` | `{"ok":true}` |
-//! | `state` | pid, frame, fps, tower count, feed steps still queued (a pid selected while its tower is queued selects nothing: wait for `queued` to reach 0), entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the selected piece of firmware's name and each piece drawn with the centre of its top, the cores (CPUs drawn, core lines, the selected CPU), the last routing pass (relations given, routed, milliseconds, passes run), and what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds) |
+//! | `state` | pid, frame, fps, tower count, feed steps still queued (a pid selected while its tower is queued selects nothing: wait for `queued` to reach 0), entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the selected piece of firmware's name and each piece drawn with the centre of its top, the cores (CPUs drawn, core lines, the selected CPU), the last routing pass (relations given, routed, milliseconds, passes run), what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds), and the sky (the deck's height, endpoints drawn, and each cloud's key, squares and oldest square's centre) |
 //! | `timings` or `timings reset` | the frame intervals since the viewer started or the last reset: frames, mean, median, 99th percentile and longest in milliseconds, how many took over 33 and over 100 ms, and the eight longest with their frame numbers; `reset` empties the record |
 //! | `wait <frames>` | sent once that many more frames have run |
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
 //! | `fly <x> <y> <z> <yaw> <pitch>`, `fly on` or `fly off` | enters fly mode at that pose or from the current view (as `F` does), or returns to orbit; fly pitch is look elevation, negative looking down (the opposite sense to `orbit`'s) |
 //! | `look <pid> [<distance>]` | points the camera at that process's tower, from 40 away by default |
-//! | `select <pid> [listening\|unpaired\|unplaced\|beam]`, `select bus <pid> <pid> [unix\|pipe\|inet\|shared]`, `select firmware <system\|efi\|tpm\|microcode\|cardN\|nvmeN>`, `select core <cpu>` or `select none` | selects that process's tower, its terminal of that class or its beam, the bus between two processes tied at the middle of its route, that piece of firmware on bedrock, or the core of that CPU, opening its panel beside any other (ADR-309); or clears every selection; an error when no tower has that pid, no such terminal, beam, piece of firmware or core is drawn or no such bus is routed |
+//! | `select <pid> [listening\|unpaired\|unplaced\|beam]`, `select bus <pid> <pid> [unix\|pipe\|inet\|shared]`, `select firmware <system\|efi\|tpm\|microcode\|cardN\|nvmeN>`, `select core <cpu>`, `select endpoint <id>`, `select cloud <port\|ephemeral>` or `select none` | selects that process's tower, its terminal of that class or its beam, the bus between two processes tied at the middle of its route, that piece of firmware on bedrock, the core of that CPU, or an endpoint by its id in the table or a cloud by its key, opening its panel beside any other (ADR-309); or clears every selection; an error when no tower has that pid, no such terminal, beam, piece of firmware, core, endpoint or cloud is drawn or no such bus is routed |
 //! | `click <x> <y>` | picks at that viewport point, in logical pixels, as a click there would, without a real click's egui and fly-mode checks |
+//! | `sky [deck <height above the horizon>\|square <grid cells>]` | sets the sky deck's height above the horizon (above 0, at most 2,000) or a cloud square's side in floor-grid cells (1 to 8), laying the clouds out again at a new size, and replies with the scale in force; the defaults are ADR-304's 36 and one cell |
 //! | `filter [<text>]` | narrows the bus panel's list to the buses whose text holds that text, ignoring case, or with none shows them all; a new bus selection clears it, so `wait` a frame after `select` or `click` first |
 //! | `rearrange` | asks the collector link for a fresh layout |
 //! | `quit` | exits the viewer |
@@ -65,7 +66,8 @@ use crate::{
     link::{Link, LinkCommand, LinkStatus},
     peer::{Closer, DevGate},
     routes::Kind,
-    select::{SelectRequest, Selected, SelectedBus, SelectedCore, bus_between},
+    select::{SelectRequest, Selected, SelectedBus, SelectedCore, SkyPick, bus_between},
+    sky::{CloudKey, DrawnSky, SkyScale},
     terminals::{Class, DrawnTerminals, TerminalStats},
     towers::{Backlog, Tower},
 };
@@ -119,6 +121,7 @@ impl Plugin for DevControlPlugin {
             stop,
         })
         .init_resource::<PendingWaits>()
+        .init_resource::<SkyScale>()
         .init_resource::<FrameTimes>()
         .add_systems(First, clock_frame)
         .add_systems(
@@ -523,6 +526,65 @@ fn drawing_json(r: &RouteStats, t: &TerminalStats) -> String {
     )
 }
 
+/// Most grid cells a cloud square may span through the dev socket.
+const MAX_SQUARE_CELLS: u32 = 8;
+/// Highest the sky deck may stand above the horizon through the dev socket.
+const MAX_DECK: f32 = 2000.0;
+
+/// Sets the sky's scale for comparing sizes: `deck <above horizon>` or `square <cells>`,
+/// replying with the scale now in force.
+fn set_sky(args: &str, scale: &mut ResMut<SkyScale>) -> String {
+    const USAGE: &str = "usage: sky deck <height above the horizon> | sky square <grid cells>";
+    let words: Vec<&str> = args.split_whitespace().collect();
+    let set = match words[..] {
+        ["deck", h] => h
+            .parse::<f32>()
+            .ok()
+            .filter(|h| h.is_finite() && *h > 0.0 && *h <= MAX_DECK)
+            .map(|h| scale.above_horizon = h),
+        ["square", n] => n
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (1..=MAX_SQUARE_CELLS).contains(n))
+            .map(|n| scale.cells = n),
+        [] => Some(()),
+        _ => None,
+    };
+    match set {
+        Some(()) => format!(
+            r#"{{"ok":true,"deck_above_horizon":{},"square_cells":{}}}"#,
+            scale.above_horizon, scale.cells
+        ),
+        None => error_reply(USAGE),
+    }
+}
+
+/// The sky as JSON: the deck's height, how many endpoints are drawn, and each cloud's key,
+/// squares and the centre of its oldest square, so a script can frame them.
+fn sky_json(sky: &DrawnSky) -> String {
+    let clouds: Vec<String> = sky
+        .clouds
+        .iter()
+        .map(|c| {
+            let at = c.anchor(sky.deck, sky.square);
+            format!(
+                r#"{{"key":{},"squares":{},"at":[{},{},{}]}}"#,
+                json_string(&c.key.to_string()),
+                c.squares.len(),
+                at.x,
+                at.y,
+                at.z
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"deck":{},"endpoints":{},"clouds":[{}]}}"#,
+        sky.deck,
+        sky.endpoints.len(),
+        clouds.join(",")
+    )
+}
+
 /// The collector link's status as JSON.
 fn link_json(link: &Link) -> String {
     match link.status.lock().map(|s| s.clone()) {
@@ -633,7 +695,7 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
             "usage: select <pid> [listening|unpaired|unplaced|beam] \
              | select bus <pid> <pid> [unix|pipe|inet|shared] \
              | select firmware <system|efi|tpm|microcode|cardN|nvmeN> | select core <cpu> \
-             | select none"
+             | select endpoint <id> | select cloud <port|ephemeral> | select none"
                 .to_owned()
         };
         let words: Vec<&str> = args.split_whitespace().collect();
@@ -646,6 +708,12 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
         };
         return match words[..] {
             ["none"] => Ok(SelectRequest::Clear),
+            ["endpoint", id] => pid(id).map(|id| SelectRequest::Sky(SkyPick::Endpoint(id))),
+            ["cloud", "ephemeral"] => Ok(SelectRequest::Sky(SkyPick::Cloud(CloudKey::Ephemeral))),
+            ["cloud", port] => port
+                .parse::<u16>()
+                .map(|p| SelectRequest::Sky(SkyPick::Cloud(CloudKey::Port(p))))
+                .map_err(|_| usage()),
             ["firmware", name] => Piece::named(name)
                 .map(SelectRequest::Firmware)
                 .ok_or_else(usage),
@@ -681,7 +749,13 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
 fn present(
     request: SelectRequest,
     towers: &Query<(&Tower, &Transform)>,
-    (drawn, beams, firmware, cores): (&DrawnTerminals, &DrawnBeams, &DrawnFirmware, &DrawnCores),
+    (drawn, beams, firmware, cores, sky): (
+        &DrawnTerminals,
+        &DrawnBeams,
+        &DrawnFirmware,
+        &DrawnCores,
+        &DrawnSky,
+    ),
     buses: &BusLines,
 ) -> Result<SelectRequest, String> {
     match request {
@@ -698,6 +772,12 @@ fn present(
         }
         SelectRequest::Bus(p, q, kind) if bus_between(&buses.0, p, q, kind).is_none() => {
             Err(format!("no bus routed between pids {p} and {q}"))
+        }
+        SelectRequest::Sky(SkyPick::Endpoint(id)) if sky.endpoint(id).is_none() => {
+            Err(format!("no endpoint {id} drawn"))
+        }
+        SelectRequest::Sky(SkyPick::Cloud(key)) if sky.cloud(key).is_none() => {
+            Err(format!("no cloud of {key} drawn"))
         }
         SelectRequest::Firmware(piece) if firmware.find(piece).is_none() => {
             Err(format!("no firmware {} drawn", piece.name()))
@@ -757,6 +837,7 @@ type Drawing<'w> = (
     Res<'w, DrawnFirmware>,
     Res<'w, BusLines>,
     (Res<'w, DrawnCores>, Res<'w, Cores>, Res<'w, SelectedCore>),
+    Res<'w, DrawnSky>,
 );
 
 /// The cores as JSON: CPUs drawn, core lines, and the selected CPU.
@@ -770,6 +851,15 @@ fn cores_json(drawn: &DrawnCores, cores: &Cores, selected: SelectedCore) -> Stri
             .map_or_else(|| "null".to_owned(), |n| n.to_string())
     )
 }
+
+/// What the socket sets and reads beside the scene: the buses' style, the sky's scale, the
+/// frame clock and the feed's backlog.
+type Settings<'w> = (
+    ResMut<'w, BusStyle>,
+    ResMut<'w, SkyScale>,
+    ResMut<'w, FrameTimes>,
+    Res<'w, Backlog>,
+);
 
 /// Every slot's selection, and the bus panel's filter.
 type Selections<'w> = (
@@ -795,8 +885,8 @@ fn handle_requests(
     mut fly: MessageWriter<FlyRequest>,
     mut select: MessageWriter<SelectRequest>,
     (selected, selected_bus, mut filter, selected_firmware): Selections,
-    (mut buses, mut times, backlog): (ResMut<BusStyle>, ResMut<FrameTimes>, Res<Backlog>),
-    (routing, terminals, drawn, beams, firmware, lines, (drawn_cores, cores, core)): Drawing,
+    (mut buses, mut scale, mut times, backlog): Settings,
+    (routing, terminals, drawn, beams, firmware, lines, (drawn_cores, cores, core), sky): Drawing,
 ) {
     if requests.stop.load(Ordering::SeqCst) {
         waits.0.clear();
@@ -807,6 +897,7 @@ fn handle_requests(
         let response = match (verb, args) {
             ("ping", "") => Some(ok_reply()),
             ("trunks", n) => Some(set_trunks(n, &mut buses)),
+            ("sky", args) => Some(set_sky(args, &mut scale)),
             ("timings", "" | "reset") => Some(times.answer(args)),
             ("state", "") => {
                 let fps = diagnostics
@@ -819,9 +910,9 @@ fn handle_requests(
                 let (link, drawing) = (link_json(&link), drawing_json(&routing, &terminals));
                 let (selected, bus) = selection_json(&selected, &selected_bus, &filter);
                 let firmware = firmware_json(*selected_firmware, &firmware);
-                let cores = cores_json(&drawn_cores, &cores, *core);
+                let (cores, sky) = (cores_json(&drawn_cores, &cores, *core), sky_json(&sky));
                 Some(format!(
-                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"queued":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},"bus":{bus},"firmware":{firmware},"cores":{cores},{drawing}}}"#,
+                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"queued":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},"bus":{bus},"firmware":{firmware},"cores":{cores},{drawing},"sky":{sky}}}"#,
                     std::process::id(),
                     frame.0,
                     towers.iter().count(),
@@ -871,7 +962,7 @@ fn handle_requests(
             }),
             ("select" | "click", args) => Some(
                 match parse_select(verb, args).and_then(|r| {
-                    let drawn = (&*drawn, &*beams, &*firmware, &*drawn_cores);
+                    let drawn = (&*drawn, &*beams, &*firmware, &*drawn_cores, &*sky);
                     present(r, &towers, drawn, &lines)
                 }) {
                     Ok(request) => {

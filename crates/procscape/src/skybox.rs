@@ -105,9 +105,9 @@ impl Material for SkyMaterial {
 struct Sky;
 
 /// Draws the sky and keeps its band on the held horizon.
-pub struct SkyPlugin;
+pub struct SkyboxPlugin;
 
-impl Plugin for SkyPlugin {
+impl Plugin for SkyboxPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "sky.wesl");
         app.add_plugins(MaterialPlugin::<SkyMaterial>::default())

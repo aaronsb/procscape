@@ -26,6 +26,7 @@ mod routes;
 mod scene;
 mod select;
 mod sky;
+mod skybox;
 mod slabs;
 mod slots;
 mod strata;
@@ -173,14 +174,13 @@ fn main() -> AppExit {
         .add_plugins((
             FrameTimeDiagnosticsPlugin::default(),
             faceted::FacetedPlugin,
-            (scene::ScenePlugin, sky::SkyPlugin),
+            (scene::ScenePlugin, skybox::SkyboxPlugin),
             camera::OrbitCameraPlugin,
             towers::TowerPlugin,
             slabs::SlabPlugin,
             (strata::StrataPlugin, firmware::FirmwarePlugin),
             buses::BusPlugin,
-            terminals::TerminalPlugin,
-            beams::BeamPlugin,
+            (terminals::TerminalPlugin, sky::SkyPlugin, beams::BeamPlugin),
             hulls::HullPlugin,
             bevy_egui::EguiPlugin::default(),
             legend::LegendPlugin,

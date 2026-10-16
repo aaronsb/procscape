@@ -1,6 +1,6 @@
 //! The state's tick against this host and against fixtures.
 
-use procscape_protocol::{Ends, RelationKind};
+use procscape_protocol::{BridgedCount, EndpointCount, Ends, RelationKind};
 
 use super::*;
 
@@ -497,6 +497,7 @@ fn dump(_: &crate::scan::Namespaces, _: &mut ScanReport) -> Sources {
             socket(13, None, true),
         ],
         tables: Vec::new(),
+        bridges: Vec::new(),
     }
 }
 
@@ -808,6 +809,7 @@ fn two_connections(_: &crate::scan::Namespaces, _: &mut ScanReport) -> Sources {
             .flat_map(|(a, b)| [socket(a, b), socket(b, a)])
             .collect(),
         tables: Vec::new(),
+        bridges: Vec::new(),
     }
 }
 
@@ -1041,6 +1043,7 @@ fn eight_peers(_: &crate::scan::Namespaces, _: &mut ScanReport) -> Sources {
             .flat_map(|n| [socket(100 + n, 200 + n), socket(200 + n, 100 + n)])
             .collect(),
         tables: Vec::new(),
+        bridges: Vec::new(),
     }
 }
 
@@ -1098,4 +1101,274 @@ fn should_send_not_yet_read_once_for_a_process_owed_it_by_two_cut_scans() {
         "it was owed"
     );
     assert!(delta.ends.is_empty(), "{:?}", delta.ends);
+}
+
+/// Sockets 20 and 21 connected to 203.0.113.7:443, 22 to 203.0.113.8:443, and 23 into
+/// docker0's subnet, all in namespace 1; and the bridge docker0 when `bridge`.
+fn off_host(bridge: bool) -> impl FnOnce(&crate::scan::Namespaces, &mut ScanReport) -> Sources {
+    use crate::nettables::{Addr, Endpoint, NsTables, Row};
+    use procscape_protocol::PortProto;
+    fn at(a: [u8; 4], port: u16) -> Endpoint {
+        Endpoint {
+            addr: Addr::V4(a),
+            port,
+        }
+    }
+    let row = |local, remote, inode| Row {
+        proto: PortProto::Tcp,
+        local: at([192, 168, 1, 5], local),
+        remote,
+        state: 1,
+        inode,
+    };
+    let far = at([203, 0, 113, 7], 443);
+    move |_, _| Sources {
+        unix: Vec::new(),
+        tables: vec![NsTables {
+            netns: 1,
+            rows: vec![
+                row(40_000, far, 20),
+                row(40_001, far, 21),
+                row(40_002, at([203, 0, 113, 8], 443), 22),
+                row(40_003, at([172, 17, 0, 2], 80), 23),
+            ],
+            cut: false,
+        }],
+        bridges: if bridge { vec![docker0()] } else { Vec::new() },
+    }
+}
+
+fn docker0() -> procscape_protocol::Bridge {
+    procscape_protocol::Bridge {
+        index: 4,
+        name: "docker0".into(),
+        subnets: vec![procscape_protocol::Subnet {
+            addr: std::net::IpAddr::V4(std::net::Ipv4Addr::new(172, 17, 0, 0)),
+            prefix: 16,
+        }],
+        up: true,
+    }
+}
+
+/// Every endpoint id `ends` name is in `table`.
+fn named_in(state: &State) -> bool {
+    let held: HashSet<u32> = state.snapshot().endpoints.iter().map(|e| e.id).collect();
+    state
+        .snapshot()
+        .ends
+        .iter()
+        .flat_map(|(_, e)| e.endpoints.iter())
+        .all(|c| held.contains(&c.id))
+}
+
+#[test]
+fn should_send_one_shared_endpoint_and_the_bridges_with_the_ends_that_name_them() {
+    let mut state = State::new(1, false);
+    let delta = state.advance(
+        vec![
+            holder(&state, 1, true, &[20, 23], true),
+            holder(&state, 2, true, &[21, 22], true),
+        ],
+        true,
+        0.0,
+        off_host(true),
+    );
+    assert_eq!(delta.endpoints.len(), 2, "{:?}", delta.endpoints);
+    let shared = delta
+        .endpoints
+        .iter()
+        .find(|e| e.key.label() == "tcp 203.0.113.7:443")
+        .unwrap()
+        .id;
+    let one = state.ends_of(id(1));
+    assert_eq!(
+        one.off_host, 1,
+        "the bridged connection does not leave the host"
+    );
+    assert_eq!(
+        one.endpoints,
+        [EndpointCount {
+            id: shared,
+            count: 1
+        }]
+    );
+    assert_eq!(
+        one.bridged,
+        [BridgedCount {
+            bridge: 4,
+            count: 1
+        }]
+    );
+    let two = state.ends_of(id(2));
+    assert!(two.endpoints.iter().any(|e| e.id == shared));
+    assert_eq!(delta.bridges, [docker0()]);
+    let snap = state.snapshot();
+    assert_eq!((snap.endpoints.len(), snap.bridges.len()), (2, 1));
+    assert!(named_in(&state));
+    // The far end travels; the local address and the client's own ports never do.
+    let mut bytes = Vec::new();
+    let frame = procscape_protocol::ServerFrame::Snapshot(snap);
+    procscape_protocol::framing::write_frame(&mut bytes, &frame, &mut Vec::new()).unwrap();
+    let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+    assert!(has(&[203, 0, 113, 7]), "control: the far end is sent");
+    assert!(!has(&[192, 168, 1, 5]), "the local address is not");
+    for port in [40_000u16, 40_001, 40_002] {
+        let mut varint = vec![u8::try_from(port & 0x7f).unwrap() | 0x80];
+        varint.extend([
+            u8::try_from((port >> 7) & 0x7f).unwrap() | 0x80,
+            u8::try_from(port >> 14).unwrap(),
+        ]);
+        assert!(!has(&varint), "local port {port}");
+    }
+
+    // A bridge that goes ends in the next scan's delta.
+    let delta = state.advance(
+        vec![
+            holder(&state, 1, true, &[20, 23], true),
+            holder(&state, 2, true, &[21, 22], true),
+        ],
+        true,
+        0.0,
+        off_host(false),
+    );
+    assert_eq!(delta.bridges_ended, [4]);
+    assert!(delta.endpoints_ended.is_empty(), "ids kept");
+    let labels: Vec<String> = delta.endpoints.iter().map(|e| e.key.label()).collect();
+    assert_eq!(
+        labels,
+        ["tcp 172.17.0.2:80"],
+        "with no bridge to hold it, the container's address rises"
+    );
+}
+
+#[test]
+fn should_end_an_endpoint_in_the_tick_its_last_holder_exits() {
+    let mut state = State::new(1, false);
+    state.advance(
+        vec![
+            holder(&state, 1, true, &[20], true),
+            holder(&state, 2, true, &[21, 22], true),
+        ],
+        true,
+        0.0,
+        off_host(false),
+    );
+    let only_two = state
+        .snapshot()
+        .endpoints
+        .iter()
+        .find(|e| e.key.label() == "tcp 203.0.113.8:443")
+        .unwrap()
+        .id;
+    // Process 2 exits between scans: the endpoint only it used goes in that tick.
+    let delta = state.advance(
+        vec![holder(&state, 1, true, &[20], false)],
+        false,
+        0.0,
+        off_host(false),
+    );
+    assert_eq!(delta.endpoints_ended, [only_two]);
+    assert_eq!(state.snapshot().endpoints.len(), 1, "the shared one stays");
+    assert!(named_in(&state));
+}
+
+#[test]
+fn should_send_no_endpoint_of_another_users_process_under_conceal() {
+    let observed = |state: &State| {
+        vec![
+            holder(state, 1, true, &[20], true),
+            holder(state, 3, false, &[22, 23], true),
+        ]
+    };
+    let mut state = State::new(1, true);
+    let delta = state.advance(observed(&state), true, 0.0, off_host(true));
+    let labels: Vec<String> = delta.endpoints.iter().map(|e| e.key.label()).collect();
+    assert_eq!(labels, ["tcp 203.0.113.7:443"], "only the user's own");
+    assert!(state.ends_of(id(3)).is_empty());
+    assert_eq!(delta.bridges, [docker0()], "bridges go out in both modes");
+
+    // Without --conceal the other user's endpoint and bridged count go out too.
+    let mut open = State::new(1, false);
+    let delta = open.advance(observed(&open), true, 0.0, off_host(true));
+    assert_eq!(delta.endpoints.len(), 2);
+    assert_eq!(open.ends_of(id(3)).bridged.len(), 1);
+}
+
+#[test]
+fn should_end_the_endpoints_of_a_process_the_tick_it_stops_being_the_users_own() {
+    let mut state = State::new(1, true);
+    state.advance(
+        vec![holder(&state, 1, true, &[22], true)],
+        true,
+        0.0,
+        off_host(false),
+    );
+    assert_eq!(state.snapshot().endpoints.len(), 1);
+    let delta = state.advance(
+        vec![holder(&state, 1, false, &[22], false)],
+        false,
+        0.0,
+        off_host(false),
+    );
+    assert_eq!(delta.endpoints_ended.len(), 1);
+    assert!(state.snapshot().endpoints.is_empty());
+}
+
+/// Seventy connections from one process, each to its own remote address.
+fn seventy() -> impl FnOnce(&crate::scan::Namespaces, &mut ScanReport) -> Sources {
+    use crate::nettables::{Addr, Endpoint, NsTables, Row};
+    use procscape_protocol::PortProto;
+    move |_, _| Sources {
+        unix: Vec::new(),
+        tables: vec![NsTables {
+            netns: 1,
+            rows: (0..70u8)
+                .map(|n| Row {
+                    proto: PortProto::Tcp,
+                    local: Endpoint {
+                        addr: Addr::V4([192, 168, 1, 5]),
+                        port: 41_000 + u16::from(n),
+                    },
+                    remote: Endpoint {
+                        addr: Addr::V4([203, 0, 113, n]),
+                        port: 443,
+                    },
+                    state: 1,
+                    inode: 100 + u64::from(n),
+                })
+                .collect(),
+            cut: false,
+        }],
+        bridges: Vec::new(),
+    }
+}
+
+/// The reviews' H1 at tick level: a process with 70 endpoints enters its 64 and ends none,
+/// and a second scan of the same connections sends nothing of the table.
+#[test]
+fn should_enter_a_processs_64_endpoints_once_and_keep_them_across_scans() {
+    let sockets: Vec<u64> = (100..170).collect();
+    let mut state = State::new(1, false);
+    let delta = state.advance(
+        vec![holder(&state, 1, true, &sockets, true)],
+        true,
+        0.0,
+        seventy(),
+    );
+    assert_eq!(delta.endpoints.len(), 64);
+    assert!(
+        delta.endpoints_ended.is_empty(),
+        "{:?}",
+        delta.endpoints_ended
+    );
+    assert_eq!(state.ends_of(id(1)).endpoints_left, 6);
+    assert_eq!(state.snapshot().endpoints.len(), 64);
+    let delta = state.advance(
+        vec![holder(&state, 1, true, &sockets, true)],
+        true,
+        0.0,
+        seventy(),
+    );
+    assert!(delta.endpoints.is_empty() && delta.endpoints_ended.is_empty());
+    assert!(named_in(&state));
 }

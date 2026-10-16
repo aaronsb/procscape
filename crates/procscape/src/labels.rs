@@ -1,22 +1,23 @@
 //! Labels (SPEC §8, §14): a process's name over its lid, `family ×N` over each hull, each
 //! terminal's ports or count over its end-piece (ADR-303), each beam's `off host ×N` over its
 //! collar (ADR-304 decision 10), each piece of firmware's over its tablet on bedrock (ADR-305
-//! §11), and each stratum's name at the corner of the strata frame (ADR-308).
+//! §11), each endpoint's protocol, address and port over it in the sky (ADR-305 §4), and each
+//! stratum's name at the corner of the strata frame (ADR-308).
 //!
 //! Labels are drawn in screen space with egui each frame. A process label fades out between 90
 //! and 140 units from the camera; a tower inside a hull shows its label only within 45, since
 //! the hull's label names it. Hull labels reach farther, and stratum labels never fade, though
 //! one the floor hides from above, or too wide for the view, is not drawn. A terminal or a
 //! collar is labelled within 45 of the camera, and every terminal and the collar of the
-//! selected process at any distance. A piece of firmware is labelled as a tower is, fading
-//! between 90 and 140, the selected piece at any distance, and never where the floor hides it
-//! from above. The selected tower's label is always drawn in full and placed first, then its
-//! terminals' and its collar's. Otherwise process and hull labels are placed before terminal
-//! and collar labels, and the strata frame's after every other, so the frame never displaces a
-//! label; among each, nearer labels win: a label that would overlap one already placed is
-//! skipped, and the same text is drawn at most once per 120 pixels. The inspector's panel is
-//! placed before every label and no label is drawn over it, the selected tower's included
-//! (ADR-309).
+//! selected process at any distance; an endpoint within 45, in steel, and the selected one at
+//! any distance. A piece of firmware is labelled as a tower is, fading between 90 and 140, the
+//! selected piece at any distance, and never where the floor hides it from above. The selected
+//! tower's label is always drawn in full and placed first, then its terminals' and its
+//! collar's. Otherwise process and hull labels are placed before terminal and collar labels,
+//! and the strata frame's after every other, so the frame never displaces a label; among each,
+//! nearer labels win: a label that would overlap one already placed is skipped, and the same
+//! text is drawn at most once per 120 pixels. The inspector's panel is placed before every
+//! label and no label is drawn over it, the selected tower's included (ADR-309).
 //!
 //! Text is laid out without a color, so egui's layout cache keeps each galley across frames
 //! while the fade changes; the color and fade are applied when painting.
@@ -38,7 +39,8 @@ use crate::{
     inspector::{InspectorPass, Reserved},
     palette,
     scene::FloorBounds,
-    select::Selected,
+    select::{Selected, SelectedSky, SkyPick},
+    sky::{DrawnSky, SkyScale},
     strata::{self, HeldHorizon},
     terminals::{DrawnTerminal, DrawnTerminals},
     towers::{Extent, Tower},
@@ -77,13 +79,15 @@ impl Plugin for LabelPlugin {
     fn build(&self, app: &mut App) {
         // Labels project the camera and towers as they will be drawn this frame, not as
         // they stood last frame, so they never trail an orbit or a glide.
-        app.configure_sets(
-            PostUpdate,
-            EguiPostUpdateSet::EndPass
-                .after(TransformSystems::Propagate)
-                .after(CameraUpdateSystems),
-        )
-        .add_systems(EguiPrimaryContextPass, draw.after(InspectorPass));
+        app.init_resource::<DrawnSky>()
+            .init_resource::<SelectedSky>()
+            .configure_sets(
+                PostUpdate,
+                EguiPostUpdateSet::EndPass
+                    .after(TransformSystems::Propagate)
+                    .after(CameraUpdateSystems),
+            )
+            .add_systems(EguiPrimaryContextPass, draw.after(InspectorPass));
     }
 }
 
@@ -285,7 +289,7 @@ struct Scratch {
     placed: Vec<usize>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one pass per label family
 fn draw(
     mut contexts: EguiContexts,
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
@@ -293,11 +297,12 @@ fn draw(
     hulls: Res<HullLabels>,
     terminals: Res<DrawnTerminals>,
     beams: Res<DrawnBeams>,
+    (sky, picked): (Res<DrawnSky>, Res<SelectedSky>),
     selected: Res<Selected>,
     (firmware, chosen_firmware): (Res<DrawnFirmware>, Res<SelectedFirmware>),
     reserved: Res<Reserved>,
     bounds: Res<FloorBounds>,
-    horizon: Res<HeldHorizon>,
+    (horizon, scale): (Res<HeldHorizon>, Res<SkyScale>),
     frame_labels: Local<strata::Labels>,
     mut scratch: Local<Scratch>,
 ) -> Result {
@@ -381,13 +386,25 @@ fn draw(
             consider(text, anchor, depth, color, 1.0, TERMINAL_FONT);
         }
     }
+    for e in &sky.endpoints {
+        let chosen = picked.0 == Some(SkyPick::Endpoint(e.id));
+        if let Some((anchor, depth)) = terminal_label(e.top(), eye, chosen) {
+            consider(&e.text, anchor, depth, palette::STEEL, 1.0, TERMINAL_FONT);
+        }
+    }
     for (text, anchor, depth, alpha) in firmware_labels(&firmware.0, *chosen_firmware, eye, &bounds)
     {
         consider(text, anchor, depth, palette::STEEL, alpha, TERMINAL_FONT);
     }
     let project = |p: Vec3| camera.world_to_viewport(view, p).ok();
     let sight = |text: &str| stratum_sight(viewport, layout(text, STRATUM_FONT).1);
-    for (text, anchor) in frame_labels.placed(&bounds, horizon.0, eye, project, sight) {
+    for (text, anchor) in frame_labels.placed(
+        &bounds,
+        (horizon.0, scale.deck(horizon.0)),
+        eye,
+        project,
+        sight,
+    ) {
         let anchor = anchor + Vec3::Y * LIFT;
         let depth = Depth {
             tier: Tier::Frame,

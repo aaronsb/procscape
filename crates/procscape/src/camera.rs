@@ -25,6 +25,7 @@ use bevy_egui::input::EguiWantsInput;
 
 use crate::{
     ViewTarget, scene,
+    sky::SkyScale,
     strata::{self, HeldHorizon},
 };
 
@@ -91,10 +92,10 @@ fn far_plane(eye: Vec3, (lo, hi): (Vec3, Vec3)) -> f32 {
 /// camera's transform is final for the frame and before Bevy builds the frustum from it.
 fn follow_landscape(
     bounds: Res<scene::FloorBounds>,
-    held: Res<HeldHorizon>,
+    (held, scale): (Res<HeldHorizon>, Res<SkyScale>),
     mut cameras: Query<(&GlobalTransform, &mut Projection), With<OrbitCamera>>,
 ) {
-    let landscape = strata::landscape(&bounds, held.0);
+    let landscape = strata::landscape(&bounds, held.0, scale.deck(held.0));
     for (at, mut projection) in &mut cameras {
         let far = far_plane(at.translation(), landscape);
         if let Projection::Perspective(p) = projection.as_ref()
@@ -113,6 +114,7 @@ impl Plugin for OrbitCameraPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<FlyRequest>()
             .init_resource::<HeldHorizon>()
+            .init_resource::<SkyScale>()
             .add_systems(Startup, spawn_camera)
             .add_systems(
                 PostUpdate,
