@@ -46,6 +46,16 @@ def beam_path(t, top, floor=0, y0=0.0):
     return [(x, y, t.z + t.half), (x, y, sz - JOG), (sx, y, sz - JOG), (sx, y, sz), (sx, top, sz)]
 
 
+def beam_path_as_first_decided(t, top, floor=0, y0=0.0):
+    """A beam's centreline in ADR-304 decision 6's order as first published: along +z to the
+    spot's depth, along x to the spot, and up. ADR-304's revision of 2026-10-15 corrects it
+    (`beam_path`); ADR-307's figure, frozen with that record, still draws this one, since a
+    figure changes only when its own record's decision is amended."""
+    sx, sz = riser_spot(t.x, t.z, floor)
+    x, y = t.x + SLOT_X, y0 + t.port_y
+    return [(x, y, t.z + t.half), (x, y, sz), (sx, y, sz), (sx, top, sz)]
+
+
 def horizon(f):
     return P * (f + 3)
 
