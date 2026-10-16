@@ -533,10 +533,12 @@ fn camera_json((o, t, fly): (&OrbitCamera, &Transform, Option<&FlyCamera>)) -> S
 /// `terminals` members of a JSON object.
 fn drawing_json(r: &RouteStats, t: &TerminalStats) -> String {
     format!(
-        r#""routing":{{"relations":{},"routed":{},"ms":{:.1},"passes":{},"skipped":{},"frame_ms_max":{:.1}}},"terminals":{{"runs":{},"obstacles":{},"rows":{},"meshes":{},"spawned":{},"ms":{:.1}}}"#,
+        r#""routing":{{"relations":{},"routed":{},"ms":{:.1},"latency_ms":{:.1},"pending":{},"passes":{},"skipped":{},"frame_ms_max":{:.1}}},"terminals":{{"runs":{},"obstacles":{},"rows":{},"meshes":{},"spawned":{},"ms":{:.1}}}"#,
         r.relations,
         r.routed,
         r.ms,
+        r.latency_ms,
+        r.pending,
         r.passes,
         r.skipped,
         r.frame_ms_max,
@@ -740,7 +742,7 @@ fn capture(
 /// What the requests read of what is drawn: the last routing pass, what drawing terminals
 /// cost, the terminals and beams as drawn, and every bus's centreline.
 type Drawing<'w> = (
-    Res<'w, RouteStats>,
+    ResMut<'w, RouteStats>,
     Res<'w, TerminalStats>,
     Res<'w, DrawnTerminals>,
     Res<'w, DrawnBeams>,
@@ -764,7 +766,7 @@ fn handle_requests(
     mut select: MessageWriter<SelectRequest>,
     (selected, selected_bus, mut filter): (Res<Selected>, Res<SelectedBus>, ResMut<BusFilter>),
     (mut buses, relations, mut job): (ResMut<BusStyle>, Res<Relations>, ResMut<RoutingJob>),
-    (routing, terminals, drawn, beams, lines): Drawing,
+    (mut routing, terminals, drawn, beams, lines): Drawing,
 ) {
     if requests.stop.load(Ordering::SeqCst) {
         waits.0.clear();
@@ -786,6 +788,8 @@ fn handle_requests(
                     .single()
                     .map_or_else(|_| "null".to_owned(), camera_json);
                 let (link, drawing) = (link_json(&link), drawing_json(&routing, &terminals));
+                // Each `state` reports the longest routing frame since the one before.
+                routing.frame_ms_max = 0.0;
                 let (selected, bus) = selection_json(&selected, &selected_bus, &filter);
                 Some(format!(
                     r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},"bus":{bus},{drawing}}}"#,

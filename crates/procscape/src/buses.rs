@@ -51,15 +51,21 @@ pub struct RouteStats {
     pub relations: usize,
     /// Relations routed: both ends stand.
     pub routed: usize,
-    /// How long the pass took, in milliseconds, sweeping and the lines for picking included:
-    /// how stale the buses were by the time it landed.
+    /// How long the pass took, in milliseconds, sweeping and the lines for picking included.
     pub ms: f32,
+    /// How far the last pass's routes trailed the change they answer, in milliseconds: from
+    /// the first change after the pass before it began to this pass landing, its wait behind
+    /// a pass in flight included (ADR-314 §5's latency).
+    pub latency_ms: f32,
+    /// Whether a pass is running or waiting to begin (ADR-313 §5).
+    pub pending: bool,
     /// Passes run since the viewer started.
     pub passes: u64,
     /// Passes not run because nothing routing reads had changed since the last one.
     pub skipped: u64,
-    /// The longest the main thread has spent on routing in one frame, in milliseconds:
-    /// snapshotting a pass's inputs, or putting its meshes in place.
+    /// The longest the main thread has spent on routing in one frame since the dev socket's
+    /// last `state`, in milliseconds: snapshotting a pass's inputs, polling it, or putting its
+    /// meshes in place.
     pub frame_ms_max: f32,
 }
 
@@ -79,8 +85,10 @@ struct Finished {
 #[derive(Resource, Default)]
 pub struct RoutingJob {
     task: Option<Task<Finished>>,
-    /// Something routing reads changed since the last pass began.
-    dirty: bool,
+    /// When something routing reads first changed since the last pass began.
+    dirty: Option<Instant>,
+    /// The first change the pass in flight answers.
+    asked: Option<Instant>,
     /// The last pass's inputs, hashed, so a pass over the same inputs is skipped.
     last: Option<u64>,
     /// This run's key for that hash (ADR-313 §5): other users control what it reads of
@@ -91,12 +99,11 @@ pub struct RoutingJob {
     pub inline: bool,
 }
 
-#[cfg(test)]
 impl RoutingJob {
     /// Whether a pass is running or waiting to begin.
     #[must_use]
     pub fn busy(&self) -> bool {
-        self.task.is_some() || self.dirty
+        self.task.is_some() || self.dirty.is_some()
     }
 }
 
@@ -312,10 +319,11 @@ fn follow(
         || style.is_changed()
         || touches(&relations.0, changed.iter().map(|t| t.id))
     {
-        job.dirty = true;
+        job.dirty = job.dirty.or(Some(started));
     }
-    if job.task.is_none() && job.dirty {
-        job.dirty = false;
+    if job.task.is_none()
+        && let Some(since) = job.dirty.take()
+    {
         let ends = endpoints(towers.iter());
         let was_busy = routed.0.busy();
         let hash = inputs_hash(&job.keys, &ends, &relations.0, style.0, &was_busy);
@@ -323,6 +331,7 @@ fn follow(
             stats.skipped += 1;
         } else {
             job.last = Some(hash);
+            job.asked = Some(since);
             let (rels, style) = (relations.0.clone(), style.0);
             job.task = Some(
                 AsyncComputeTaskPool::get()
@@ -331,15 +340,18 @@ fn follow(
         }
     }
     let inline = job.inline;
-    let Some(task) = job.task.as_mut() else {
-        return;
-    };
-    let done = if inline {
-        Some(block_on(task))
-    } else {
-        block_on(future::poll_once(task))
-    };
+    let done = job.task.as_mut().and_then(|task| {
+        if inline {
+            Some(block_on(task))
+        } else {
+            block_on(future::poll_once(task))
+        }
+    });
     let Some(done) = done else {
+        stats.pending = job.busy();
+        stats.frame_ms_max = stats
+            .frame_ms_max
+            .max(started.elapsed().as_secs_f32() * 1000.0);
         return;
     };
     job.task = None;
@@ -378,6 +390,11 @@ fn follow(
         relations: done.relations,
         routed: done.routing.strands.len(),
         ms: done.ms,
+        latency_ms: job
+            .asked
+            .take()
+            .map_or(done.ms, |asked| asked.elapsed().as_secs_f32() * 1000.0),
+        pending: job.busy(),
         passes: stats.passes + 1,
         skipped: stats.skipped,
         frame_ms_max: stats

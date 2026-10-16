@@ -196,6 +196,10 @@ fn should_keep_the_last_routing_until_a_background_pass_lands() {
     assert_eq!(passes(&frames), 1, "the pass lands within ten seconds");
     assert_eq!(frames.app.world().resource::<Routed>().0.strands.len(), 1);
     assert!(!frames.app.world().resource::<RoutingJob>().busy());
+    // The routes trailed the change by at least the pass's own time, and nothing is pending.
+    let stats = *frames.app.world().resource::<RouteStats>();
+    assert!(stats.latency_ms >= stats.ms, "{stats:?}");
+    assert!(!stats.pending);
 }
 
 #[test]
