@@ -1,19 +1,25 @@
-//! Selecting a tower, a terminal, a beam or a bus (SPEC §15, ADR-309, ADR-311).
+//! Selecting a tower, a terminal, a beam, a disk or filesystem, a piece of firmware or a bus
+//! (SPEC §15, ADR-309, ADR-311).
 //!
-//! A left click whose pointer stays within 5 pixels of where it was pressed selects the
-//! nearest tower, terminal end-piece, beam or bus under the pointer ([`pick`]); a drag orbits
-//! instead. A terminal or a beam selects its process with itself in [`Focus`], so its own
-//! panel opens (ADR-309). A bus is selected in a slot of its own ([`SelectedBus`], [`bus`]), at the
-//! point on its centreline the click was nearest, where its panel's hairline ends. Each
-//! [`Panel`] keeps its own selection, so the process's and the bus's panels stand open
-//! together (ADR-311, which amends ADR-309's one panel at a time). A click on empty floor
-//! clears every slot; `Esc` while orbiting closes one, the bus's before the process's; a
-//! panel's close button closes its own. The selected process exiting, or the selected bus's
-//! stretch no longer being routed, clears its slot. A press is dropped on any frame the
-//! camera flies or the pointer is over an egui area, so a click never reaches the scene
-//! through a panel or out of fly mode, and `Esc` is left alone while a panel has the
-//! keyboard. Clicks, `Esc`, the panels and the dev socket all go through [`SelectRequest`],
-//! so they share one path.
+//! A left click whose pointer stays within 5 pixels of where it was pressed selects the nearest
+//! tower, terminal end-piece, beam, piece of firmware or bus under the pointer ([`pick`]); a
+//! drag orbits instead. Objects below the floor, on the storage stratum and bedrock, are picked
+//! only where the floor does not hide them: from below, or past the floor's edges. A disk or
+//! filesystem is what a click from below meets first, and from above what a click that meets
+//! nothing else lands on. Each is selected in a slot of its own ([`SelectedStorage`],
+//! [`SelectedFirmware`]), an object independent of the process selection. A terminal or a beam
+//! selects its process with itself in [`Focus`], so its own panel opens (ADR-309). A bus is
+//! selected in a slot of its own ([`SelectedBus`], [`bus`]), at the point on its centreline the
+//! click was nearest, where its panel's hairline ends. Each [`Panel`] keeps its own selection,
+//! so the panels stand open together (ADR-311, which amends ADR-309's one panel at a time). A
+//! click on empty floor clears every slot; `Esc` while orbiting closes one, the firmware's,
+//! then the storage object's, then the bus's, then the process's; a panel's close button closes
+//! its own. The selected process exiting, the selected bus's stretch no longer being routed, or
+//! the selected storage object no longer being drawn, clears its slot. A press is dropped on any
+//! frame the camera flies or the pointer is over an egui area, so a click never reaches the
+//! scene through a panel or out of fly mode, and `Esc` is left alone while a panel has the
+//! keyboard. Clicks, `Esc`, the panels and the dev socket all go through [`SelectRequest`], so
+//! they share one path.
 //!
 //! The selected tower is outlined by a wireframe box a little larger than the tower. The
 //! outline is one retained gizmo built once; selecting moves and scales it. Retained gizmos
@@ -31,9 +37,12 @@ use crate::{
         lines::{self, BusLines},
     },
     camera::{CameraControl, OrbitCamera, keyboard_free, not_flying},
+    firmware::{DrawnFirmware, Piece, SelectedFirmware},
     palette,
     routes::{BusKey, Kind},
+    scene::FloorBounds,
     storage::{DrawnStorage, SelectedStorage, StorageKey},
+    strata::hidden_by_floor,
     terminals::{Class, DrawnTerminal, DrawnTerminals},
     towers::{Extent, FeedApplied, Tower},
 };
@@ -46,7 +55,8 @@ use bus::HeldBuses;
 pub(crate) use bus::bus_between;
 pub use bus::{BusSelection, SelectedBus};
 use pick::{
-    Standing, Target, beam_selection, click, pixel_reach, storage_at, target_at, terminal_selection,
+    Slab, Standing, Target, beam_selection, click, pixel_reach, storage_at, target_at,
+    terminal_selection,
 };
 pub(crate) use pick::{enter, tower_box};
 
@@ -94,20 +104,23 @@ pub enum Panel {
     Bus,
     /// The selected disk or filesystem ([`SelectedStorage`]).
     Storage,
+    /// The selected piece of firmware ([`SelectedFirmware`]).
+    Firmware,
 }
 
 impl Panel {
     /// Every slot, in the order their panels are placed and docked.
-    pub const ALL: [Self; 3] = [Self::Process, Self::Bus, Self::Storage];
-    /// Every slot, in the order `Esc` closes them.
-    const ESCAPE: [Self; 3] = [Self::Storage, Self::Bus, Self::Process];
+    pub const ALL: [Self; 4] = [Self::Process, Self::Bus, Self::Storage, Self::Firmware];
+    /// Every slot, in the order `Esc` closes them: the independent objects' before the
+    /// process's.
+    const ESCAPE: [Self; 4] = [Self::Firmware, Self::Storage, Self::Bus, Self::Process];
 }
 
 /// A change to the selection.
 #[derive(Message, Debug, Clone, Copy, PartialEq)]
 pub enum SelectRequest {
-    /// Select the tower, terminal, beam or bus under this viewport point, in logical pixels, in its
-    /// slot, or clear every slot when there is none.
+    /// Select the tower, terminal, beam, piece of firmware or bus under this viewport point, in
+    /// logical pixels, in its slot, or clear every slot when there is none.
     At(Vec2),
     /// Select the tower of the process with this PID; nothing changes when none stands.
     #[cfg_attr(not(feature = "dev"), allow(dead_code))] // only the dev socket selects by PID
@@ -127,6 +140,9 @@ pub enum SelectRequest {
     /// Select this disk or filesystem; nothing changes when it is not drawn.
     #[cfg_attr(not(feature = "dev"), allow(dead_code))] // only the dev socket selects by key
     Storage(StorageKey),
+    /// Select this piece of firmware; nothing changes when it is not drawn.
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))] // only the dev socket names a piece
+    Firmware(Piece),
     /// Select this bus where the selected bus is tied, as a trunk's list in the bus's panel
     /// does: the buses a trunk carries share its centreline there. Nothing changes when no
     /// bus is selected or this one is not routed.
@@ -159,6 +175,9 @@ impl Plugin for SelectPlugin {
             .init_resource::<SelectedBus>()
             .init_resource::<SelectedStorage>()
             .init_resource::<DrawnStorage>()
+            .init_resource::<SelectedFirmware>()
+            .init_resource::<DrawnFirmware>()
+            .init_resource::<FloorBounds>()
             .init_resource::<HeldBuses>()
             .init_resource::<DrawnTerminals>()
             .init_resource::<DrawnBeams>()
@@ -210,13 +229,12 @@ fn clear_on_escape(keys: Res<ButtonInput<KeyCode>>, mut requests: MessageWriter<
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one arm per request
 fn apply_requests(
     mut requests: MessageReader<SelectRequest>,
-    mut selected: ResMut<Selected>,
-    mut selected_bus: ResMut<SelectedBus>,
-    (mut selected_storage, storage): (ResMut<SelectedStorage>, Res<DrawnStorage>),
+    mut slots: Slots,
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
     towers: Query<(Entity, &Tower, &Extent, &GlobalTransform)>,
     terminals: Res<DrawnTerminals>,
     beams: Res<DrawnBeams>,
+    (firmware, storage, bounds): (Res<DrawnFirmware>, Res<DrawnStorage>, Res<FloorBounds>),
     buses: Res<BusLines>,
     mut clicks: Local<u32>,
     mut held: ResMut<HeldBuses>,
@@ -237,14 +255,18 @@ fn apply_requests(
                     continue;
                 };
                 let per_px = pixel_reach(camera, view, at, ray);
-                let object = target_at(ray, per_px, &standing(), &terminals.0, &beams.0, &buses.0);
-                // From below the ground looking down, the storage stratum is nearest; from
-                // anywhere, it is what a click that meets nothing above lands on.
+                let slabs = seen_firmware(&firmware, ray.origin, &bounds);
+                let (terminals, beams) = (&terminals.0, &beams.0);
+                let object =
+                    target_at(ray, per_px, &standing(), terminals, beams, &slabs, &buses.0);
+                // From below the floor looking down, the storage stratum is nearest; from
+                // above, a click that meets nothing over the floor lands on it only where
+                // the floor does not hide it, past the floor's edges.
                 let below = view.translation().y < 0.0 && ray.direction.y < 0.0;
                 let stored = storage_at(ray, &storage.0.placed);
                 let target = match (object, stored) {
                     (_, Some(key)) if below => Some(Target::Storage(key)),
-                    (None, Some(key)) => Some(Target::Storage(key)),
+                    (None, Some(key)) if !floor_blocks(ray, &bounds) => Some(Target::Storage(key)),
                     (object, _) => object,
                 };
                 match target {
@@ -286,8 +308,12 @@ fn apply_requests(
                     ..next
                 }))
             }
+            SelectRequest::Firmware(piece) if firmware.find(piece).is_some() => {
+                Some(Target::Firmware(piece))
+            }
+            SelectRequest::Firmware(_) => continue,
             SelectRequest::Carried(key) => {
-                let (Some(current), Some(i)) = (selected_bus.0, buses.find(key)) else {
+                let (Some(current), Some(i)) = (slots.bus.0, buses.find(key)) else {
                     continue;
                 };
                 Some(Target::Bus(BusSelection {
@@ -304,42 +330,106 @@ fn apply_requests(
                 Some(Target::Storage(key))
             }
             SelectRequest::Close(panel) => {
-                close(
-                    panel,
-                    &mut selected,
-                    &mut selected_bus,
-                    &mut selected_storage,
-                );
+                slots.close(panel);
                 continue;
             }
             SelectRequest::Escape => {
-                escape(&mut selected, &mut selected_bus, &mut selected_storage);
+                slots.escape();
                 continue;
             }
             SelectRequest::Clear => None,
         };
         match next {
             Some(Target::Object(s)) => {
-                selected.set_if_neq(Selected(Some(s)));
+                slots.process.set_if_neq(Selected(Some(s)));
             }
             Some(Target::Bus(b)) => {
                 // What it holds on the routing the click was made on, before this frame's
                 // routing pass can move it.
                 held.set_if_neq(HeldBuses::of(Some(b), &buses));
-                selected_bus.set_if_neq(SelectedBus(Some(b)));
+                slots.bus.set_if_neq(SelectedBus(Some(b)));
+            }
+            Some(Target::Firmware(piece)) => {
+                slots.firmware.set_if_neq(SelectedFirmware(Some(piece)));
             }
             Some(Target::Storage(key)) => {
-                selected_storage.set_if_neq(SelectedStorage(Some(key)));
+                slots.storage.set_if_neq(SelectedStorage(Some(key)));
             }
             None => {
                 for panel in Panel::ALL {
-                    close(
-                        panel,
-                        &mut selected,
-                        &mut selected_bus,
-                        &mut selected_storage,
-                    );
+                    slots.close(panel);
                 }
+            }
+        }
+    }
+}
+
+/// The pieces of firmware a click from `eye` may pick: those the floor does not hide.
+fn seen_firmware(firmware: &DrawnFirmware, eye: Vec3, bounds: &FloorBounds) -> Vec<Slab> {
+    let (centre, half) = bounds.floor();
+    firmware
+        .0
+        .iter()
+        .filter(|p| !hidden_by_floor(eye, p.top(), centre, half))
+        .map(|p| {
+            let (lo, hi) = p.bounds();
+            (p.piece, lo, hi)
+        })
+        .collect()
+}
+
+/// Whether the opaque floor stands between `ray`'s origin above it and whatever the ray
+/// meets below it: the ray crosses the ground plane inside the floor's extent.
+fn floor_blocks(ray: Ray3d, bounds: &FloorBounds) -> bool {
+    if ray.origin.y <= 0.0 || ray.direction.y >= 0.0 {
+        return false;
+    }
+    let (centre, half) = bounds.floor();
+    let below = ray.origin + *ray.direction * ((ray.origin.y + 1.0) / -ray.direction.y);
+    hidden_by_floor(ray.origin, below, centre, half)
+}
+
+/// Every panel slot's selection.
+#[derive(bevy::ecs::system::SystemParam)]
+struct Slots<'w> {
+    process: ResMut<'w, Selected>,
+    bus: ResMut<'w, SelectedBus>,
+    storage: ResMut<'w, SelectedStorage>,
+    firmware: ResMut<'w, SelectedFirmware>,
+}
+
+impl Slots<'_> {
+    /// Whether `panel`'s slot holds a selection.
+    fn open(&self, panel: Panel) -> bool {
+        match panel {
+            Panel::Process => self.process.0.is_some(),
+            Panel::Bus => self.bus.0.is_some(),
+            Panel::Storage => self.storage.0.is_some(),
+            Panel::Firmware => self.firmware.0.is_some(),
+        }
+    }
+
+    /// Closes the first open panel in `Esc`'s order.
+    fn escape(&mut self) {
+        if let Some(panel) = Panel::ESCAPE.into_iter().find(|&p| self.open(p)) {
+            self.close(panel);
+        }
+    }
+
+    /// Clears `panel`'s slot.
+    fn close(&mut self, panel: Panel) {
+        match panel {
+            Panel::Process => {
+                self.process.set_if_neq(Selected(None));
+            }
+            Panel::Bus => {
+                self.bus.set_if_neq(SelectedBus(None));
+            }
+            Panel::Storage => {
+                self.storage.set_if_neq(SelectedStorage(None));
+            }
+            Panel::Firmware => {
+                self.firmware.set_if_neq(SelectedFirmware(None));
             }
         }
     }
@@ -365,42 +455,6 @@ fn part_selection(
             beam_selection(towers, b.id)
         }
         _ => None,
-    }
-}
-
-/// Closes the first open panel in `Esc`'s order.
-fn escape(
-    selected: &mut ResMut<Selected>,
-    bus: &mut ResMut<SelectedBus>,
-    storage: &mut ResMut<SelectedStorage>,
-) {
-    let open = |panel: &Panel| match panel {
-        Panel::Process => selected.0.is_some(),
-        Panel::Bus => bus.0.is_some(),
-        Panel::Storage => storage.0.is_some(),
-    };
-    if let Some(panel) = Panel::ESCAPE.into_iter().find(open) {
-        close(panel, selected, bus, storage);
-    }
-}
-
-/// Clears `panel`'s slot.
-fn close(
-    panel: Panel,
-    selected: &mut ResMut<Selected>,
-    bus: &mut ResMut<SelectedBus>,
-    storage: &mut ResMut<SelectedStorage>,
-) {
-    match panel {
-        Panel::Process => {
-            selected.set_if_neq(Selected(None));
-        }
-        Panel::Bus => {
-            bus.set_if_neq(SelectedBus(None));
-        }
-        Panel::Storage => {
-            storage.set_if_neq(SelectedStorage(None));
-        }
     }
 }
 

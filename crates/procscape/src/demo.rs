@@ -3,9 +3,9 @@
 //! session, a browser and a few shells. Each user process gets a synthetic memory map shaped
 //! like a real one, synthetic relations, synthetic ends in every terminal class, and
 //! synthetic storage with file counts and moving disk I/O, so buses, terminals and the
-//! storage stratum show without a collector. It is laid out and fed like live data, and a
-//! thread answers selections with each process's details and file-backed cards as the link
-//! would.
+//! storage stratum show without a collector; and the machine has synthetic firmware, so
+//! bedrock shows too. It is laid out and fed like live data, and a thread answers
+//! selections with each process's details and file-backed cards as the link would.
 
 use std::{
     collections::HashMap,
@@ -456,6 +456,34 @@ pub(crate) fn relations(nodes: &[Node]) -> Vec<Relation> {
     out
 }
 
+/// Each mapped process's tower, stacked against `reference` and standing where `placement`
+/// puts it.
+fn specs(
+    nodes: &[Node],
+    cards: Vec<Vec<Card>>,
+    reference: f64,
+    placement: &Placement,
+    families: &[procscape_layout::Family],
+) -> Vec<TowerSpec> {
+    let shades = palette::family_shades(families);
+    nodes
+        .iter()
+        .zip(cards)
+        .filter_map(|(n, cards)| {
+            let (_, stacked) = Layout::new(cards, reference);
+            Some(TowerSpec {
+                id: n.id,
+                name: n.name.clone(),
+                category: n.category,
+                cards: stacked.cards,
+                stack: stacked.stack,
+                at: placement.spot(n.id)?,
+                shade: shades.get(&n.id).copied().unwrap_or(0.0),
+            })
+        })
+        .collect()
+}
+
 /// Sends one reset holding the whole demo machine, then answers selections on `commands`
 /// with details into `slot` until every sender of `commands` is gone.
 pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCommand>) {
@@ -484,23 +512,7 @@ pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCo
     // The demo always maps some processes, so it always has a reference.
     let reference = cards::calibrate(&towers).unwrap_or(1.0);
     let families = procscape_layout::families(&nodes);
-    let shades = palette::family_shades(&families);
-    let towers = nodes
-        .iter()
-        .zip(cards)
-        .filter_map(|(n, cards)| {
-            let (_, stacked) = Layout::new(cards, reference);
-            Some(TowerSpec {
-                id: n.id,
-                name: n.name.clone(),
-                category: n.category,
-                cards: stacked.cards,
-                stack: stacked.stack,
-                at: placement.spot(n.id)?,
-                shade: shades.get(&n.id).copied().unwrap_or(0.0),
-            })
-        })
-        .collect();
+    let towers = specs(&nodes, cards, reference, &placement, &families);
     let _ = tx.send(FeedEvent::Reset(towers));
     let _ = tx.send(FeedEvent::Floors(placement.upper_floors()));
     let _ = tx.send(FeedEvent::Families(families));
@@ -508,6 +520,7 @@ pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCo
     let ends = ends(&nodes);
     let _ = tx.send(FeedEvent::Relations(relations.clone()));
     let _ = tx.send(FeedEvent::Ends(ends.clone()));
+    let _ = tx.send(FeedEvent::Firmware(firmware()));
     let ends: HashMap<ProcessId, Ends> = ends.into_iter().collect();
     tick_storage(tx.clone(), nodes.clone());
 
@@ -584,8 +597,10 @@ fn tick_storage(tx: Sender<FeedEvent>, nodes: Vec<Node>) {
 }
 
 mod ends;
+mod firmware;
 mod storage;
 pub(crate) use ends::ends;
+use firmware::firmware;
 #[cfg(test)]
 pub(crate) use storage::{ROOT, io as storage_io, storage as storage_fixture};
 
@@ -682,6 +697,27 @@ mod tests {
         );
         let later = storage::scene(&nodes, 4);
         assert!(later.storage.io[0].sectors_written > scene.storage.io[0].sectors_written);
+    }
+
+    #[test]
+    fn should_give_the_demo_every_piece_of_firmware() {
+        use crate::firmware::{Piece, pieces};
+        let shown: Vec<Piece> = pieces(&firmware())
+            .into_iter()
+            .map(|(piece, ..)| piece)
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                Piece::Microcode,
+                Piece::Disk(0),
+                Piece::Disk(1),
+                Piece::Gpu(0),
+                Piece::System,
+                Piece::Efi,
+                Piece::Tpm,
+            ]
+        );
     }
 
     #[test]

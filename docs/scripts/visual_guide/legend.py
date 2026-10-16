@@ -4,7 +4,7 @@ import math
 from .values import (
     ARROW_INK, BALL_ICON, CATEGORIES, CLASS_NAMES, DIM, DRAWN, FLOOR_ALBEDO, GRID, KINDS, LEGEND_EDGE,
     LEGEND_FILL, LEGEND_FONT, LEGEND_PERIOD, LEGEND_SWATCH, MARKS, MARK_GROUND, NOT_DRAWN, ROLES, STRATA_DIM,
-    STRATA_NOTE_FONT, STRATUM_NAMES, SWATCH_OUTLINE, TERM_CLOUD_GREY, TEXT,
+    STEEL, STRATA_NOTE_FONT, STRATUM_NAMES, SWATCH_OUTLINE, TERM_CLOUD_GREY, TEXT,
 )
 from .colour import bus_ink
 from .svg import frame, num, wrap
@@ -124,6 +124,15 @@ def terminal_icon(svg, x, y, k, cls):
                     f'fill="{TERM_CLOUD_GREY}" fill-opacity="0.67"/>')
 
 
+def firmware_icon(svg, x, y, k, tpm):
+    """A piece of firmware's icon (legend.rs `firmware_icon`): a tablet seen edge on, a flat
+    steel bar, or the TPM's cube, a steel square."""
+    size = LEGEND_SWATCH * k
+    h = size if tpm else 3 * k
+    svg.add(f'<rect x="{num(x, 2)}" y="{num(y + (size - h) / 2, 2)}" width="{num(size, 2)}" '
+            f'height="{num(h, 2)}" fill="{STEEL}"/>')
+
+
 # An illustrative landscape count for the off-host row, which the viewer fills from its data.
 OFF_HOST_EXAMPLE = 37
 
@@ -143,8 +152,9 @@ def legend_groups():
     terminals.append(("blank", None, None, None, f"off host ×{OFF_HOST_EXAMPLE}"))
     strata = [("stratum", None, name in DRAWN, None, name) for name in STRATUM_NAMES]
     strata.append(("note", None, None, None, f"dimmed: {NOT_DRAWN}"))
+    firmware = [("firmware", None, False, None, "firmware tablet"), ("firmware", None, True, None, "TPM")]
     return [(0, "Processes", processes), (1, "Memory", memory), (1, "Marked", marked), (1, "Buses", buses),
-            (1, "Terminals", terminals), (0, "Strata", strata)]
+            (1, "Terminals", terminals), (0, "Strata", strata), (0, "Firmware", firmware)]
 
 
 def legend_row(svg, x, y, k, row, size=LEGEND_FONT):
@@ -158,6 +168,8 @@ def legend_row(svg, x, y, k, row, size=LEGEND_FONT):
         terminal_icon(svg, x, y, k, pattern)
     elif kind == "stratum":
         stratum_swatch(svg, x, y, k, pattern)
+    elif kind == "firmware":
+        firmware_icon(svg, x, y, k, pattern)
     elif kind != "blank":
         swatch(svg, x, y, k, colour, pattern, ink)
     dim = kind == "stratum" and not pattern

@@ -16,21 +16,19 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{
-        Mutex,
-        mpsc::{Receiver, TryRecvError},
-    },
+    sync::{Mutex, mpsc::Receiver},
 };
 
 use bevy::{mesh::MeshTag, prelude::*};
 use procscape_layout::{FLOOR_HEIGHT, Family, Spot, UpperFloor};
-use procscape_protocol::{Ends, ProcessId};
+use procscape_protocol::{Ends, Firmware, ProcessId};
 
 use crate::{
     buses::Relations,
     camera::OrbitCamera,
     cards::Card,
     faceted::{Faceted, FacetedMaterial},
+    firmware::FirmwareInfo,
     hulls::Families,
     routes::Relation,
     scene::FloorBounds,
@@ -88,6 +86,8 @@ pub enum FeedEvent {
     Storage(Box<StorageScene>),
     /// The selected process's file-backed cards, whenever they change.
     Mapped(Option<(ProcessId, Vec<MappedCard>)>),
+    /// The host's firmware, with every snapshot (ADR-305 §11).
+    Firmware(Firmware),
 }
 
 /// The channel a feed writes into.
@@ -347,18 +347,59 @@ fn spawn_part(commands: &mut Commands, faceted: &Faceted, root: Entity, part: &P
         .id()
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one arm per feed event
+/// The scene's layers that a feed event replaces whole: the upper floors, the families, the
+/// relations, the ends, storage, the selected process's file-backed cards and the firmware.
+#[derive(bevy::ecs::system::SystemParam)]
+struct Layers<'w> {
+    floors: ResMut<'w, UpperFloors>,
+    families: ResMut<'w, Families>,
+    relations: ResMut<'w, Relations>,
+    ends: ResMut<'w, SocketEnds>,
+    storage: ResMut<'w, StorageScene>,
+    mapped: ResMut<'w, MappedCards>,
+    firmware: ResMut<'w, FirmwareInfo>,
+}
+
+impl Layers<'_> {
+    /// Replaces the layer `event` carries, changed only when it differs; gives back an event
+    /// about the towers themselves.
+    fn take(&mut self, event: FeedEvent) -> Option<FeedEvent> {
+        match event {
+            FeedEvent::Floors(upper) => {
+                self.floors.set_if_neq(UpperFloors(upper));
+            }
+            FeedEvent::Families(list) => {
+                self.families.set_if_neq(Families(list));
+            }
+            FeedEvent::Relations(list) => {
+                self.relations.set_if_neq(Relations(list));
+            }
+            FeedEvent::Ends(list) => {
+                self.ends.set_if_neq(SocketEnds(list.into_iter().collect()));
+            }
+            FeedEvent::Storage(scene) => {
+                self.storage.set_if_neq(*scene);
+            }
+            FeedEvent::Mapped(cards) => {
+                self.mapped.set_if_neq(MappedCards(cards));
+            }
+            FeedEvent::Firmware(read) => {
+                self.firmware.set_if_neq(FirmwareInfo(Some(read)));
+            }
+            towers => return Some(towers),
+        }
+        None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn apply_feed(
     mut commands: Commands,
     feed: Option<Res<Feed>>,
     faceted: Res<Faceted>,
     mut towers: ResMut<Towers>,
     mut bounds: ResMut<FloorBounds>,
-    mut floors: ResMut<UpperFloors>,
-    mut families: ResMut<Families>,
-    mut relations: ResMut<Relations>,
-    mut ends: ResMut<SocketEnds>,
-    (mut storage, mut mapped): (ResMut<StorageScene>, ResMut<MappedCards>),
+    mut layers: Layers,
     mut roots: Roots,
     mut boxes: Boxes,
     mut names: Query<&mut Name, With<Tower>>,
@@ -369,8 +410,12 @@ fn apply_feed(
     let Some(feed) = feed else { return };
     let Ok(rx) = feed.0.lock() else { return };
     for _ in 0..EVENTS_PER_FRAME {
-        let (specs, glide) = match rx.try_recv() {
-            Ok(FeedEvent::Reset(specs)) => {
+        let Ok(event) = rx.try_recv() else { return };
+        let Some(event) = layers.take(event) else {
+            continue;
+        };
+        let (specs, glide) = match event {
+            FeedEvent::Reset(specs) => {
                 layouts.write(FullLayout::of(specs.iter().map(|s| s.at)));
                 let keep: HashSet<ProcessId> = specs.iter().map(|s| s.id).collect();
                 towers.placed.retain(|id, placed| {
@@ -385,13 +430,13 @@ fn apply_feed(
                     bounds.set_if_neq(laid_out);
                     if !towers.fitted {
                         towers.fitted = true;
-                        fit(&mut cameras, laid_out);
+                        cameras.iter_mut().for_each(|mut o| o.fit(&laid_out));
                     }
                 }
                 (specs, true)
             }
-            Ok(FeedEvent::Upsert(specs)) => (specs, false),
-            Ok(FeedEvent::Remove(ids)) => {
+            FeedEvent::Upsert(specs) => (specs, false),
+            FeedEvent::Remove(ids) => {
                 for id in ids {
                     if let Some(placed) = towers.placed.remove(&id) {
                         commands.entity(placed.root).despawn();
@@ -399,31 +444,8 @@ fn apply_feed(
                 }
                 continue;
             }
-            Ok(FeedEvent::Floors(upper)) => {
-                floors.set_if_neq(UpperFloors(upper));
-                continue;
-            }
-            Ok(FeedEvent::Families(list)) => {
-                families.set_if_neq(Families(list));
-                continue;
-            }
-            Ok(FeedEvent::Relations(list)) => {
-                relations.set_if_neq(Relations(list));
-                continue;
-            }
-            Ok(FeedEvent::Ends(list)) => {
-                ends.set_if_neq(SocketEnds(list.into_iter().collect()));
-                continue;
-            }
-            Ok(FeedEvent::Storage(scene)) => {
-                storage.set_if_neq(*scene);
-                continue;
-            }
-            Ok(FeedEvent::Mapped(cards)) => {
-                mapped.set_if_neq(MappedCards(cards));
-                continue;
-            }
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => return,
+            // [`Layers::take`] has applied every other event.
+            _ => continue,
         };
         for spec in &specs {
             parts(spec, &mut wanted);
@@ -486,17 +508,6 @@ fn extent(specs: &[TowerSpec]) -> FloorBounds {
         |(lo, hi), p| (lo.min(p), hi.max(p)),
     );
     FloorBounds { lo, hi }
-}
-
-/// Points the camera at the middle of the floor plan from far enough to see all of it.
-fn fit(cameras: &mut Query<&mut OrbitCamera>, bounds: FloorBounds) {
-    let Ok(mut orbit) = cameras.single_mut() else {
-        return;
-    };
-    let centre = (bounds.lo + bounds.hi) * 0.5;
-    orbit.target = Vec3::new(centre.x, 0.0, centre.y);
-    orbit.distance = (bounds.hi - bounds.lo).length() * 0.75;
-    orbit.clamp_limits();
 }
 
 /// Eases gliding towers to their spots.
@@ -627,7 +638,8 @@ pub(crate) mod tests {
                 .init_resource::<crate::buses::Relations>()
                 .init_resource::<SocketEnds>()
                 .init_resource::<StorageScene>()
-                .init_resource::<MappedCards>();
+                .init_resource::<MappedCards>()
+                .init_resource::<FirmwareInfo>();
             Self { app, tx }
         }
 

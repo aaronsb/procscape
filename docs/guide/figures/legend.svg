@@ -172,9 +172,14 @@
 <text x="291.6" y="628" font-size="17.6" fill="#666666">machine</text>
 <rect x="263.6" y="638.4" width="14.4" height="14.4" fill="#020609" stroke="#1c3c4c" stroke-width="1.6"/>
 <text x="291.6" y="652" font-size="17.6" fill="#d8dee6">storage</text>
-<rect x="263.6" y="662.4" width="14.4" height="14.4" fill="none" stroke="#1c3c4c" stroke-width="1.6"/>
-<text x="291.6" y="676" font-size="17.6" fill="#666666">bedrock</text>
+<rect x="263.6" y="662.4" width="14.4" height="14.4" fill="#020609" stroke="#1c3c4c" stroke-width="1.6"/>
+<text x="291.6" y="676" font-size="17.6" fill="#d8dee6">bedrock</text>
 <text x="262.8" y="698.4" font-size="16.0" fill="#666666" font-style="italic">dimmed: not yet drawn</text>
+<text x="262.8" y="729.6" font-size="17.6" fill="#d8dee6" font-weight="bold">Firmware</text>
+<rect x="262.8" y="745.6" width="16" height="4.8" fill="#9aa6b2"/>
+<text x="291.6" y="754.4" font-size="17.6" fill="#d8dee6">firmware tablet</text>
+<rect x="262.8" y="764" width="16" height="16" fill="#9aa6b2"/>
+<text x="291.6" y="778.4" font-size="17.6" fill="#d8dee6">TPM</text>
 <line x1="258.8" y1="340.8" x2="230" y2="325.8" stroke="#5f7584" stroke-width="1"/>
 <circle cx="258.8" cy="340.8" r="2.2" fill="#5f7584"/>
 <text x="226" y="330" font-size="12" fill="#d8dee6" text-anchor="end">Processes: the 13</text>
@@ -2485,7 +2490,12 @@
 <text x="316" y="2385.4" font-size="4.6" fill="#666666">machine</text>
 <rect x="308.61" y="2388.12" width="3.78" height="3.78" fill="#020609" stroke="#1c3c4c" stroke-width="0.42"/>
 <text x="316" y="2391.7" font-size="4.6" fill="#d8dee6">storage</text>
-<rect x="308.61" y="2394.42" width="3.78" height="3.78" fill="none" stroke="#1c3c4c" stroke-width="0.42"/>
-<text x="316" y="2398" font-size="4.6" fill="#666666">bedrock</text>
+<rect x="308.61" y="2394.42" width="3.78" height="3.78" fill="#020609" stroke="#1c3c4c" stroke-width="0.42"/>
+<text x="316" y="2398" font-size="4.6" fill="#d8dee6">bedrock</text>
 <text x="308.4" y="2403.9" font-size="4.2" fill="#666666" font-style="italic">dimmed: not yet drawn</text>
+<text x="308.4" y="2412.1" font-size="4.6" fill="#d8dee6" font-weight="bold">Firmware</text>
+<rect x="308.4" y="2416.26" width="4.2" height="1.26" fill="#9aa6b2"/>
+<text x="316" y="2418.6" font-size="4.6" fill="#d8dee6">firmware tablet</text>
+<rect x="308.4" y="2421.09" width="4.2" height="4.2" fill="#9aa6b2"/>
+<text x="316" y="2424.9" font-size="4.6" fill="#d8dee6">TPM</text>
 </svg>

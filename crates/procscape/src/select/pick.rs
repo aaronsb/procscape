@@ -1,11 +1,12 @@
 //! What a click lands on: a press that stays in place becomes a click, and the click's ray
-//! meets a tower, a terminal's end-piece, a beam or a bus.
+//! meets a tower, a terminal's end-piece, a beam, a piece of firmware or a bus.
 //!
 //! Picking tests the pointer's ray against each tower's box: its footprint by its widest box,
 //! from its floor to the top of its lid as drawn ([`Extent`]), wherever it stands now, so a
 //! tower on an upper floor or mid-glide picks where it is drawn; against each terminal's
 //! end-piece as drawn ([`DrawnTerminal::bounds`]); against each beam's riser and collar
-//! ([`DrawnBeam::riser`], [`DrawnBeam::collar`]); and against each bus's centreline as drawn
+//! ([`DrawnBeam::riser`], [`DrawnBeam::collar`]); against each piece of firmware the floor does
+//! not hide ([`DrawnPiece::bounds`]); and against each bus's centreline as drawn
 //! ([`lines::hit`]). A box around the camera is skipped: the tower it belongs to is not drawn
 //! from inside. The ray passes through the translucent slabs of upper floors.
 
@@ -18,6 +19,7 @@ use crate::{
     beams::DrawnBeam,
     buses::lines::{self, BusLine},
     camera::FlyCamera,
+    firmware::Piece,
     storage::{StorageKey, layout::Placed},
     terminals::{Class, DrawnTerminal},
     towers::Extent,
@@ -137,17 +139,24 @@ pub(super) enum Target {
     Bus(BusSelection),
     /// A disk or a filesystem on the storage stratum.
     Storage(StorageKey),
+    /// A piece of firmware.
+    Firmware(Piece),
 }
 
-/// What a click along `ray` selects: the tower, terminal end-piece, beam or bus it meets
-/// first, a pixel reaching `per_px` at unit distance. A terminal or a beam selects its
-/// process, with itself in focus.
+/// A piece of firmware as picking reads it: what it is and its box, by its lowest and highest
+/// corners.
+pub(super) type Slab = (Piece, Vec3, Vec3);
+
+/// What a click along `ray` selects: the tower, terminal end-piece, beam, piece of firmware
+/// or bus it meets first, a pixel reaching `per_px` at unit distance. A terminal or a beam
+/// selects its process, with itself in focus.
 pub(super) fn target_at(
     ray: Ray3d,
     per_px: f32,
     towers: &[Standing],
     terminals: &[DrawnTerminal],
     beams: &[DrawnBeam],
+    firmware: &[Slab],
     buses: &[BusLine],
 ) -> Option<Target> {
     #[derive(Clone, Copy)]
@@ -155,6 +164,7 @@ pub(super) fn target_at(
         Tower(Entity, ProcessId),
         Terminal(ProcessId, Class),
         Beam(ProcessId),
+        Firmware(Piece),
     }
     let boxes = towers
         .iter()
@@ -169,7 +179,12 @@ pub(super) fn target_at(
         .chain(beams.iter().flat_map(|b| {
             let ((lo, hi), (low, high)) = (b.riser(), b.collar());
             [(Hit::Beam(b.id), lo, hi), (Hit::Beam(b.id), low, high)]
-        }));
+        }))
+        .chain(
+            firmware
+                .iter()
+                .map(|&(piece, lo, hi)| (Hit::Firmware(piece), lo, hi)),
+        );
     let object = pick(ray, boxes);
     let bus = lines::hit(ray, per_px, buses);
     // A band the ray meets wins if it is nearer than the box; a near miss beside a band
@@ -192,6 +207,7 @@ pub(super) fn target_at(
         })),
         Hit::Terminal(id, class) => terminal_selection(towers, id, class).map(Target::Object),
         Hit::Beam(id) => beam_selection(towers, id).map(Target::Object),
+        Hit::Firmware(piece) => Some(Target::Firmware(piece)),
     }
 }
 

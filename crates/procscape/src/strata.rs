@@ -19,7 +19,7 @@ use bevy::{
     prelude::*,
 };
 use bevy_egui::egui;
-use procscape_layout::{Horizon, Stratum};
+use procscape_layout::{Horizon, OBJECT_BAND, Stratum};
 
 use crate::{
     palette::{self, STEEL},
@@ -37,12 +37,15 @@ pub const NOT_DRAWN: &str = "not yet drawn";
 /// Text size of the note under the legend's Strata rows.
 const NOTE_FONT: f32 = 10.0;
 
-/// Whether the viewer draws a stratum's objects yet. The ground's and the storage
-/// stratum's are drawn (ADR-305 §10); each object family that is built turns its stratum on
-/// (ADR-308).
+/// Whether the viewer draws a stratum's objects yet: the ground's, storage's disks and
+/// filesystems (ADR-305 §10), and bedrock's firmware (ADR-305 §11). Each object family that
+/// is built turns its stratum on (ADR-308).
 #[must_use]
 pub fn drawn(stratum: Stratum) -> bool {
-    matches!(stratum, Stratum::Ground | Stratum::Storage)
+    matches!(
+        stratum,
+        Stratum::Ground | Stratum::Storage | Stratum::Bedrock
+    )
 }
 
 /// A stratum's label, on one line so the strata's labels stack close: its name, what it
@@ -91,6 +94,18 @@ impl Labels {
 /// The horizon as held now; the frame above the ground follows it.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct HeldHorizon(pub Horizon);
+
+/// The box the whole landscape stands in, as its lowest and highest corners: the floor's
+/// extent across, and from bedrock's slab up to a band of objects on the sky deck.
+#[must_use]
+pub fn landscape(bounds: &FloorBounds, held: Horizon) -> (Vec3, Vec3) {
+    let (centre, half) = bounds.floor();
+    let (lo, hi) = (centre - half, centre + half);
+    (
+        Vec3::new(lo.x, Stratum::Bedrock.level(held.floor()), lo.y),
+        Vec3::new(hi.x, Stratum::Sky.level(held.floor()) + OBJECT_BAND, hi.y),
+    )
+}
 
 /// Marks one piece of the frame: the stratum whose level it stands at, and whether it is
 /// that level's outline rather than its plate.
@@ -232,7 +247,7 @@ fn corners(centre: Vec2, half: Vec2) -> [Vec2; 4] {
 /// Whether the floor hides `at` from `eye`: seen from above, a point below the ground is
 /// hidden when the line to it crosses the floor. From below the floor hides nothing, since
 /// only its grid is drawn from that side.
-fn hidden_by_floor(eye: Vec3, at: Vec3, centre: Vec2, half: Vec2) -> bool {
+pub(crate) fn hidden_by_floor(eye: Vec3, at: Vec3, centre: Vec2, half: Vec2) -> bool {
     if eye.y <= 0.0 || at.y >= 0.0 {
         return false;
     }
@@ -306,7 +321,7 @@ mod tests {
         light::{NotShadowCaster, NotShadowReceiver},
         render::render_resource::Face,
     };
-    use procscape_layout::{OBJECT_BAND, Point, Spot};
+    use procscape_layout::{Point, Spot};
 
     fn spot(floor: u32) -> Spot {
         Spot {
@@ -331,7 +346,7 @@ mod tests {
                 "ground · processes",
                 "machine · cores, memory, device nodes · not yet drawn",
                 "storage · disks, filesystems",
-                "bedrock · firmware, EFI variables, TPM · not yet drawn",
+                "bedrock · firmware, EFI variables, TPM",
             ]
         );
     }

@@ -16,8 +16,8 @@ use std::{
 };
 
 use procscape_protocol::{
-    Delta, FdState, MapChange, MapState, ProcessId, ProcessInfo, ProcessRecord, ProcessStats,
-    Regions, Snapshot,
+    Delta, FdState, Firmware, MapChange, MapState, ProcessId, ProcessInfo, ProcessRecord,
+    ProcessStats, Regions, Snapshot,
 };
 
 pub use self::relations::{Limits, Sources};
@@ -134,6 +134,8 @@ pub struct State {
     unread: HashSet<ProcessId>,
     /// Disks, filesystems, swap and each process's file links (ADR-203).
     storage: StorageState,
+    /// The host's firmware, read once at start and sent in every snapshot (ADR-305 §11).
+    firmware: Firmware,
     /// Figures from the last tick.
     pub report: TickReport,
 }
@@ -188,8 +190,15 @@ impl State {
             dropped: 0,
             unread: HashSet::new(),
             storage: StorageState::new(own_uid, UsagePolicy::for_run(conceal, privileged)),
+            firmware: Firmware::default(),
             report: TickReport::default(),
         }
+    }
+
+    /// Sends `firmware` in every snapshot.
+    pub fn firmware(mut self, firmware: Firmware) -> Self {
+        self.firmware = firmware;
+        self
     }
 
     /// Scans relations on every `k`-th tick, the first included (at least 1).
@@ -615,6 +624,7 @@ impl State {
             ends: self.table.ends(),
             storage,
             files,
+            firmware: self.firmware.clone(),
         }
     }
 }
