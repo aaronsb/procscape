@@ -333,15 +333,16 @@ impl<'a> Plan<'a> {
         plan
     }
 
-    /// Lays out every tray's lanes, merging trays that would run into each other.
+    /// Lays out every tray's lanes, merging trays that would run into each other, except
+    /// where the merged tray would come within a tower's grown box.
     fn settle(&mut self, trunk_at: usize, rounds: usize) {
         for _ in 0..rounds {
             self.lay_out(trunk_at);
-            let merges = colliding(&self.trays(), &self.lanes);
-            if merges.is_empty() {
+            let trays = self.trays();
+            let merges = colliding(&trays, &self.lanes);
+            if self.merge(&merges, &trays) == 0 {
                 return;
             }
-            self.merge(&merges);
         }
         // Out of rounds: lay out the last merge's trays as they stand.
         self.lay_out(trunk_at);
@@ -404,8 +405,10 @@ impl<'a> Plan<'a> {
     }
 
     /// Joins each chain of colliding trays into one tray at the chain's mean line, so a
-    /// merged tray stays near the middle of the gaps it took over.
-    fn merge(&mut self, pairs: &[(Line, Line)]) {
+    /// merged tray stays near the middle of the gaps it took over. A chain whose mean line
+    /// would pass within a tower's grown box, along the stretch its trays cover, stays as it
+    /// is (ADR-314 §2, §4). Returns how many chains it joined.
+    fn merge(&mut self, pairs: &[(Line, Line)], trays: &HashMap<Line, Vec<Stretch>>) -> usize {
         let mut group: HashMap<Line, usize> = HashMap::new();
         let mut members: Vec<Vec<Line>> = Vec::new();
         for &(a, b) in pairs {
@@ -433,17 +436,44 @@ impl<'a> Plan<'a> {
                 _ => {}
             }
         }
+        let mut joined = 0;
         for chain in members.iter().filter(|c| !c.is_empty()) {
             #[allow(clippy::cast_precision_loss)]
             let mean = chain.iter().map(|l| l.coord()).sum::<f32>() / chain.len() as f32;
             let head = Line::new(chain[0].floor, chain[0].along_x, mean);
+            let (lo, hi) = chain
+                .iter()
+                .flat_map(|l| &trays[l])
+                .fold((f32::MAX, f32::MIN), |(lo, hi), s| {
+                    (lo.min(s.lo), hi.max(s.hi))
+                });
+            if self.boxed(head, lo, hi) {
+                continue;
+            }
             for target in self.snapped.values_mut().filter(|t| chain.contains(t)) {
                 *target = head;
             }
             for line in chain {
                 self.snapped.insert(*line, head);
             }
+            joined += 1;
         }
+        joined
+    }
+
+    /// Whether `line`, from `lo` to `hi` along it, passes within a tower's box grown by
+    /// [`bundle::BOX_CLEAR`] on its floor: the test the tray graph closes edges by.
+    fn boxed(&self, line: Line, lo: f32, hi: f32) -> bool {
+        let at = line.coord();
+        self.towers.values().any(|t| {
+            let h = t.half + bundle::BOX_CLEAR;
+            let (across, along) = if line.along_x {
+                (t.at.z, t.at.x)
+            } else {
+                (t.at.x, t.at.z)
+            };
+            t.floor == line.floor && (at - across).abs() < h && lo < along + h && hi > along - h
+        })
     }
 
     /// Every route's stretches, by the tray they run in.
@@ -877,6 +907,27 @@ mod tests {
             },
         );
         sound(&routing);
+    }
+
+    #[test]
+    fn should_not_merge_trays_onto_a_tower() {
+        let towers = HashMap::from([
+            (id(1), tower(0.0, 0.0)),
+            (id(2), tower(28.8, 39.0)),
+            (id(3), tower(0.0, 20.0)),
+        ]);
+        let mut plan = Plan::new(&towers, &[unix(1, 2)], TRUNK_AT, 0, false);
+        // Two rows either side of tower 3, whose mean line runs through its box.
+        let (a, b) = (Line::new(0, true, 17.0), Line::new(0, true, 23.0));
+        let over = |lo, hi| {
+            let s = Stretch::new((0, 1), (Kind::Unix, 0), (lo, hi), false, (0, 0));
+            HashMap::from([(a, vec![s]), (b, vec![s])])
+        };
+        assert_eq!(plan.merge(&[(a, b)], &over(-5.0, 5.0)), 0);
+        assert!(plan.snapped.is_empty(), "the rows stay on their own lines");
+        // Where the rows run clear of the tower, they merge at their mean line.
+        assert_eq!(plan.merge(&[(a, b)], &over(10.0, 20.0)), 1);
+        assert_eq!(plan.snapped[&a], Line::new(0, true, 20.0));
     }
 
     #[test]
