@@ -34,11 +34,13 @@ use procscape_protocol::EndpointKey;
 
 use crate::terminals::LINGER_SECONDS;
 
-/// A cloud square's side: the floor grid's cell.
-pub const SQUARE: f32 = 4.8;
-/// The ruling inside a square: a quarter of its side.
-pub const RULE: f32 = SQUARE / 4.0;
-/// Endpoints one square seats: its interior vertices.
+/// The floor grid's cell, which a cloud square's side is a whole multiple of, so clouds stay
+/// on the floor grid's lines.
+pub const GRID_CELL: f32 = 4.8;
+/// A cloud square's side, in grid cells: ADR-304 decision 5's one cell.
+pub const SQUARE_CELLS: u32 = 1;
+/// Endpoints one square seats: its interior vertices, the square ruled at a quarter of its
+/// side whatever its size.
 pub const SEATS: usize = 9;
 /// How long a square's block must have had no endpoint before the square may leave.
 pub const IDLE_SECONDS: f64 = 60.0;
@@ -171,34 +173,58 @@ pub struct Seat {
 }
 
 /// Every cloud and every endpoint's seat.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Book {
     clouds: BTreeMap<CloudKey, Cloud>,
     taken: HashMap<IVec2, CloudKey>,
     seats: BTreeMap<u32, Seat>,
-    /// The cell under the middle of the ground's footprint.
-    centre: IVec2,
+    /// The middle of the ground's footprint.
+    middle: Vec2,
+    /// A square's side.
+    square: f32,
+}
+
+impl Default for Book {
+    fn default() -> Self {
+        Self {
+            clouds: BTreeMap::new(),
+            taken: HashMap::new(),
+            seats: BTreeMap::new(),
+            middle: Vec2::ZERO,
+            square: square_side(SQUARE_CELLS),
+        }
+    }
+}
+
+/// A square's side for `cells` grid cells, at least one.
+#[must_use]
+pub fn square_side(cells: u32) -> f32 {
+    #[allow(clippy::cast_precision_loss)] // a handful of cells
+    let cells = cells.max(1) as f32;
+    GRID_CELL * cells
 }
 
 /// The four neighbours of a cell, in the fixed order growth searches them.
 const SIDES: [IVec2; 4] = [IVec2::X, IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y];
 
-/// The cell under a point of the floor plane.
+/// The cell, of squares `square` on a side, under a point of the floor plane.
 #[must_use]
-pub fn cell_at(p: Vec2) -> IVec2 {
+pub fn cell_at(p: Vec2, square: f32) -> IVec2 {
     #[allow(clippy::cast_possible_truncation)]
-    let floor = |v: f32| (v / SQUARE).floor() as i32;
+    let floor = |v: f32| (v / square).floor() as i32;
     IVec2::new(floor(p.x), floor(p.y))
 }
 
-/// Where vertex `slot` of the square at `cell` stands on the deck at height `deck`.
+/// Where vertex `slot` of the square at `cell`, `square` on a side, stands on the deck at
+/// height `deck`: the square is ruled at a quarter of its side.
 #[must_use]
-pub fn vertex(cell: IVec2, slot: usize, deck: f32) -> Vec3 {
+pub fn vertex(cell: IVec2, slot: usize, deck: f32, square: f32) -> Vec3 {
     #[allow(clippy::cast_precision_loss)]
     let (a, b) = ((slot % 3 + 1) as f32, (slot / 3 + 1) as f32);
     #[allow(clippy::cast_precision_loss)]
-    let corner = Vec2::new(cell.x as f32, cell.y as f32) * SQUARE;
-    Vec3::new(corner.x + RULE * a, deck, corner.y + RULE * b)
+    let corner = Vec2::new(cell.x as f32, cell.y as f32) * square;
+    let rule = square / 4.0;
+    Vec3::new(corner.x + rule * a, deck, corner.y + rule * b)
 }
 
 /// Whether `cells` stay joined edge to edge.
@@ -251,10 +277,28 @@ impl Book {
         self.seats.get(&id)
     }
 
+    /// A square's side.
+    #[must_use]
+    pub fn square(&self) -> f32 {
+        self.square
+    }
+
     /// Sets the ground's footprint, from its lowest and highest tower centres, whose middle
     /// new clouds' first squares are searched around; standing clouds stay where they are.
     pub fn set_area(&mut self, lo: Vec2, hi: Vec2) {
-        self.centre = cell_at((lo + hi) * 0.5);
+        self.middle = (lo + hi) * 0.5;
+    }
+
+    /// Sets a square's side to `cells` grid cells and lays the clouds out again at that size,
+    /// as Rearrange does; whether the size changed.
+    pub fn set_square(&mut self, cells: u32, live: &BTreeMap<u32, EndpointKey>, now: f64) -> bool {
+        let side = square_side(cells);
+        if side.to_bits() == self.square.to_bits() {
+            return false;
+        }
+        self.square = side;
+        self.rearrange(live, now);
+        true
     }
 
     /// Takes the endpoint table as it stands at `now`: seats the endpoints new to it, starts
@@ -300,9 +344,10 @@ impl Book {
     /// in address order, dropping empty squares and endpoints whose hold has begun.
     pub fn rearrange(&mut self, live: &BTreeMap<u32, EndpointKey>, now: f64) {
         let since: HashMap<u32, f64> = self.seats.iter().map(|(id, s)| (*id, s.since)).collect();
-        let centre = self.centre;
+        let (middle, square) = (self.middle, self.square);
         *self = Self {
-            centre,
+            middle,
+            square,
             ..Self::default()
         };
         self.update(live, now);
@@ -387,7 +432,7 @@ impl Book {
     /// The free cell nearest the footprint's middle, ring by ring outward and row by row
     /// within a ring, with one empty cell between it and every cloud.
     fn first_cell(&self) -> IVec2 {
-        let c = self.centre;
+        let c = cell_at(self.middle, self.square);
         for ring in 0..SEARCH_RINGS {
             for z in c.y - ring..=c.y + ring {
                 for x in c.x - ring..=c.x + ring {

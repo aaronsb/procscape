@@ -18,6 +18,7 @@
 //! | `look <pid> [<distance>]` | points the camera at that process's tower, from 40 away by default |
 //! | `select <pid> [listening\|unpaired\|unplaced\|beam]`, `select bus <pid> <pid> [unix\|pipe\|inet\|shared]`, `select endpoint <id>`, `select cloud <port\|ephemeral>` or `select none` | selects that process's tower, its terminal of that class or its beam, the bus between two processes tied at the middle of its route, or an endpoint by its id in the table or a cloud by its key, opening its panel beside any other (ADR-309); or clears every selection; an error when no tower has that pid, no such terminal, beam, endpoint or cloud is drawn or no such bus is routed |
 //! | `click <x> <y>` | picks at that viewport point, in logical pixels, as a click there would, without a real click's egui and fly-mode checks |
+//! | `sky [deck <height above the horizon>\|square <grid cells>]` | sets the sky deck's height above the horizon (above 0, at most 2,000) or a cloud square's side in floor-grid cells (1 to 8), laying the clouds out again at a new size, and replies with the scale in force; the defaults are ADR-304's 36 and one cell |
 //! | `filter [<text>]` | narrows the bus panel's list to the buses whose text holds that text, ignoring case, or with none shows them all; a new bus selection clears it, so `wait` a frame after `select` or `click` first |
 //! | `rearrange` | asks the collector link for a fresh layout |
 //! | `quit` | exits the viewer |
@@ -63,7 +64,7 @@ use crate::{
     peer::{Closer, DevGate},
     routes::Kind,
     select::{SelectRequest, Selected, SelectedBus, SkyPick, bus_between},
-    sky::{CloudKey, DrawnSky},
+    sky::{CloudKey, DrawnSky, SkyScale},
     terminals::{Class, DrawnTerminals, TerminalStats},
     towers::Tower,
 };
@@ -117,6 +118,7 @@ impl Plugin for DevControlPlugin {
             stop,
         })
         .init_resource::<PendingWaits>()
+        .init_resource::<SkyScale>()
         .add_systems(
             Update,
             (handle_requests, release_waits).chain().before(apply_orbit),
@@ -460,6 +462,39 @@ fn drawing_json(r: &RouteStats, t: &TerminalStats) -> String {
     )
 }
 
+/// Most grid cells a cloud square may span through the dev socket.
+const MAX_SQUARE_CELLS: u32 = 8;
+/// Highest the sky deck may stand above the horizon through the dev socket.
+const MAX_DECK: f32 = 2000.0;
+
+/// Sets the sky's scale for comparing sizes: `deck <above horizon>` or `square <cells>`,
+/// replying with the scale now in force.
+fn set_sky(args: &str, scale: &mut ResMut<SkyScale>) -> String {
+    const USAGE: &str = "usage: sky deck <height above the horizon> | sky square <grid cells>";
+    let words: Vec<&str> = args.split_whitespace().collect();
+    let set = match words[..] {
+        ["deck", h] => h
+            .parse::<f32>()
+            .ok()
+            .filter(|h| h.is_finite() && *h > 0.0 && *h <= MAX_DECK)
+            .map(|h| scale.above_horizon = h),
+        ["square", n] => n
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (1..=MAX_SQUARE_CELLS).contains(n))
+            .map(|n| scale.cells = n),
+        [] => Some(()),
+        _ => None,
+    };
+    match set {
+        Some(()) => format!(
+            r#"{{"ok":true,"deck_above_horizon":{},"square_cells":{}}}"#,
+            scale.above_horizon, scale.cells
+        ),
+        None => error_reply(USAGE),
+    }
+}
+
 /// The sky as JSON: the deck's height, how many endpoints are drawn, and each cloud's key,
 /// squares and the centre of its oldest square, so a script can frame them.
 fn sky_json(sky: &DrawnSky) -> String {
@@ -467,7 +502,7 @@ fn sky_json(sky: &DrawnSky) -> String {
         .clouds
         .iter()
         .map(|c| {
-            let at = c.anchor(sky.deck);
+            let at = c.anchor(sky.deck, sky.square);
             format!(
                 r#"{{"key":{},"squares":{},"at":[{},{},{}]}}"#,
                 json_string(&c.key.to_string()),
@@ -714,7 +749,7 @@ fn handle_requests(
     mut fly: MessageWriter<FlyRequest>,
     mut select: MessageWriter<SelectRequest>,
     (selected, selected_bus, mut filter): (Res<Selected>, Res<SelectedBus>, ResMut<BusFilter>),
-    mut buses: ResMut<BusStyle>,
+    (mut buses, mut scale): (ResMut<BusStyle>, ResMut<SkyScale>),
     (routing, terminals, drawn, beams, lines, sky): Drawing,
 ) {
     if requests.stop.load(Ordering::SeqCst) {
@@ -726,6 +761,7 @@ fn handle_requests(
         let response = match (verb, args) {
             ("ping", "") => Some(ok_reply()),
             ("trunks", n) => Some(set_trunks(n, &mut buses)),
+            ("sky", args) => Some(set_sky(args, &mut scale)),
             ("state", "") => {
                 let fps = diagnostics
                     .get(&FrameTimeDiagnosticsPlugin::FPS)

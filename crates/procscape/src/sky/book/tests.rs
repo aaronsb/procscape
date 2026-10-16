@@ -75,8 +75,8 @@ fn should_seat_one_block_on_one_square_and_a_tenth_endpoint_on_a_second() {
     assert_eq!(squares.len(), 2);
     assert_eq!(squares[1] - squares[0], IVec2::X, "grown toward +x first");
     // Every vertex is an interior vertex of the floor grid ruled at 1.2.
-    let v = vertex(squares[0], 4, 100.0);
-    let corner = squares[0].as_vec2() * SQUARE;
+    let v = vertex(squares[0], 4, 100.0, GRID_CELL);
+    let corner = squares[0].as_vec2() * GRID_CELL;
     assert!((v.x - corner.x - 2.4).abs() < 1e-4 && (v.z - corner.y - 2.4).abs() < 1e-4);
     assert!((v.y - 100.0).abs() < 1e-6);
 }
@@ -246,5 +246,32 @@ fn should_never_move_a_cloud_until_rearranged_and_build_the_same_shape_every_tim
     assert!(
         (book.seat(5).unwrap().since - 0.0).abs() < 1e-9,
         "first seen survives"
+    );
+}
+
+#[test]
+fn should_rule_a_larger_square_at_a_quarter_of_its_side_on_the_floor_grid() {
+    let side = square_side(3);
+    assert!((side - 14.4).abs() < 1e-4, "three grid cells");
+    let v = vertex(IVec2::new(2, -1), 0, 0.0, side);
+    assert!((v.x - (2.0 * 14.4 + 3.6)).abs() < 1e-4 && (v.z - (-14.4 + 3.6)).abs() < 1e-4);
+    // A square's corners lie on the floor grid's lines.
+    let corner = IVec2::new(2, -1).as_vec2() * side / GRID_CELL;
+    assert!((corner - corner.round()).length() < 1e-4);
+    // A new size lays the clouds out again, the same endpoints in the same order.
+    let mut book = book();
+    let live = table(&[
+        (1, key(203, 0, 113, 7, 443)),
+        (2, key(198, 51, 100, 9, 443)),
+    ]);
+    book.update(&live, 0.0);
+    let before: Vec<usize> = (1..=2).map(|id| book.seat(id).unwrap().slot).collect();
+    assert!(book.set_square(2, &live, 1.0));
+    assert!((book.square() - 9.6).abs() < 1e-4);
+    let after: Vec<usize> = (1..=2).map(|id| book.seat(id).unwrap().slot).collect();
+    assert_eq!(before, after);
+    assert!(
+        !book.set_square(2, &live, 2.0),
+        "the same size changes nothing"
     );
 }

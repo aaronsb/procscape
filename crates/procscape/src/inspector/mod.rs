@@ -447,10 +447,10 @@ fn opened_sky(pick: SkyPick, sky: &DrawnSky) -> Option<Opened> {
         }
         SkyPick::Cloud(key) => {
             let c = sky.cloud(key)?;
-            let anchor = c.anchor(sky.deck);
+            let anchor = c.anchor(sky.deck, sky.square);
             let (lo, hi) = c.squares.iter().fold((anchor, anchor), |(lo, hi), s| {
-                let o = s.cell.as_vec2() * crate::sky::book::SQUARE;
-                let far = o + Vec2::splat(crate::sky::book::SQUARE);
+                let o = s.cell.as_vec2() * sky.square;
+                let far = o + Vec2::splat(sky.square);
                 (
                     lo.min(Vec3::new(o.x, sky.deck, o.y)),
                     hi.max(Vec3::new(far.x, sky.deck, far.y)),

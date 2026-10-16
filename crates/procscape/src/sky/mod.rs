@@ -32,7 +32,7 @@ pub mod book;
 mod draw;
 
 pub use book::{Block, CloudKey};
-use book::{Book, SQUARE, vertex};
+use book::{Book, vertex};
 
 /// A service endpoint's ball across, at one connection.
 pub const BALL: f32 = 0.6;
@@ -40,6 +40,27 @@ pub const BALL: f32 = 0.6;
 pub const CUP: f32 = 0.6;
 /// How often idle squares and held vertices are looked at, in seconds, between table changes.
 const CLOCK_SECONDS: f64 = 0.5;
+/// How far the sky deck stands above the horizon: ADR-304 decision 3's 36, a stratum pitch.
+pub const DECK_ABOVE_HORIZON: f32 = 36.0;
+
+/// The sky's scale: how far its deck stands above the horizon, and a cloud square's side in
+/// grid cells. One place for both, which the dev socket can set to compare sizes.
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+pub struct SkyScale {
+    /// The deck's height above the horizon.
+    pub above_horizon: f32,
+    /// A cloud square's side, in floor-grid cells.
+    pub cells: u32,
+}
+
+impl Default for SkyScale {
+    fn default() -> Self {
+        Self {
+            above_horizon: DECK_ABOVE_HORIZON,
+            cells: book::SQUARE_CELLS,
+        }
+    }
+}
 
 /// The endpoint table and the bridges, as the collector last sent them (ADR-202).
 #[derive(Resource, Default, Debug, Clone, PartialEq)]
@@ -152,10 +173,11 @@ pub struct DrawnCloud {
 }
 
 impl DrawnCloud {
-    /// The centre of its oldest square, where its panel's hairline lands.
+    /// The centre of its oldest square on a deck at `deck` with squares `square` on a side,
+    /// where its panel's hairline lands.
     #[must_use]
-    pub fn anchor(&self, deck: f32) -> Vec3 {
-        let c = self.squares[0].cell.as_vec2() * SQUARE + Vec2::splat(SQUARE * 0.5);
+    pub fn anchor(&self, deck: f32, square: f32) -> Vec3 {
+        let c = self.squares[0].cell.as_vec2() * square + Vec2::splat(square * 0.5);
         Vec3::new(c.x, deck, c.y)
     }
 
@@ -171,6 +193,8 @@ impl DrawnCloud {
 pub struct DrawnSky {
     /// The deck's height.
     pub deck: f32,
+    /// A cloud square's side.
+    pub square: f32,
     /// Every cloud, in key order.
     pub clouds: Vec<DrawnCloud>,
     /// Every endpoint, by id.
@@ -203,6 +227,7 @@ pub struct SkyPlugin;
 impl Plugin for SkyPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SkyTable>()
+            .init_resource::<SkyScale>()
             .init_resource::<Clouds>()
             .init_resource::<DrawnSky>()
             .init_resource::<SocketEnds>()
@@ -224,6 +249,7 @@ impl Plugin for SkyPlugin {
 fn track(
     time: Res<Time>,
     table: Res<SkyTable>,
+    scale: Res<SkyScale>,
     bounds: Res<FloorBounds>,
     mut layouts: MessageReader<FullLayout>,
     mut clouds: ResMut<Clouds>,
@@ -233,6 +259,11 @@ fn track(
     let book = clouds.bypass_change_detection();
     if bounds.is_changed() {
         book.0.set_area(bounds.lo, bounds.hi);
+    }
+    if scale.is_changed() && book.0.set_square(scale.cells, &table.endpoints, now) {
+        clouds.set_changed();
+        *last = now;
+        return;
     }
     if layouts.read().count() > 0 {
         book.0.rearrange(&table.endpoints, now);
@@ -254,12 +285,13 @@ fn lay(
     clouds: Res<Clouds>,
     ends: Res<SocketEnds>,
     horizon: Res<HeldHorizon>,
+    scale: Res<SkyScale>,
     mut drawn: ResMut<DrawnSky>,
 ) {
-    if !clouds.is_changed() && !ends.is_changed() && !horizon.is_changed() {
+    if !clouds.is_changed() && !ends.is_changed() && !horizon.is_changed() && !scale.is_changed() {
         return;
     }
-    let next = laid(&clouds.0, &ends.0, horizon.0.deck());
+    let next = laid(&clouds.0, &ends.0, horizon.0.height() + scale.above_horizon);
     drawn.set_if_neq(next);
 }
 
@@ -288,7 +320,7 @@ pub fn laid(
             id,
             key: seat.key,
             cloud: seat.cloud,
-            vertex: vertex(seat.cell, seat.slot, deck),
+            vertex: vertex(seat.cell, seat.slot, deck, book.square()),
             scale: scale(connections),
             connections,
             holders: who,
@@ -324,6 +356,7 @@ pub fn laid(
         .collect();
     DrawnSky {
         deck,
+        square: book.square(),
         clouds,
         endpoints,
         index,

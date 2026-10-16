@@ -17,10 +17,7 @@ use bevy::{
 };
 use procscape_protocol::Role;
 
-use super::{
-    BALL, CUP, DrawnSky,
-    book::{RULE, SQUARE},
-};
+use super::{BALL, CUP, DrawnSky};
 use crate::{
     camera::OrbitCamera,
     faceted::{self, Faceted},
@@ -142,25 +139,26 @@ type Points = Vec<[f32; 3]>;
 /// own cloud, and the ruling inside filled squares, on the sky's deck.
 fn cloud_geometry(sky: &DrawnSky) -> (Points, Points, Points) {
     let (mut fill, mut edges, mut rules) = (Vec::new(), Vec::new(), Vec::new());
-    let deck = sky.deck;
+    let (deck, side) = (sky.deck, sky.square);
+    let rule = side / 4.0;
     for cloud in &sky.clouds {
         let cells: HashSet<IVec2> = cloud.squares.iter().map(|s| s.cell).collect();
         for square in &cloud.squares {
-            let origin = square.cell.as_vec2() * SQUARE;
+            let origin = square.cell.as_vec2() * side;
             let corner = |dx: f32, dz: f32| [origin.x + dx, deck, origin.y + dz];
             if square.endpoints > 0 {
                 let [a, b, c, d] = [
                     corner(0.0, 0.0),
-                    corner(SQUARE, 0.0),
-                    corner(SQUARE, SQUARE),
-                    corner(0.0, SQUARE),
+                    corner(side, 0.0),
+                    corner(side, side),
+                    corner(0.0, side),
                 ];
                 fill.extend([a, b, c, a, c, d]);
                 for k in 1..4 {
                     #[allow(clippy::cast_precision_loss)]
-                    let along = RULE * k as f32;
-                    rules.extend([corner(along, 0.0), corner(along, SQUARE)]);
-                    rules.extend([corner(0.0, along), corner(SQUARE, along)]);
+                    let along = rule * k as f32;
+                    rules.extend([corner(along, 0.0), corner(along, side)]);
+                    rules.extend([corner(0.0, along), corner(side, along)]);
                 }
             }
             let lift = |mut p: [f32; 3]| {
@@ -170,10 +168,10 @@ fn cloud_geometry(sky: &DrawnSky) -> (Points, Points, Points) {
             // An empty square's every side is drawn, so its outline shows inside the cloud.
             let outline_all = square.endpoints == 0;
             let sides = [
-                (IVec2::NEG_Y, (0.0, 0.0), (SQUARE, 0.0)),
-                (IVec2::X, (SQUARE, 0.0), (SQUARE, SQUARE)),
-                (IVec2::Y, (SQUARE, SQUARE), (0.0, SQUARE)),
-                (IVec2::NEG_X, (0.0, SQUARE), (0.0, 0.0)),
+                (IVec2::NEG_Y, (0.0, 0.0), (side, 0.0)),
+                (IVec2::X, (side, 0.0), (side, side)),
+                (IVec2::Y, (side, side), (0.0, side)),
+                (IVec2::NEG_X, (0.0, side), (0.0, 0.0)),
             ];
             for (side, (ax, az), (bx, bz)) in sides {
                 if outline_all || !cells.contains(&(square.cell + side)) {

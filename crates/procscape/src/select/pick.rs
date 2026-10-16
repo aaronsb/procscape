@@ -20,7 +20,7 @@ use crate::{
     beams::DrawnBeam,
     buses::lines::{self, BusLine},
     camera::FlyCamera,
-    sky::{DrawnEndpoint, DrawnSky, book::SQUARE},
+    sky::{DrawnEndpoint, DrawnSky},
     terminals::{Class, DrawnTerminal},
     towers::Extent,
 };
@@ -166,7 +166,7 @@ pub(super) fn target_at(
         Endpoint(u32),
         Cloud(crate::sky::CloudKey),
     }
-    let deck = sky.deck;
+    let (deck, side) = (sky.deck, sky.square);
     let boxes = towers
         .iter()
         .map(|&(root, id, ground, size)| {
@@ -188,11 +188,11 @@ pub(super) fn target_at(
         }))
         .chain(sky.clouds.iter().flat_map(|c| {
             c.squares.iter().map(move |s| {
-                let o = s.cell.as_vec2() * SQUARE;
+                let o = s.cell.as_vec2() * side;
                 (
                     Hit::Cloud(c.key),
                     Vec3::new(o.x, deck - DECK_PICK, o.y),
-                    Vec3::new(o.x + SQUARE, deck + DECK_PICK, o.y + SQUARE),
+                    Vec3::new(o.x + side, deck + DECK_PICK, o.y + side),
                 )
             })
         }));
