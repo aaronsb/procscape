@@ -464,6 +464,43 @@ fn should_clear_the_selection_when_its_tower_goes() {
     assert!(!outlined(&mut app).1, "the outline is no longer drawn");
 }
 
+#[test]
+fn should_select_a_queued_tower_only_once_it_stands() {
+    use crate::towers::{
+        Backlog, FeedEvent,
+        tests::{Frames, pid, spot, tower_of},
+    };
+    let mut frames = Frames::new();
+    frames
+        .app
+        .add_plugins(SelectPlugin)
+        .init_resource::<BusLines>()
+        .init_resource::<crate::buses::Routed>()
+        .init_resource::<Assets<GizmoAsset>>()
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<EguiWantsInput>();
+    // More boxes than a frame spawns, process 60's tower last among them.
+    let burst = (1..=60)
+        .map(|n| tower_of(pid(n), 20, spot(n as f32 * 10.0)))
+        .collect();
+    frames.run(vec![FeedEvent::Upsert(burst)]);
+    let select = |frames: &mut Frames| {
+        frames.app.world_mut().write_message(SelectRequest::Pid(60));
+        frames.run(Vec::new());
+        selected_process(&frames.app)
+    };
+    assert_eq!(select(&mut frames), None, "still queued");
+    while !frames.app.world().resource::<Backlog>().is_empty() {
+        frames.run(Vec::new());
+    }
+    let selection = select(&mut frames).expect("it stands now");
+    assert_eq!(selection.id, pid(60));
+    let root = frames.app.world().entity(selection.root);
+    assert_eq!(root.get::<Tower>().map(|t| t.id), Some(pid(60)));
+}
+
 fn press_escape(app: &mut App) {
     let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
     keys.release(KeyCode::Escape);

@@ -1,10 +1,13 @@
 //! One tower of memory cards per process, updated in place from a feed (SPEC §4, §7).
 //!
 //! A feed (the collector link, or the demo field) sends [`FeedEvent`]s over a channel, each
-//! tower carrying its spot from the layout and its cards laid out by the volume rule. Each
-//! frame applies a bounded batch: new processes spawn at their spot, changed ones restyle
-//! their parts in place, exited ones despawn. A [`FeedEvent::Reset`] from a full layout
-//! (Rearrange) glides surviving towers to their new spots. Nothing is rebuilt wholesale.
+//! tower carrying its spot from the layout and its cards laid out by the volume rule. Every
+//! event joins a [`Backlog`] of steps, one per tower, applied in the order the feed sent
+//! them, a tower's newer update taking the place of one still queued: new processes spawn at their spot, changed ones restyle their parts in place,
+//! exited ones despawn. Each frame applies steps until it has spent [`BOXES_PER_FRAME`], so
+//! a full layout of a thousand towers or a burst of newcomers spreads over frames instead of
+//! holding one. A [`FeedEvent::Reset`] from a full layout (Rearrange) glides surviving
+//! towers to their new spots. Nothing is rebuilt wholesale.
 //!
 //! A tower is a root entity at its ground point with one child per box: each stripe of each
 //! card, the translucent join of a broken card, and the lid ([`crate::tower_parts`]). Every
@@ -15,7 +18,7 @@
 //! becomes height.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Mutex, mpsc::Receiver},
 };
 
@@ -40,8 +43,13 @@ use crate::{
     tower_parts::{Finish, Part, parts},
 };
 
-/// Feed events applied per frame, so a burst never stalls a frame.
-const EVENTS_PER_FRAME: usize = 8;
+/// Boxes a frame may spawn or despawn. Each costs about 28 µs when the frame's commands
+/// apply, so a frame holds about 15 ms of them; a tower is never split, so one larger than
+/// the budget still lands whole in a frame of its own.
+pub const BOXES_PER_FRAME: usize = 500;
+/// Boxes restyled in place for the cost of one spawned: a restyle changes components on
+/// entities that already exist, and the link sends hundreds when a family's ramp shifts.
+const RESTYLES_PER_BOX: usize = 16;
 /// How long a tower takes to glide to a new spot after Rearrange.
 const GLIDE_SECONDS: f32 = 0.6;
 
@@ -182,6 +190,133 @@ struct Towers {
     fitted: bool,
 }
 
+/// One step of the feed, applied in the order the feed sent it.
+enum Step {
+    /// A full layout begins: the towers it does not name go, the floor takes its extent, and
+    /// the strata frame its highest floor.
+    Layout {
+        keep: HashSet<ProcessId>,
+        laid_out: FullLayout,
+        bounds: Option<FloorBounds>,
+    },
+    /// Add or update one tower; `glide` when a full layout moves it.
+    Tower { spec: TowerSpec, glide: bool },
+    /// Remove one tower.
+    Remove(ProcessId),
+    /// An update the tower's removal withdrew before it was applied: nothing to do.
+    Withdrawn,
+    /// A full layout's towers all stand: the frame's batch ends, so the glides it started
+    /// exist before any later update re-targets them.
+    Settled,
+    /// A layer drawn over the towers: their floors, families, relations or ends.
+    Layer(FeedEvent),
+}
+
+/// The feed's steps not yet applied, oldest first. A tower's update replaces the one still
+/// queued for it, so only its newest state is applied (SPEC §4) and a burst of updates never
+/// grows the backlog past one step per tower.
+#[derive(Resource, Default)]
+pub struct Backlog {
+    steps: VecDeque<Step>,
+    /// The number of the first step: steps are numbered as they are queued, and keep their
+    /// number while steps ahead of them are taken or removals go in front.
+    first: i64,
+    /// The number of each tower's queued update, while no removal of it follows.
+    queued: HashMap<ProcessId, i64>,
+}
+
+impl Backlog {
+    /// Steps still to apply.
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))] // only the dev socket reports it
+    pub fn len(&self) -> usize {
+        self.steps.len()
+    }
+
+    /// Whether every step has been applied.
+    #[cfg_attr(not(test), allow(dead_code))] // tests wait on it
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+
+    /// Queues an event's steps. A full layout names every tower and removes the rest, so
+    /// the tower steps still queued before it would only be undone: they are dropped, and
+    /// the layers stay in order.
+    fn push(&mut self, event: FeedEvent) {
+        match event {
+            FeedEvent::Reset(specs) => {
+                self.steps.retain(|step| matches!(step, Step::Layer(_)));
+                self.queued.clear();
+                self.steps.push_back(Step::Layout {
+                    keep: specs.iter().map(|s| s.id).collect(),
+                    laid_out: FullLayout::of(specs.iter().map(|s| s.at)),
+                    bounds: (!specs.is_empty()).then(|| extent(&specs)),
+                });
+                for spec in specs {
+                    self.tower(spec, true);
+                }
+                self.steps.push_back(Step::Settled);
+            }
+            FeedEvent::Upsert(specs) => {
+                for spec in specs {
+                    self.tower(spec, false);
+                }
+            }
+            FeedEvent::Remove(ids) => {
+                for id in ids {
+                    // A tower the feed has already removed is never raised, nor restyled.
+                    if let Some(step) = self.queued_tower(id) {
+                        *step = Step::Withdrawn;
+                    }
+                    self.queued.remove(&id);
+                    self.steps.push_back(Step::Remove(id));
+                }
+            }
+            layer => self.steps.push_back(Step::Layer(layer)),
+        }
+    }
+
+    /// Queues a tower's update, or puts it in place of the one still queued for it.
+    #[allow(clippy::cast_possible_wrap)]
+    fn tower(&mut self, spec: TowerSpec, glide: bool) {
+        if let Some(Step::Tower { spec: queued, .. }) = self.queued_tower(spec.id) {
+            *queued = spec;
+            return;
+        }
+        self.queued
+            .insert(spec.id, self.first + self.steps.len() as i64);
+        self.steps.push_back(Step::Tower { spec, glide });
+    }
+
+    /// The tower's update still queued, if any.
+    fn queued_tower(&mut self, id: ProcessId) -> Option<&mut Step> {
+        let number = *self.queued.get(&id)?;
+        let step = self
+            .steps
+            .get_mut(usize::try_from(number - self.first).ok()?)?;
+        matches!(step, Step::Tower { spec, .. } if spec.id == id).then_some(step)
+    }
+
+    /// Takes the first step.
+    fn pop(&mut self) -> Option<Step> {
+        let step = self.steps.pop_front()?;
+        if let Step::Tower { spec, .. } = &step
+            && self.queued.get(&spec.id) == Some(&self.first)
+        {
+            self.queued.remove(&spec.id);
+        }
+        self.first += 1;
+        Some(step)
+    }
+
+    /// Puts the removal of each of these towers in front of every other step.
+    fn remove_first(&mut self, ids: impl IntoIterator<Item = ProcessId>) {
+        for id in ids {
+            self.first -= 1;
+            self.steps.push_front(Step::Remove(id));
+        }
+    }
+}
+
 /// A full layout ran, as the feed's reset says: the highest floor it put a tower on. The
 /// strata frame holds its horizon from it (ADR-308).
 #[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,6 +345,7 @@ impl Plugin for TowerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Towers>()
             .init_resource::<SkyTable>()
+            .init_resource::<Backlog>()
             .init_resource::<Cores>()
             .add_message::<FullLayout>()
             .add_systems(Update, (apply_feed.in_set(FeedApplied), glide).chain());
@@ -349,6 +485,30 @@ fn spawn_part(commands: &mut Commands, faceted: &Faceted, root: Entity, part: &P
         .id()
 }
 
+/// Spawns a newcomer's tower at its spot with these boxes.
+fn spawn_tower(
+    commands: &mut Commands,
+    faceted: &Faceted,
+    spec: &TowerSpec,
+    wanted: &[Part],
+) -> Placed {
+    let extent = Extent::of(wanted);
+    let root = commands
+        .spawn((
+            Tower::new(spec, extent),
+            extent,
+            Name::new(spec.name.clone()),
+            Transform::from_translation(ground(spec.at)),
+            Visibility::default(),
+        ))
+        .id();
+    let parts = wanted
+        .iter()
+        .map(|part| spawn_part(commands, faceted, root, part))
+        .collect();
+    Placed { root, parts }
+}
+
 /// The scene's layers that a feed event replaces whole: the upper floors, the families, the
 /// relations, the ends, the sky's table, the firmware and the cores.
 #[derive(bevy::ecs::system::SystemParam)]
@@ -394,12 +554,15 @@ impl Layers<'_> {
     }
 }
 
+/// Takes what the feed sent into the backlog, then applies its steps in order until the
+/// frame has spent [`BOXES_PER_FRAME`] or a full layout's towers all stand.
 #[allow(clippy::too_many_arguments)]
 fn apply_feed(
     mut commands: Commands,
     feed: Option<Res<Feed>>,
     faceted: Res<Faceted>,
     mut towers: ResMut<Towers>,
+    mut backlog: ResMut<Backlog>,
     mut bounds: ResMut<FloorBounds>,
     mut layers: Layers,
     mut roots: Roots,
@@ -409,96 +572,87 @@ fn apply_feed(
     mut layouts: MessageWriter<FullLayout>,
     mut wanted: Local<Vec<Part>>,
 ) {
-    let Some(feed) = feed else { return };
-    let Ok(rx) = feed.0.lock() else { return };
-    for _ in 0..EVENTS_PER_FRAME {
-        let Ok(event) = rx.try_recv() else { return };
-        let Some(event) = layers.take(event) else {
-            continue;
-        };
-        let (specs, glide) = match event {
-            FeedEvent::Reset(specs) => {
-                layouts.write(FullLayout::of(specs.iter().map(|s| s.at)));
-                let keep: HashSet<ProcessId> = specs.iter().map(|s| s.id).collect();
-                towers.placed.retain(|id, placed| {
-                    let alive = keep.contains(id);
-                    if !alive {
-                        commands.entity(placed.root).despawn();
-                    }
-                    alive
-                });
-                if !specs.is_empty() {
-                    let laid_out = extent(&specs);
-                    bounds.set_if_neq(laid_out);
+    if let Some(feed) = feed
+        && let Ok(rx) = feed.0.lock()
+    {
+        for event in rx.try_iter() {
+            backlog.push(event);
+        }
+    }
+    // Boxes spawned or despawned, and boxes restyled, which count together once divided.
+    let (mut spent, mut restyled) = (0, 0);
+    while spent + restyled / RESTYLES_PER_BOX < BOXES_PER_FRAME
+        && let Some(step) = backlog.pop()
+    {
+        match step {
+            Step::Layout {
+                keep,
+                laid_out,
+                bounds: extent,
+            } => {
+                layouts.write(laid_out);
+                // The towers it leaves out go first, each a step under the budget.
+                let placed = towers.placed.keys().copied();
+                backlog.remove_first(placed.filter(|id| !keep.contains(id)));
+                if let Some(extent) = extent {
+                    bounds.set_if_neq(extent);
                     if !towers.fitted {
                         towers.fitted = true;
-                        cameras.iter_mut().for_each(|mut o| o.fit(&laid_out));
+                        cameras.iter_mut().for_each(|mut o| o.fit(&extent));
                     }
                 }
-                (specs, true)
             }
-            FeedEvent::Upsert(specs) => (specs, false),
-            FeedEvent::Remove(ids) => {
-                for id in ids {
-                    if let Some(placed) = towers.placed.remove(&id) {
-                        commands.entity(placed.root).despawn();
+            Step::Tower { spec, glide } => {
+                parts(&spec, &mut wanted);
+                let extent = Extent::of(&wanted);
+                if let Some(placed) = towers.placed.get_mut(&spec.id) {
+                    let tower = Tower::new(&spec, extent);
+                    move_root(
+                        &mut commands,
+                        &mut roots,
+                        placed.root,
+                        (tower, extent),
+                        glide,
+                    );
+                    if let Ok(mut name) = names.get_mut(placed.root) {
+                        if name.as_str() != spec.name {
+                            name.set(spec.name.clone());
+                        }
+                    } else {
+                        commands
+                            .entity(placed.root)
+                            .insert(Name::new(spec.name.clone()));
                     }
-                }
-                continue;
-            }
-            // [`Layers::take`] has applied every other event.
-            _ => continue,
-        };
-        for spec in &specs {
-            parts(spec, &mut wanted);
-            let extent = Extent::of(&wanted);
-            if let Some(placed) = towers.placed.get_mut(&spec.id) {
-                let tower = Tower::new(spec, extent);
-                move_root(
-                    &mut commands,
-                    &mut roots,
-                    placed.root,
-                    (tower, extent),
-                    glide,
-                );
-                if let Ok(mut name) = names.get_mut(placed.root) {
-                    if name.as_str() != spec.name {
-                        name.set(spec.name.clone());
-                    }
+                    let before = placed.parts.len();
+                    restyle(&mut commands, &mut boxes, &faceted, placed, &wanted);
+                    spent += before.abs_diff(wanted.len());
+                    restyled += wanted.len();
                 } else {
-                    commands
-                        .entity(placed.root)
-                        .insert(Name::new(spec.name.clone()));
+                    let placed = spawn_tower(&mut commands, &faceted, &spec, &wanted);
+                    towers.placed.insert(spec.id, placed);
+                    spent += wanted.len() + 1;
+                    // A newcomer past the edge grows the floor; one inside changes nothing.
+                    let at = ground(spec.at).xz();
+                    let grown = FloorBounds {
+                        lo: bounds.lo.min(at),
+                        hi: bounds.hi.max(at),
+                    };
+                    bounds.set_if_neq(grown);
                 }
-                restyle(&mut commands, &mut boxes, &faceted, placed, &wanted);
-            } else {
-                let root = commands
-                    .spawn((
-                        Tower::new(spec, extent),
-                        extent,
-                        Name::new(spec.name.clone()),
-                        Transform::from_translation(ground(spec.at)),
-                        Visibility::default(),
-                    ))
-                    .id();
-                let parts = wanted
-                    .iter()
-                    .map(|part| spawn_part(&mut commands, &faceted, root, part))
-                    .collect();
-                towers.placed.insert(spec.id, Placed { root, parts });
-                // A newcomer past the edge grows the floor; one inside changes nothing.
-                let at = ground(spec.at).xz();
-                let grown = FloorBounds {
-                    lo: bounds.lo.min(at),
-                    hi: bounds.hi.max(at),
-                };
-                bounds.set_if_neq(grown);
             }
-        }
-        // A Reset ends the frame's batch, so the glides it starts exist before any later
-        // update re-targets them.
-        if glide {
-            return;
+            Step::Remove(id) => {
+                if let Some(placed) = towers.placed.remove(&id) {
+                    commands.entity(placed.root).despawn();
+                    spent += placed.parts.len() + 1;
+                }
+            }
+            Step::Withdrawn => {}
+            Step::Settled => return,
+            Step::Layer(layer) => {
+                if layers.take(layer).is_some() {
+                    unreachable!("towers queue as steps of their own");
+                }
+            }
         }
     }
 }
@@ -532,301 +686,4 @@ fn glide(
 /// The tower system in a bare app, fed one frame at a time; also the harness for the systems
 /// that follow the towers (buses, terminals).
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use crate::cards::Stripe;
-    use crate::slots::Slot;
-    use crate::strata::{HeldHorizon, hold_horizon};
-    use procscape_layout::Point;
-    use procscape_protocol::classify::Role;
-    use std::sync::mpsc::{self, Sender};
-
-    fn id() -> ProcessId {
-        pid(42)
-    }
-
-    /// A process identity whose start time is its pid.
-    pub(crate) fn pid(pid: u32) -> ProcessId {
-        ProcessId {
-            pid,
-            start_ticks: u64::from(pid),
-        }
-    }
-
-    /// A spot on the ground floor at `x` along the row.
-    pub(crate) fn spot(x: f32) -> Spot {
-        Spot {
-            at: Point { x, y: 0.0 },
-            floor: 0,
-        }
-    }
-
-    fn tower(cards: usize, at: Spot) -> TowerSpec {
-        tower_of(id(), cards, at)
-    }
-
-    /// A tower for `id` of `cards` heap cards, standing at `at`.
-    pub(crate) fn tower_of(id: ProcessId, cards: usize, at: Spot) -> TowerSpec {
-        let cards: Vec<Card> = (0..cards)
-            .map(|i| Card {
-                start: i as u64 * 4096,
-                stripes: vec![Stripe {
-                    role: Role::Heap,
-                    mark: crate::cards::Mark::None,
-                    bytes: 4096,
-                }],
-            })
-            .collect();
-        let slots: Vec<Slot> = (0..cards.len())
-            .map(|i| Slot {
-                bottom: i as f32 * 0.5,
-                height: 0.5,
-                width: 1.0,
-                broken: false,
-            })
-            .collect();
-        TowerSpec {
-            id,
-            name: "demo".into(),
-            category: 0,
-            stack: Stack {
-                height: slots.len() as f32 * 0.5,
-                slots,
-                clipped: false,
-            },
-            cards: cards.into_iter().map(Some).collect(),
-            at,
-            shade: 0.0,
-        }
-    }
-
-    /// Runs one frame of the tower system over `events`, queued together.
-    fn frame(events: Vec<FeedEvent>) -> App {
-        frames(vec![events])
-    }
-
-    /// Runs one frame of the tower system per batch of events.
-    fn frames(batches: Vec<Vec<FeedEvent>>) -> App {
-        let mut frames = Frames::new();
-        for events in batches {
-            frames.run(events);
-        }
-        frames.app
-    }
-
-    /// An app holding the tower system and the resources its feed writes, with the feed's
-    /// sending end; add the systems under test to `app` before the first frame.
-    pub(crate) struct Frames {
-        pub(crate) app: App,
-        tx: Sender<FeedEvent>,
-    }
-
-    impl Frames {
-        pub(crate) fn new() -> Self {
-            let (tx, rx) = mpsc::channel();
-            let mut app = App::new();
-            app.add_plugins((MinimalPlugins, TowerPlugin))
-                .insert_resource(Feed(Mutex::new(rx)))
-                .insert_resource(Faceted {
-                    cube: Handle::default(),
-                    solid: Handle::default(),
-                    lid: Handle::default(),
-                    join: Handle::default(),
-                    slab: Handle::default(),
-                })
-                .init_resource::<FloorBounds>()
-                .init_resource::<UpperFloors>()
-                .init_resource::<Families>()
-                .init_resource::<crate::buses::Relations>()
-                .init_resource::<SocketEnds>()
-                .init_resource::<FirmwareInfo>();
-            Self { app, tx }
-        }
-
-        /// [`Frames::new`] with the systems that follow the towers as the viewer runs them:
-        /// the buses and the terminals, over assets that are stored but never drawn.
-        pub(crate) fn scene() -> Self {
-            let mut frames = Self::new();
-            frames
-                .app
-                .add_plugins(bevy::asset::AssetPlugin::default())
-                .init_asset::<Mesh>()
-                .init_asset::<FacetedMaterial>()
-                .init_asset::<GizmoAsset>()
-                .add_plugins((crate::buses::BusPlugin, crate::terminals::TerminalPlugin));
-            frames
-        }
-
-        /// Runs one frame over `events`, queued together.
-        pub(crate) fn run(&mut self, events: Vec<FeedEvent>) {
-            for e in events {
-                self.tx.send(e).unwrap();
-            }
-            self.app.update();
-        }
-    }
-
-    /// A tower with a pid of its own, standing on `floor`.
-    fn on_floor(pid: u32, floor: u32) -> TowerSpec {
-        TowerSpec {
-            id: ProcessId {
-                pid,
-                start_ticks: 0,
-            },
-            at: Spot {
-                at: Point {
-                    x: pid as f32 * 10.0,
-                    y: 0.0,
-                },
-                floor,
-            },
-            ..tower(1, spot(0.0))
-        }
-    }
-
-    #[test]
-    fn should_take_a_full_layouts_highest_floor() {
-        let spots = [0, 4, 2].map(|floor| on_floor(floor + 1, floor).at);
-        assert_eq!(FullLayout::of(spots).highest, 4);
-        assert_eq!(FullLayout::of([]).highest, 0);
-    }
-
-    #[test]
-    fn should_hold_the_strata_horizon_from_each_reset_through_the_feed() {
-        let mut frames = Frames::new();
-        frames
-            .app
-            .init_resource::<HeldHorizon>()
-            .add_systems(Update, hold_horizon.after(FeedApplied));
-        let mut held = |event| {
-            frames.run(vec![event]);
-            frames.app.world().resource::<HeldHorizon>().0.floor()
-        };
-        let laid_out = (0..=3).map(|floor| on_floor(floor + 1, floor)).collect();
-        assert_eq!(held(FeedEvent::Reset(laid_out)), 3);
-        assert_eq!(
-            held(FeedEvent::Upsert(vec![on_floor(10, 5)])),
-            4,
-            "a newcomer two floors up moves it"
-        );
-        let lower = vec![on_floor(1, 0), on_floor(2, 1)];
-        assert_eq!(
-            held(FeedEvent::Reset(lower)),
-            1,
-            "the next layout sets it afresh"
-        );
-    }
-
-    #[test]
-    fn should_apply_an_update_to_a_tower_spawned_earlier_in_the_same_frame() {
-        let first = tower(0, spot(0.0));
-        let second = tower(5, spot(0.0));
-        let mut app = frame(vec![
-            FeedEvent::Upsert(vec![first]),
-            FeedEvent::Upsert(vec![second.clone()]),
-        ]);
-        let mut wanted = Vec::new();
-        parts(&second, &mut wanted);
-        let mut drawn: Vec<(Transform, u32)> = app
-            .world_mut()
-            .query_filtered::<(&Transform, &MeshTag), With<TowerPart>>()
-            .iter(app.world())
-            .map(|(t, tag)| (*t, **tag))
-            .collect();
-        drawn.sort_by(|a, b| a.0.translation.y.total_cmp(&b.0.translation.y));
-        let expected: Vec<(Transform, u32)> =
-            wanted.iter().map(|p| (p.transform(), p.tag)).collect();
-        assert_eq!(drawn, expected);
-    }
-
-    #[test]
-    fn should_move_a_tower_spawned_earlier_in_the_frame_to_its_spot_from_a_reset() {
-        let mut app = frame(vec![
-            FeedEvent::Upsert(vec![tower(1, spot(0.0))]),
-            FeedEvent::Reset(vec![tower(1, spot(50.0))]),
-        ]);
-        let (t, at) = app
-            .world_mut()
-            .query::<(&Transform, &Tower)>()
-            .single(app.world())
-            .unwrap();
-        assert_eq!(t.translation, Vec3::new(50.0, 0.0, 0.0));
-        assert_eq!(at.at, spot(50.0));
-    }
-
-    #[test]
-    fn should_follow_a_size_that_creeps_once_the_total_passes_the_slack() {
-        let committed = Tower {
-            id: id(),
-            at: spot(0.0),
-            category: 0,
-            width: 2.0,
-            height: 8.0,
-        };
-        let creep = |height| Tower {
-            height,
-            ..committed
-        };
-        assert!(!committed.moved(&creep(8.3)), "0.3 is within the slack");
-        assert!(
-            committed.moved(&creep(8.6)),
-            "0.6 from the committed size is past it"
-        );
-        assert!(committed.moved(&Tower {
-            at: spot(1.0),
-            ..committed
-        }));
-    }
-
-    #[test]
-    fn should_rename_a_tower_spawned_earlier_in_the_same_frame() {
-        let first = tower(1, spot(0.0));
-        let renamed = TowerSpec {
-            name: "after-exec".into(),
-            ..first.clone()
-        };
-        let mut app = frame(vec![
-            FeedEvent::Upsert(vec![first]),
-            FeedEvent::Upsert(vec![renamed]),
-        ]);
-        let name = app
-            .world_mut()
-            .query_filtered::<&Name, With<Tower>>()
-            .single(app.world())
-            .unwrap();
-        assert_eq!(name.as_str(), "after-exec");
-    }
-
-    #[test]
-    fn should_follow_a_change_within_the_slack_in_the_extent_only() {
-        let first = tower(4, spot(0.0));
-        let mut grown = first.clone();
-        grown.stack.slots[3].height += 0.2;
-        grown.stack.height += 0.2;
-        let extent = |spec: &TowerSpec| {
-            let mut wanted = Vec::new();
-            parts(spec, &mut wanted);
-            Extent::of(&wanted)
-        };
-        let (before, after) = (extent(&first), extent(&grown));
-        let change = after.height - before.height;
-        assert!(
-            change > 0.0 && change < SIZE_SLACK,
-            "{before:?} → {after:?}"
-        );
-        let mut app = frames(vec![
-            vec![FeedEvent::Upsert(vec![first])],
-            vec![FeedEvent::Upsert(vec![grown])],
-        ]);
-        let (committed, drawn) = app
-            .world_mut()
-            .query::<(&Tower, &Extent)>()
-            .single(app.world())
-            .unwrap();
-        assert_eq!(*drawn, after);
-        assert!(
-            (committed.height - before.height).abs() < 1e-6,
-            "the tower holds its size"
-        );
-    }
-}
+pub(crate) mod tests;

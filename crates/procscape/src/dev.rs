@@ -10,7 +10,8 @@
 //! | Request | Reply |
 //! |---|---|
 //! | `ping` | `{"ok":true}` |
-//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the selected piece of firmware's name and each piece drawn with the centre of its top, the cores (CPUs drawn, core lines, the selected CPU), the last routing pass (relations given, routed, milliseconds, passes run), what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds), and the sky (the deck's height, endpoints drawn, and each cloud's key, squares and oldest square's centre) |
+//! | `state` | pid, frame, fps, tower count, feed steps still queued (a pid selected while its tower is queued selects nothing: wait for `queued` to reach 0), entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the selected piece of firmware's name and each piece drawn with the centre of its top, the cores (CPUs drawn, core lines, the selected CPU), the last routing pass (relations given, routed, milliseconds, passes run), what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds), and the sky (the deck's height, endpoints drawn, and each cloud's key, squares and oldest square's centre) |
+//! | `timings` or `timings reset` | the frame intervals since the viewer started or the last reset: frames, mean, median, 99th percentile and longest in milliseconds, how many took over 33 and over 100 ms, and the eight longest with their frame numbers; `reset` empties the record |
 //! | `wait <frames>` | sent once that many more frames have run |
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
@@ -68,7 +69,7 @@ use crate::{
     select::{SelectRequest, Selected, SelectedBus, SelectedCore, SkyPick, bus_between},
     sky::{CloudKey, DrawnSky, SkyScale},
     terminals::{Class, DrawnTerminals, TerminalStats},
-    towers::Tower,
+    towers::{Backlog, Tower},
 };
 
 /// Longest request line accepted, in bytes.
@@ -121,6 +122,8 @@ impl Plugin for DevControlPlugin {
         })
         .init_resource::<PendingWaits>()
         .init_resource::<SkyScale>()
+        .init_resource::<FrameTimes>()
+        .add_systems(First, clock_frame)
         .add_systems(
             Update,
             (handle_requests, release_waits).chain().before(apply_orbit),
@@ -155,6 +158,65 @@ impl Requests {
         } else {
             queued
         }
+    }
+}
+
+/// Each frame's interval since the one before it, by frame number, for `timings`: the time
+/// from one frame's start to the next's, so whatever held the main thread is in it.
+#[derive(Resource, Default)]
+struct FrameTimes {
+    last: Option<Instant>,
+    intervals: Vec<(u32, f32)>,
+}
+
+impl FrameTimes {
+    /// The reply to `timings`: the record, or with `reset`, empties it.
+    fn answer(&mut self, args: &str) -> String {
+        if args == "reset" {
+            self.intervals.clear();
+            return ok_reply();
+        }
+        self.json()
+    }
+
+    /// The record as one reply line.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn json(&self) -> String {
+        let mut ms: Vec<f32> = self.intervals.iter().map(|&(_, ms)| ms).collect();
+        ms.sort_by(f32::total_cmp);
+        let at = |q: f32| {
+            ms.get((ms.len().saturating_sub(1) as f32 * q).round() as usize)
+                .copied()
+                .unwrap_or(0.0)
+        };
+        let mean = ms.iter().sum::<f32>() / ms.len().max(1) as f32;
+        let mut worst = self.intervals.clone();
+        worst.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let worst: Vec<String> = worst
+            .iter()
+            .take(8)
+            .map(|(frame, ms)| format!("[{frame},{ms:.1}]"))
+            .collect();
+        format!(
+            r#"{{"ok":true,"frames":{},"mean":{mean:.2},"p50":{:.2},"p99":{:.2},"max":{:.1},"over33":{},"over100":{},"worst":[{}]}}"#,
+            ms.len(),
+            at(0.5),
+            at(0.99),
+            at(1.0),
+            ms.iter().filter(|&&m| m > 33.0).count(),
+            ms.iter().filter(|&&m| m > 100.0).count(),
+            worst.join(","),
+        )
+    }
+}
+
+/// Records how long it has been since the last frame started.
+fn clock_frame(mut times: ResMut<FrameTimes>, frame: Res<FrameCount>) {
+    let now = Instant::now();
+    if let Some(last) = times.last.replace(now) {
+        times
+            .intervals
+            .push((frame.0, (now - last).as_secs_f32() * 1000.0));
     }
 }
 
@@ -790,6 +852,15 @@ fn cores_json(drawn: &DrawnCores, cores: &Cores, selected: SelectedCore) -> Stri
     )
 }
 
+/// What the socket sets and reads beside the scene: the buses' style, the sky's scale, the
+/// frame clock and the feed's backlog.
+type Settings<'w> = (
+    ResMut<'w, BusStyle>,
+    ResMut<'w, SkyScale>,
+    ResMut<'w, FrameTimes>,
+    Res<'w, Backlog>,
+);
+
 /// Every slot's selection, and the bus panel's filter.
 type Selections<'w> = (
     Res<'w, Selected>,
@@ -814,7 +885,7 @@ fn handle_requests(
     mut fly: MessageWriter<FlyRequest>,
     mut select: MessageWriter<SelectRequest>,
     (selected, selected_bus, mut filter, selected_firmware): Selections,
-    (mut buses, mut scale): (ResMut<BusStyle>, ResMut<SkyScale>),
+    (mut buses, mut scale, mut times, backlog): Settings,
     (routing, terminals, drawn, beams, firmware, lines, (drawn_cores, cores, core), sky): Drawing,
 ) {
     if requests.stop.load(Ordering::SeqCst) {
@@ -827,6 +898,7 @@ fn handle_requests(
             ("ping", "") => Some(ok_reply()),
             ("trunks", n) => Some(set_trunks(n, &mut buses)),
             ("sky", args) => Some(set_sky(args, &mut scale)),
+            ("timings", "" | "reset") => Some(times.answer(args)),
             ("state", "") => {
                 let fps = diagnostics
                     .get(&FrameTimeDiagnosticsPlugin::FPS)
@@ -836,15 +908,15 @@ fn handle_requests(
                     .single()
                     .map_or_else(|_| "null".to_owned(), camera_json);
                 let (link, drawing) = (link_json(&link), drawing_json(&routing, &terminals));
-                let sky = sky_json(&sky);
                 let (selected, bus) = selection_json(&selected, &selected_bus, &filter);
                 let firmware = firmware_json(*selected_firmware, &firmware);
-                let cores = cores_json(&drawn_cores, &cores, *core);
+                let (cores, sky) = (cores_json(&drawn_cores, &cores, *core), sky_json(&sky));
                 Some(format!(
-                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},"bus":{bus},"firmware":{firmware},"cores":{cores},{drawing},"sky":{sky}}}"#,
+                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"queued":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},"bus":{bus},"firmware":{firmware},"cores":{cores},{drawing},"sky":{sky}}}"#,
                     std::process::id(),
                     frame.0,
                     towers.iter().count(),
+                    backlog.len(),
                     entities.iter().count(),
                 ))
             }
