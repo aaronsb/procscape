@@ -1,12 +1,14 @@
 //! What a click lands on: a press that stays in place becomes a click, and the click's ray
-//! meets a tower, a terminal's end-piece, a beam, a bus, an endpoint or a cloud.
+//! meets a tower, a terminal's end-piece, a beam, a piece of firmware, a bus, an endpoint or a
+//! cloud.
 //!
 //! Picking tests the pointer's ray against each tower's box: its footprint by its widest box,
 //! from its floor to the top of its lid as drawn ([`Extent`]), wherever it stands now, so a
 //! tower on an upper floor or mid-glide picks where it is drawn; against each terminal's
 //! end-piece as drawn ([`DrawnTerminal::bounds`]); against each beam's collar
 //! ([`DrawnBeam::collar`]) and, as a bus is picked, its line and fan curves within a few
-//! pixels ([`lines::hit`]); against each bus's centreline as drawn; and in the sky against
+//! pixels ([`lines::hit`]); against each piece of firmware the floor does not hide
+//! ([`DrawnPiece::bounds`]); against each bus's centreline as drawn; and in the sky against
 //! each endpoint's box ([`DrawnEndpoint::bounds`]) and each cloud square's place on the
 //! deck. A box around the camera is skipped: the tower it belongs to is not drawn from
 //! inside. The ray passes through the translucent slabs of upper floors.
@@ -20,6 +22,7 @@ use crate::{
     beams::DrawnBeam,
     buses::lines::{self, BusLine},
     camera::FlyCamera,
+    firmware::Piece,
     sky::{DrawnEndpoint, DrawnSky},
     terminals::{Class, DrawnTerminal},
     towers::Extent,
@@ -140,14 +143,21 @@ pub(super) enum Target {
     Object(Selection),
     /// A bus.
     Bus(BusSelection),
+    /// A piece of firmware.
+    Firmware(Piece),
     /// An endpoint or a cloud.
     Sky(SkyPick),
 }
 
-/// What a click along `ray` selects: the tower, terminal end-piece, beam, bus, endpoint or
-/// cloud it meets first, a pixel reaching `per_px` at unit distance. A terminal or a beam
-/// selects its process, with itself in focus. A beam's line, drawn a pixel or two wide, is
-/// met within a bus's pixel reach of it, and wins over a box only where it is nearer.
+/// A piece of firmware as picking reads it: what it is and its box, by its lowest and highest
+/// corners.
+pub(super) type Slab = (Piece, Vec3, Vec3);
+
+/// What a click along `ray` selects: the tower, terminal end-piece, beam, piece of firmware,
+/// bus, endpoint or cloud it meets first, a pixel reaching `per_px` at unit distance. A
+/// terminal or a beam selects its process, with itself in focus. A beam's line, drawn a pixel
+/// or two wide, is met within a bus's pixel reach of it, and wins over a box only where it is
+/// nearer.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn target_at(
     ray: Ray3d,
@@ -155,6 +165,7 @@ pub(super) fn target_at(
     towers: &[Standing],
     terminals: &[DrawnTerminal],
     beams: &[DrawnBeam],
+    firmware: &[Slab],
     buses: &[BusLine],
     sky: &DrawnSky,
 ) -> Option<Target> {
@@ -163,6 +174,7 @@ pub(super) fn target_at(
         Tower(Entity, ProcessId),
         Terminal(ProcessId, Class),
         Beam(ProcessId),
+        Firmware(Piece),
         Endpoint(u32),
         Cloud(crate::sky::CloudKey),
     }
@@ -181,6 +193,11 @@ pub(super) fn target_at(
             let (lo, hi) = b.collar();
             (Hit::Beam(b.id), lo, hi)
         }))
+        .chain(
+            firmware
+                .iter()
+                .map(|&(piece, lo, hi)| (Hit::Firmware(piece), lo, hi)),
+        )
         .chain(sky.endpoints.iter().map(|e: &DrawnEndpoint| {
             // Raised a hair below the deck, so from beneath it wins over its own square.
             let (lo, hi) = e.bounds();
@@ -227,6 +244,7 @@ pub(super) fn target_at(
         })),
         Hit::Terminal(id, class) => terminal_selection(towers, id, class).map(Target::Object),
         Hit::Beam(id) => beam_selection(towers, id).map(Target::Object),
+        Hit::Firmware(piece) => Some(Target::Firmware(piece)),
         Hit::Endpoint(id) => Some(Target::Sky(SkyPick::Endpoint(id))),
         Hit::Cloud(key) => Some(Target::Sky(SkyPick::Cloud(key))),
     }

@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod classify;
+pub mod firmware;
 pub mod framing;
 pub mod local_socket;
 mod regions;
@@ -15,6 +16,7 @@ pub mod sky;
 
 use serde::{Deserialize, Serialize};
 
+pub use firmware::{DeviceFirmware, Efi, Firmware, SystemFirmware};
 pub use regions::{Perms, Region, Regions, decode_dev, encode_dev};
 pub use relations::{
     Ends, FdState, Listening, MAX_ENDS_BYTES, MAX_PORTS, MAX_RELATION_BYTES, Port, PortProto,
@@ -25,7 +27,7 @@ pub use sky::{
 };
 
 /// Protocol version carried in [`ServerFrame::Hello`]; bumped on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 8;
 
 /// Who may receive a collector's view (ADR-402). Every connection learns it from
 /// [`ServerFrame::Hello`].
@@ -219,6 +221,9 @@ pub struct Snapshot {
     pub endpoints: Vec<Endpoint>,
     /// Every bridge on the host, sorted by index (ADR-202 decision 3).
     pub bridges: Vec<Bridge>,
+    /// The host's firmware, read once at the collector's start (ADR-305 §11); no delta
+    /// changes it.
+    pub firmware: Firmware,
 }
 
 /// Changes since `base`.
@@ -467,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn should_round_trip_a_snapshot_with_relations_and_ends() {
+    fn should_round_trip_a_snapshot_with_relations_ends_and_firmware() {
         let (relations, ends) = sample_relations();
         let frame = ServerFrame::Snapshot(Snapshot {
             seq: 9,
@@ -478,6 +483,25 @@ mod tests {
             ends,
             endpoints: sample_sky().0,
             bridges: sample_sky().1,
+            firmware: Firmware {
+                system: Some(SystemFirmware {
+                    vendor: "American Megatrends International, LLC.".into(),
+                    version: "2.A91".into(),
+                    date: "09/09/2025".into(),
+                    board: "MAG X870E TOMAHAWK WIFI (MS-7E59)".into(),
+                }),
+                efi: Efi::Variables(123),
+                tpm: Some(2),
+                microcode: vec!["0xb404035".into()],
+                gpus: vec![DeviceFirmware {
+                    name: "card1".into(),
+                    version: "113-D70201-810009".into(),
+                }],
+                disks: vec![DeviceFirmware {
+                    name: "nvme0".into(),
+                    version: "0B2QNXH7".into(),
+                }],
+            },
         });
         assert_eq!(round_trip(&frame), frame);
     }

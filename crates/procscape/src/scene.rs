@@ -204,26 +204,31 @@ fn spawn_lights(mut commands: Commands) {
 #[cfg(test)]
 mod tests {
     use bevy::{
-        camera::RenderTarget,
+        camera::{CameraProjectionPlugin, RenderTarget, primitives::Frustum},
         ecs::system::RunSystemOnce,
         input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
         light::{Cascades, DirectionalLightShadowMap, cascade::build_directional_light_cascades},
+        shape::ViewFrustum,
         window::WindowFocused,
     };
     use bevy_egui::input::EguiWantsInput;
+    use procscape_layout::Horizon;
 
     use super::*;
     use crate::{
         ViewTarget,
-        camera::{FlyCamera, OrbitCamera, OrbitCameraPlugin},
+        camera::{FlyCamera, FlyRequest, OrbitCamera, OrbitCameraPlugin},
+        strata::HeldHorizon,
     };
 
-    /// The scene and the orbit camera as the viewer wires them, with the input they read.
+    /// The scene and the orbit camera as the viewer wires them, with the input they read and
+    /// Bevy's frustum update, which culling reads.
     fn app() -> App {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
             TransformPlugin,
+            CameraProjectionPlugin,
             ScenePlugin,
             OrbitCameraPlugin,
         ))
@@ -367,6 +372,103 @@ mod tests {
                 "{name} changed the view: {before:?} to {after:?}"
             );
             assert_eq!(lights(&mut app), start, "{name} moved a light");
+        }
+    }
+
+    /// A floor plan the size of the demo's 1,040 towers: about 1,330 across, so its fit stands
+    /// the camera about 1,000 from the middle.
+    const DEMO: FloorBounds = FloorBounds {
+        lo: Vec2::new(-530.0, -400.0),
+        hi: Vec2::new(530.0, 400.0),
+    };
+
+    /// The corners of the landscape over `bounds` with the horizon held at floor 8: the floor
+    /// drawn, from bedrock's slab at -108 up to a band of 16 over the sky deck at 234.
+    fn landscape_corners(bounds: &FloorBounds) -> [Vec3; 8] {
+        let (centre, half) = bounds.floor();
+        let mut corners = [Vec3::ZERO; 8];
+        for (i, corner) in corners.iter_mut().enumerate() {
+            let side = |bit: usize| if i & bit == 0 { -1.0 } else { 1.0 };
+            let y = if i & 2 == 0 { -108.0 } else { 250.0 };
+            *corner = Vec3::new(centre.x + side(1) * half.x, y, centre.y + side(4) * half.y);
+        }
+        corners
+    }
+
+    /// The landscape corners the camera's far plane culls, and the farthest corner's
+    /// distance from the camera.
+    fn beyond_far(app: &mut App) -> (Vec<Vec3>, f32) {
+        let world = app.world_mut();
+        let bounds = *world.resource::<FloorBounds>();
+        let (frustum, at) = world
+            .query_filtered::<(&Frustum, &GlobalTransform), With<OrbitCamera>>()
+            .single(world)
+            .unwrap();
+        let far = frustum.half_spaces[ViewFrustum::FAR_PLANE_IDX];
+        let corners = landscape_corners(&bounds);
+        let farthest = corners
+            .iter()
+            .map(|c| c.distance(at.translation()))
+            .fold(0.0, f32::max);
+        let culled = corners
+            .into_iter()
+            .filter(|c| far.normal_d().dot(c.extend(1.0)) <= 0.0)
+            .collect();
+        (culled, farthest)
+    }
+
+    /// Sets the orbit as a request would, and lets a frame run.
+    fn orbit(app: &mut App, set: impl FnOnce(&mut OrbitCamera)) {
+        let world = app.world_mut();
+        let mut orbit = world.query::<&mut OrbitCamera>().single_mut(world).unwrap();
+        set(&mut orbit);
+        orbit.clamp_limits();
+        app.update();
+    }
+
+    /// The default far plane culls most of a demo-sized landscape from its fitted view. The
+    /// far plane follows the camera instead: from the fit, turned all the way round at the
+    /// lowest and highest pitch, zoomed out to the limit, and flown far off above and below,
+    /// every corner of the landscape, sky deck to bedrock, stays inside it.
+    #[test]
+    fn should_keep_the_whole_landscape_inside_the_far_plane_however_far_the_camera_goes() {
+        let mut app = app();
+        app.insert_resource(DEMO)
+            .insert_resource(HeldHorizon(Horizon::laid_out(8)));
+        orbit(&mut app, |o| o.fit(&DEMO));
+        let (culled, farthest) = beyond_far(&mut app);
+        assert!(
+            farthest > bevy::camera::PerspectiveProjection::default().far,
+            "the fitted view reaches past Bevy's default far plane: {farthest}"
+        );
+        assert_eq!(culled, [], "the fitted view culls part of the landscape");
+
+        for yaw in [0.0, 1.6, 3.2, 4.8] {
+            for pitch in [0.0, 2.0] {
+                orbit(&mut app, |o| (o.yaw, o.pitch) = (yaw, pitch));
+                let (culled, _) = beyond_far(&mut app);
+                assert_eq!(culled, [], "fitted, turned to yaw {yaw}, pitch {pitch}");
+            }
+        }
+
+        drive(&mut app, Gesture::Scroll(-200.0));
+        let mut limit = camera(&mut app).0;
+        limit.distance = f32::MAX;
+        limit.clamp_limits();
+        assert!((camera(&mut app).0.distance - limit.distance).abs() < 1e-3);
+        assert_eq!(beyond_far(&mut app).0, [], "zoomed out to the limit");
+
+        for (position, pitch) in [
+            (Vec3::new(9_000.0, 4_000.0, -7_000.0), -0.3),
+            (Vec3::new(-2_000.0, -3_000.0, 1_500.0), 0.9),
+        ] {
+            app.world_mut().write_message(FlyRequest::Enter(Some((
+                position,
+                FlyCamera { yaw: 2.0, pitch },
+            ))));
+            app.update();
+            assert!(camera(&mut app).2, "flying");
+            assert_eq!(beyond_far(&mut app).0, [], "flown to {position}");
         }
     }
 

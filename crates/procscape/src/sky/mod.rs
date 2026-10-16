@@ -19,6 +19,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use bevy::prelude::*;
+use procscape_layout::Horizon;
 use procscape_protocol::{Bridge, Endpoint, EndpointKey, ProcessId, Role};
 
 use crate::{
@@ -51,6 +52,14 @@ pub struct SkyScale {
     pub above_horizon: f32,
     /// A cloud square's side, in floor-grid cells.
     pub cells: u32,
+}
+
+impl SkyScale {
+    /// The deck's height under the held horizon.
+    #[must_use]
+    pub fn deck(self, held: Horizon) -> f32 {
+        held.height() + self.above_horizon
+    }
 }
 
 impl Default for SkyScale {
@@ -291,7 +300,7 @@ fn lay(
     if !clouds.is_changed() && !ends.is_changed() && !horizon.is_changed() && !scale.is_changed() {
         return;
     }
-    let next = laid(&clouds.0, &ends.0, horizon.0.height() + scale.above_horizon);
+    let next = laid(&clouds.0, &ends.0, scale.deck(horizon.0));
     drawn.set_if_neq(next);
 }
 

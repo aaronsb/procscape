@@ -10,13 +10,13 @@
 //! | Request | Reply |
 //! |---|---|
 //! | `ping` | `{"ok":true}` |
-//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the last routing pass (relations given, routed, milliseconds, passes run), what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds), and the sky (the deck's height, endpoints drawn, and each cloud's key, squares and oldest square's centre) |
+//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the selected piece of firmware's name and each piece drawn with the centre of its top, the last routing pass (relations given, routed, milliseconds, passes run), what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds), and the sky (the deck's height, endpoints drawn, and each cloud's key, squares and oldest square's centre) |
 //! | `wait <frames>` | sent once that many more frames have run |
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
 //! | `fly <x> <y> <z> <yaw> <pitch>`, `fly on` or `fly off` | enters fly mode at that pose or from the current view (as `F` does), or returns to orbit; fly pitch is look elevation, negative looking down (the opposite sense to `orbit`'s) |
 //! | `look <pid> [<distance>]` | points the camera at that process's tower, from 40 away by default |
-//! | `select <pid> [listening\|unpaired\|unplaced\|beam]`, `select bus <pid> <pid> [unix\|pipe\|inet\|shared]`, `select endpoint <id>`, `select cloud <port\|ephemeral>` or `select none` | selects that process's tower, its terminal of that class or its beam, the bus between two processes tied at the middle of its route, or an endpoint by its id in the table or a cloud by its key, opening its panel beside any other (ADR-309); or clears every selection; an error when no tower has that pid, no such terminal, beam, endpoint or cloud is drawn or no such bus is routed |
+//! | `select <pid> [listening\|unpaired\|unplaced\|beam]`, `select bus <pid> <pid> [unix\|pipe\|inet\|shared]`, `select firmware <system\|efi\|tpm\|microcode\|cardN\|nvmeN>`, `select endpoint <id>`, `select cloud <port\|ephemeral>` or `select none` | selects that process's tower, its terminal of that class or its beam, the bus between two processes tied at the middle of its route, that piece of firmware on bedrock, or an endpoint by its id in the table or a cloud by its key, opening its panel beside any other (ADR-309); or clears every selection; an error when no tower has that pid, no such terminal, beam, piece of firmware, endpoint or cloud is drawn or no such bus is routed |
 //! | `click <x> <y>` | picks at that viewport point, in logical pixels, as a click there would, without a real click's egui and fly-mode checks |
 //! | `sky [deck <height above the horizon>\|square <grid cells>]` | sets the sky deck's height above the horizon (above 0, at most 2,000) or a cloud square's side in floor-grid cells (1 to 8), laying the clouds out again at a new size, and replies with the scale in force; the defaults are ADR-304's 36 and one cell |
 //! | `filter [<text>]` | narrows the bus panel's list to the buses whose text holds that text, ignoring case, or with none shows them all; a new bus selection clears it, so `wait` a frame after `select` or `click` first |
@@ -59,6 +59,7 @@ use crate::{
     beams::DrawnBeams,
     buses::{BusStyle, RouteStats, lines::BusLines},
     camera::{FLY_PITCH_LIMIT, FlyCamera, FlyRequest, OrbitCamera, apply_orbit},
+    firmware::{DrawnFirmware, Piece, SelectedFirmware},
     inspector::BusFilter,
     link::{Link, LinkCommand, LinkStatus},
     peer::{Closer, DevGate},
@@ -565,6 +566,29 @@ fn selection_json(selected: &Selected, bus: &SelectedBus, filter: &BusFilter) ->
     (process, bus)
 }
 
+/// The firmware as JSON: the selected piece's name, `null` when none is, and the pieces drawn,
+/// in row order, each by its name and the centre of its top.
+fn firmware_json(selected: SelectedFirmware, drawn: &DrawnFirmware) -> String {
+    let names: Vec<String> = drawn
+        .0
+        .iter()
+        .map(|p| {
+            let top = p.top();
+            format!(
+                r#"{{"name":{},"top":[{:.2},{:.2},{:.2}]}}"#,
+                json_string(&p.piece.name()),
+                top.x,
+                top.y,
+                top.z
+            )
+        })
+        .collect();
+    let selected = selected
+        .0
+        .map_or_else(|| "null".to_owned(), |p| json_string(&p.name()));
+    format!(r#"{{"selected":{selected},"drawn":[{}]}}"#, names.join(","))
+}
+
 /// Sets the bus panel's filter to `text`, or empties it; an error with no bus selected.
 fn set_filter(text: &str, bus: &SelectedBus, filter: &mut BusFilter) -> String {
     if bus.0.is_none() {
@@ -607,6 +631,7 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
         let usage = || {
             "usage: select <pid> [listening|unpaired|unplaced|beam] \
              | select bus <pid> <pid> [unix|pipe|inet|shared] \
+             | select firmware <system|efi|tpm|microcode|cardN|nvmeN> \
              | select endpoint <id> | select cloud <port|ephemeral> | select none"
                 .to_owned()
         };
@@ -626,6 +651,9 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
                 .parse::<u16>()
                 .map(|p| SelectRequest::Sky(SkyPick::Cloud(CloudKey::Port(p))))
                 .map_err(|_| usage()),
+            ["firmware", name] => Piece::named(name)
+                .map(SelectRequest::Firmware)
+                .ok_or_else(usage),
             ["bus", p, q] => Ok(SelectRequest::Bus(pid(p)?, pid(q)?, None)),
             ["bus", p, q, k] => Ok(SelectRequest::Bus(pid(p)?, pid(q)?, Some(kind(k)?))),
             [p] => pid(p).map(SelectRequest::Pid),
@@ -657,7 +685,7 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
 fn present(
     request: SelectRequest,
     towers: &Query<(&Tower, &Transform)>,
-    (drawn, beams, sky): (&DrawnTerminals, &DrawnBeams, &DrawnSky),
+    (drawn, beams, firmware, sky): (&DrawnTerminals, &DrawnBeams, &DrawnFirmware, &DrawnSky),
     buses: &BusLines,
 ) -> Result<SelectRequest, String> {
     match request {
@@ -680,6 +708,9 @@ fn present(
         }
         SelectRequest::Sky(SkyPick::Cloud(key)) if sky.cloud(key).is_none() => {
             Err(format!("no cloud of {key} drawn"))
+        }
+        SelectRequest::Firmware(piece) if firmware.find(piece).is_none() => {
+            Err(format!("no firmware {} drawn", piece.name()))
         }
         _ => Ok(request),
     }
@@ -723,14 +754,23 @@ fn capture(
 }
 
 /// What the requests read of what is drawn: the last routing pass, what drawing terminals
-/// cost, the terminals and beams as drawn, and every bus's centreline.
+/// cost, the terminals, beams and firmware as drawn, and every bus's centreline.
 type Drawing<'w> = (
     Res<'w, RouteStats>,
     Res<'w, TerminalStats>,
     Res<'w, DrawnTerminals>,
     Res<'w, DrawnBeams>,
+    Res<'w, DrawnFirmware>,
     Res<'w, BusLines>,
     Res<'w, DrawnSky>,
+);
+
+/// Every slot's selection, and the bus panel's filter.
+type Selections<'w> = (
+    Res<'w, Selected>,
+    Res<'w, SelectedBus>,
+    ResMut<'w, BusFilter>,
+    Res<'w, SelectedFirmware>,
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -748,9 +788,9 @@ fn handle_requests(
     mut exit: MessageWriter<AppExit>,
     mut fly: MessageWriter<FlyRequest>,
     mut select: MessageWriter<SelectRequest>,
-    (selected, selected_bus, mut filter): (Res<Selected>, Res<SelectedBus>, ResMut<BusFilter>),
+    (selected, selected_bus, mut filter, selected_firmware): Selections,
     (mut buses, mut scale): (ResMut<BusStyle>, ResMut<SkyScale>),
-    (routing, terminals, drawn, beams, lines, sky): Drawing,
+    (routing, terminals, drawn, beams, firmware, lines, sky): Drawing,
 ) {
     if requests.stop.load(Ordering::SeqCst) {
         waits.0.clear();
@@ -773,8 +813,9 @@ fn handle_requests(
                 let (link, drawing) = (link_json(&link), drawing_json(&routing, &terminals));
                 let sky = sky_json(&sky);
                 let (selected, bus) = selection_json(&selected, &selected_bus, &filter);
+                let firmware = firmware_json(*selected_firmware, &firmware);
                 Some(format!(
-                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},"bus":{bus},{drawing},"sky":{sky}}}"#,
+                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},"bus":{bus},"firmware":{firmware},{drawing},"sky":{sky}}}"#,
                     std::process::id(),
                     frame.0,
                     towers.iter().count(),
@@ -823,7 +864,7 @@ fn handle_requests(
             }),
             ("select" | "click", args) => Some(
                 match parse_select(verb, args)
-                    .and_then(|r| present(r, &towers, (&drawn, &beams, &sky), &lines))
+                    .and_then(|r| present(r, &towers, (&drawn, &beams, &firmware, &sky), &lines))
                 {
                     Ok(request) => {
                         select.write(request);

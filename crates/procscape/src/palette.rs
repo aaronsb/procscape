@@ -11,6 +11,17 @@ use crate::{cards::Mark, faceted::Pattern};
 /// Scene background (SPEC §13).
 pub const BACKGROUND: Color = Color::srgb_u8(0x03, 0x09, 0x0e);
 
+/// The dark sky straight overhead (ADR-316): darker than the background, so the sky deepens
+/// upward from the horizon.
+pub const SKY_ZENITH: Color = Color::srgb_u8(0x01, 0x03, 0x06);
+
+/// The dark sky just above the horizon's glow (ADR-316).
+pub const SKY_LOW: Color = Color::srgb_u8(0x04, 0x0c, 0x13);
+
+/// The peak of the dark sky's lit band at the horizon (ADR-316): lighter than the sky so the
+/// skyline reads against it, darker than the grid so the horizon's outline reads on it.
+pub const SKY_BAND: Color = Color::srgb_u8(0x0c, 0x21, 0x2c);
+
 /// Floor surface albedo; lit by the sun and the fill it lands just above the background.
 pub const FLOOR: Color = Color::srgb_u8(0x02, 0x06, 0x09);
 

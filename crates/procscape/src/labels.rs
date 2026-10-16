@@ -1,21 +1,23 @@
 //! Labels (SPEC §8, §14): a process's name over its lid, `family ×N` over each hull, each
 //! terminal's ports or count over its end-piece (ADR-303), each beam's `off host ×N` over its
-//! collar (ADR-304 decision 10), each endpoint's protocol, address and port over it in the sky
-//! (ADR-305 §4), and each stratum's name at the corner of the strata frame (ADR-308).
+//! collar (ADR-304 decision 10), each piece of firmware's over its tablet on bedrock (ADR-305
+//! §11), each endpoint's protocol, address and port over it in the sky (ADR-305 §4), and each
+//! stratum's name at the corner of the strata frame (ADR-308).
 //!
-//! Labels are drawn in screen space with egui each frame. A process label fades out between
-//! 90 and 140 units from the camera; a tower inside a hull shows its label only within 45,
-//! since the hull's label names it. Hull labels reach farther, and stratum labels never fade,
-//! though one the floor hides from above, or too wide for the view, is not drawn. A terminal
-//! or a collar is labelled within 45 of the camera, and every terminal and the collar of the
+//! Labels are drawn in screen space with egui each frame. A process label fades out between 90
+//! and 140 units from the camera; a tower inside a hull shows its label only within 45, since
+//! the hull's label names it. Hull labels reach farther, and stratum labels never fade, though
+//! one the floor hides from above, or too wide for the view, is not drawn. A terminal or a
+//! collar is labelled within 45 of the camera, and every terminal and the collar of the
 //! selected process at any distance; an endpoint within 45, in steel, and the selected one at
-//! any distance. The selected tower's label is always drawn in full and
-//! placed first, then its terminals' and its collar's. Otherwise process and hull labels are
-//! placed before terminal and collar labels, and the
-//! strata frame's after every other, so the frame never displaces a label; among each, nearer
-//! labels win: a label that would overlap one already placed is skipped, and the same text is
-//! drawn at most once per 120 pixels. The inspector's panel is placed before every label and
-//! no label is drawn over it, the selected tower's included (ADR-309).
+//! any distance. A piece of firmware is labelled as a tower is, fading between 90 and 140, the
+//! selected piece at any distance, and never where the floor hides it from above. The selected
+//! tower's label is always drawn in full and placed first, then its terminals' and its
+//! collar's. Otherwise process and hull labels are placed before terminal and collar labels,
+//! and the strata frame's after every other, so the frame never displaces a label; among each,
+//! nearer labels win: a label that would overlap one already placed is skipped, and the same
+//! text is drawn at most once per 120 pixels. The inspector's panel is placed before every
+//! label and no label is drawn over it, the selected tower's included (ADR-309).
 //!
 //! Text is laid out without a color, so egui's layout cache keeps each galley across frames
 //! while the fade changes; the color and fade are applied when painting.
@@ -32,12 +34,13 @@ use procscape_protocol::ProcessId;
 use crate::{
     beams::{DrawnBeam, DrawnBeams},
     camera::OrbitCamera,
+    firmware::{DrawnFirmware, DrawnPiece, SelectedFirmware},
     hulls::HullLabels,
     inspector::{InspectorPass, Reserved},
     palette,
     scene::FloorBounds,
     select::{Selected, SelectedSky, SkyPick},
-    sky::DrawnSky,
+    sky::{DrawnSky, SkyScale},
     strata::{self, HeldHorizon},
     terminals::{DrawnTerminal, DrawnTerminals},
     towers::{Extent, Tower},
@@ -186,6 +189,40 @@ fn tower_label(distance: f32, selected: bool, hulled: bool) -> Option<(Depth, f3
     (alpha > 0.0 && (distance < MEMBER_REACH || !hulled)).then_some((depth, alpha))
 }
 
+/// A piece of firmware's label's placement depth and opacity at `distance`, or `None` when
+/// it is not drawn: the selected piece's in full right after the selected tower's, others
+/// fading as a tower's do among the process and hull labels.
+fn firmware_label(distance: f32, selected: bool) -> Option<(Depth, f32)> {
+    if selected {
+        let depth = Depth {
+            tier: Tier::SelectedTerminals,
+            distance,
+        };
+        return Some((depth, 1.0));
+    }
+    tower_label(distance, false, false)
+}
+
+/// Every piece of firmware's label seen from `eye`: its text, its anchor over the piece's top,
+/// its placement depth and its opacity. A piece the floor hides from above has none.
+fn firmware_labels<'a>(
+    pieces: &'a [DrawnPiece],
+    selected: SelectedFirmware,
+    eye: Vec3,
+    bounds: &FloorBounds,
+) -> impl Iterator<Item = (&'a str, Vec3, Depth, f32)> {
+    let (centre, half) = bounds.floor();
+    pieces.iter().filter_map(move |piece| {
+        let anchor = piece.top() + Vec3::Y * TERMINAL_LIFT;
+        if strata::hidden_by_floor(eye, anchor, centre, half) {
+            return None;
+        }
+        let chosen = selected.0 == Some(piece.piece);
+        let (depth, alpha) = firmware_label(eye.distance(anchor), chosen)?;
+        Some((piece.text.as_str(), anchor, depth, alpha))
+    })
+}
+
 /// A terminal's or a collar's label: its anchor, `top` lifted by [`TERMINAL_LIFT`], and its
 /// placement depth seen from `eye`, or `None` when it is not drawn: the selected process's are
 /// placed right after its tower's label, at any distance; others within [`TERMINAL_REACH`],
@@ -262,9 +299,10 @@ fn draw(
     beams: Res<DrawnBeams>,
     (sky, picked): (Res<DrawnSky>, Res<SelectedSky>),
     selected: Res<Selected>,
+    (firmware, chosen_firmware): (Res<DrawnFirmware>, Res<SelectedFirmware>),
     reserved: Res<Reserved>,
     bounds: Res<FloorBounds>,
-    horizon: Res<HeldHorizon>,
+    (horizon, scale): (Res<HeldHorizon>, Res<SkyScale>),
     frame_labels: Local<strata::Labels>,
     mut scratch: Local<Scratch>,
 ) -> Result {
@@ -325,14 +363,8 @@ fn draw(
         let chosen = selected.0.is_some_and(|s| s.id == tower.id);
         let hulled = hulls.hulled.contains(&tower.id);
         if let Some((depth, alpha)) = tower_label(eye.distance(anchor), chosen, hulled) {
-            consider(
-                name.as_str(),
-                anchor,
-                depth,
-                palette::CATEGORIES[tower.category],
-                alpha,
-                TOWER_FONT,
-            );
+            let color = palette::CATEGORIES[tower.category];
+            consider(name.as_str(), anchor, depth, color, alpha, TOWER_FONT);
         }
     }
     for (text, anchor, category) in &hulls.labels {
@@ -360,9 +392,19 @@ fn draw(
             consider(&e.text, anchor, depth, palette::STEEL, 1.0, TERMINAL_FONT);
         }
     }
+    for (text, anchor, depth, alpha) in firmware_labels(&firmware.0, *chosen_firmware, eye, &bounds)
+    {
+        consider(text, anchor, depth, palette::STEEL, alpha, TERMINAL_FONT);
+    }
     let project = |p: Vec3| camera.world_to_viewport(view, p).ok();
     let sight = |text: &str| stratum_sight(viewport, layout(text, STRATUM_FONT).1);
-    for (text, anchor) in frame_labels.placed(&bounds, horizon.0, eye, project, sight) {
+    for (text, anchor) in frame_labels.placed(
+        &bounds,
+        (horizon.0, scale.deck(horizon.0)),
+        eye,
+        project,
+        sight,
+    ) {
         let anchor = anchor + Vec3::Y * LIFT;
         let depth = Depth {
             tier: Tier::Frame,

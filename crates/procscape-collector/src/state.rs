@@ -16,7 +16,7 @@ use std::{
 };
 
 use procscape_protocol::{
-    Bridge, Delta, FdState, MapChange, MapState, ProcessId, ProcessInfo, ProcessRecord,
+    Bridge, Delta, FdState, Firmware, MapChange, MapState, ProcessId, ProcessInfo, ProcessRecord,
     ProcessStats, Regions, Snapshot,
 };
 
@@ -136,6 +136,8 @@ pub struct State {
     /// those started or become the user's own on a scan tick, and those whose stored
     /// descriptors were dropped.
     unread: HashSet<ProcessId>,
+    /// The host's firmware, read once at start and sent in every snapshot (ADR-305 §11).
+    firmware: Firmware,
     /// Figures from the last tick.
     pub report: TickReport,
 }
@@ -182,8 +184,15 @@ impl State {
             caps: Caps::default(),
             dropped: 0,
             unread: HashSet::new(),
+            firmware: Firmware::default(),
             report: TickReport::default(),
         }
+    }
+
+    /// Sends `firmware` in every snapshot.
+    pub fn firmware(mut self, firmware: Firmware) -> Self {
+        self.firmware = firmware;
+        self
     }
 
     /// Scans relations on every `k`-th tick, the first included (at least 1).
@@ -582,6 +591,7 @@ impl State {
             ends: self.table.ends(),
             endpoints: self.endpoints.endpoints(),
             bridges: self.bridges.clone(),
+            firmware: self.firmware.clone(),
         }
     }
 }

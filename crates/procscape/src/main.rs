@@ -13,6 +13,7 @@ mod details;
 #[cfg(feature = "dev")]
 mod dev;
 mod faceted;
+mod firmware;
 mod hulls;
 mod inspector;
 mod labels;
@@ -24,6 +25,7 @@ mod routes;
 mod scene;
 mod select;
 mod sky;
+mod skybox;
 mod slabs;
 mod slots;
 mod strata;
@@ -171,11 +173,11 @@ fn main() -> AppExit {
         .add_plugins((
             FrameTimeDiagnosticsPlugin::default(),
             faceted::FacetedPlugin,
-            scene::ScenePlugin,
+            (scene::ScenePlugin, skybox::SkyboxPlugin),
             camera::OrbitCameraPlugin,
             towers::TowerPlugin,
             slabs::SlabPlugin,
-            strata::StrataPlugin,
+            (strata::StrataPlugin, firmware::FirmwarePlugin),
             buses::BusPlugin,
             (terminals::TerminalPlugin, sky::SkyPlugin, beams::BeamPlugin),
             hulls::HullPlugin,
