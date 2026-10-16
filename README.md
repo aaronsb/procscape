@@ -38,6 +38,8 @@ sudo install -m 711 target/release/procscape /usr/local/bin/procscape
 sudo --preserve-env=WAYLAND_DISPLAY,DISPLAY,XAUTHORITY procscape-collector --viewer /usr/local/bin/procscape
 ```
 
+`make run-system` (or `scripts/run --system`) does this for you: it asks for sudo, builds as you, installs both root-owned to `/usr/local/bin`, keeps your display variables, and starts the installed collector with the installed viewer. `make run` (`scripts/run`) runs both as you, seeing your own processes. Extra arguments go to the collector (`scripts/run --system --conceal`).
+
 Mode `0711` keeps the binary unreadable to you, so the kernel starts the viewer non-dumpable from its first instruction. The collector must be installed the same way, root-owned outside your home, on a local filesystem.
 
 A privileged collector started without `--viewer` serves one viewer started separately, admitted by a code it prints when you type `code` on its terminal. It refuses that unless its terminal is a known desktop terminal emulator or the console: not tmux, screen, zellij, an editor's terminal, an ssh session, kitty or WezTerm, and not under X11. That is best effort: desktop terminals still let other programs of yours read their text (accessibility, IPC, D-Bus), so `--viewer`, which prints no code, is the safe launch. A privileged run serves no dev socket. `--conceal` hides other users' layouts (ADR-400). The window title shows the link state and how many towers sit outside their block; `R` rearranges. `procscape --demo` lays out a synthetic machine of 1,040 processes instead.

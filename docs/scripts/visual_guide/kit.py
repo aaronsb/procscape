@@ -21,13 +21,18 @@ def landscape():
 REF = calibrate([t.cards for t in landscape() if t.cards])
 
 
-def card_point(v, t, card, side="z", up=0.5, along=0.5):
-    """A point on a card's +z or +x face, `up` of the way up it and `along` across it."""
+def card_world(t, card, side="z", up=0.5, along=0.5):
+    """A world point on a card's +z or +x face, `up` of the way up it and `along` across it."""
     y = t.slot_of(card) + (card.h - min(CARD_GAP, card.h * CARD_GAP_SHARE)) * up
     h = card.m * FOOTPRINT / 2
     if side == "z":
-        return v.p(t.x - h + 2 * h * along, y, t.z + h)
-    return v.p(t.x + h, y, t.z + h - 2 * h * along)
+        return (t.x - h + 2 * h * along, y, t.z + h)
+    return (t.x + h, y, t.z + h - 2 * h * along)
+
+
+def card_point(v, t, card, side="z", up=0.5, along=0.5):
+    """`card_world`'s point on the sheet."""
+    return v.p(*card_world(t, card, side, up, along))
 
 
 def rows_layout(svg, y, rows, h=246, gap=12):
