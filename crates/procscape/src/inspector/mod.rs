@@ -9,15 +9,15 @@
 //! standing alone. The hairline's anchor is read every frame from the geometry as drawn: the
 //! centre of the tower's lid, the top of the terminal's end-piece, the foot of the beam's
 //! riser, the point on the bus's centreline where it was clicked, or the centre of the
-//! firmware's top. Each panel
-//! floats beside its anchor ([`place`]), in slot order, keeping off the panels placed before
-//! it; `I` or a panel's own button docks them all in one column at the window's top right, in
-//! slot order, where they keep their hairlines.
+//! firmware's top. Each panel floats beside its anchor ([`place`]), in slot order, keeping off
+//! the panels placed before it; `I` or a panel's own button docks them all in one column at the
+//! window's top right, in slot order, where they keep their hairlines.
 //!
 //! The panels are placed before any label, and labels give way to them ([`Reserved`]). Where a
-//! tower stands between the camera and an anchor, its panel stays and its hairline is dashed;
-//! where the anchor leaves the window or goes behind the camera, the panel waits at the window
-//! edge toward it, its hairline ending in an arrowhead that points where the object went.
+//! tower, or the floor seen from above, stands between the camera and an anchor, its panel
+//! stays and its hairline is dashed; where the anchor leaves the window or goes behind the
+//! camera, the panel waits at the window edge toward it, its hairline ending in an arrowhead
+//! that points where the object went.
 //!
 //! A panel shows only what the collector reported: the process's details, the terminal's
 //! counts, ports and notes from the same read, the beam's off-host count, the bus's relation

@@ -1,23 +1,22 @@
 //! Selecting a tower, a terminal, a beam, a piece of firmware or a bus (SPEC §15, ADR-309,
 //! ADR-311).
 //!
-//! A left click whose pointer stays within 5 pixels of where it was pressed selects the
-//! nearest tower, terminal end-piece, beam, piece of firmware or bus under the pointer
-//! ([`pick`]); a drag orbits instead. A piece of firmware below the floor is picked only where
-//! the floor does not hide it, as from below in fly mode, and is selected in a slot of its own
-//! ([`SelectedFirmware`]), an object independent of the process selection. A terminal or a beam selects its process with itself in [`Focus`], so its own
-//! panel opens (ADR-309). A bus is selected in a slot of its own ([`SelectedBus`], [`bus`]), at the
-//! point on its centreline the click was nearest, where its panel's hairline ends. Each
-//! [`Panel`] keeps its own selection, so the process's and the bus's panels stand open
-//! together (ADR-311, which amends ADR-309's one panel at a time). A click on empty floor
-//! clears every slot; `Esc` while orbiting closes one, the firmware's, then the bus's, then the
-//! process's; a
-//! panel's close button closes its own. The selected process exiting, or the selected bus's
-//! stretch no longer being routed, clears its slot. A press is dropped on any frame the
-//! camera flies or the pointer is over an egui area, so a click never reaches the scene
-//! through a panel or out of fly mode, and `Esc` is left alone while a panel has the
-//! keyboard. Clicks, `Esc`, the panels and the dev socket all go through [`SelectRequest`],
-//! so they share one path.
+//! A left click whose pointer stays within 5 pixels of where it was pressed selects the nearest
+//! tower, terminal end-piece, beam, piece of firmware or bus under the pointer ([`pick`]); a
+//! drag orbits instead. A piece of firmware below the floor is picked only where the floor does
+//! not hide it, as from below in fly mode, and is selected in a slot of its own
+//! ([`SelectedFirmware`]), an object independent of the process selection. A terminal or a beam
+//! selects its process with itself in [`Focus`], so its own panel opens (ADR-309). A bus is
+//! selected in a slot of its own ([`SelectedBus`], [`bus`]), at the point on its centreline the
+//! click was nearest, where its panel's hairline ends. Each [`Panel`] keeps its own selection,
+//! so the process's and the bus's panels stand open together (ADR-311, which amends ADR-309's
+//! one panel at a time). A click on empty floor clears every slot; `Esc` while orbiting closes
+//! one, the firmware's, then the bus's, then the process's; a panel's close button closes its
+//! own. The selected process exiting, or the selected bus's stretch no longer being routed,
+//! clears its slot. A press is dropped on any frame the camera flies or the pointer is over an
+//! egui area, so a click never reaches the scene through a panel or out of fly mode, and `Esc`
+//! is left alone while a panel has the keyboard. Clicks, `Esc`, the panels and the dev socket
+//! all go through [`SelectRequest`], so they share one path.
 //!
 //! The selected tower is outlined by a wireframe box a little larger than the tower. The
 //! outline is one retained gizmo built once; selecting moves and scales it. Retained gizmos

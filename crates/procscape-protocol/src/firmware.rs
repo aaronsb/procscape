@@ -81,11 +81,21 @@ pub struct DeviceFirmware {
     pub version: String,
 }
 
-/// `text` made fit to send: control characters dropped, surrounding blanks trimmed, and cut to
-/// at most [`MAX_TEXT`] bytes at a character boundary.
+/// Whether `c` is an invisible format character: a zero-width space, joiner or mark, a
+/// bidirectional embedding, override or isolate, a word joiner or invisible operator, or a
+/// byte-order mark. Each changes how a label reads without being seen.
+fn is_format(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
+}
+
+/// `text` made fit to send: control and invisible format characters dropped, surrounding
+/// blanks trimmed, and cut to at most [`MAX_TEXT`] bytes at a character boundary.
 #[must_use]
 pub fn clean(text: &str) -> String {
-    let kept: String = text.chars().filter(|c| !c.is_control()).collect();
+    let kept: String = text
+        .chars()
+        .filter(|&c| !c.is_control() && !is_format(c))
+        .collect();
     let trimmed = kept.trim();
     let mut end = trimmed.len().min(MAX_TEXT);
     while !trimmed.is_char_boundary(end) {
@@ -102,6 +112,10 @@ mod tests {
     fn should_drop_control_characters_trim_and_bound_text() {
         assert_eq!(clean("  2.A91\n"), "2.A91");
         assert_eq!(clean("a\u{1b}[31mb\t"), "a[31mb");
+        assert_eq!(
+            clean("2.\u{202E}A91\u{200B}\u{2066}x\u{2069}\u{FEFF}"),
+            "2.A91x"
+        );
         let long = "é".repeat(MAX_TEXT);
         let cut = clean(&long);
         assert!(cut.len() <= MAX_TEXT && cut.chars().all(|c| c == 'é'));

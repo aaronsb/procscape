@@ -3,20 +3,20 @@
 //! collar (ADR-304 decision 10), each piece of firmware's over its tablet on bedrock (ADR-305
 //! §11), and each stratum's name at the corner of the strata frame (ADR-308).
 //!
-//! Labels are drawn in screen space with egui each frame. A process label fades out between
-//! 90 and 140 units from the camera; a tower inside a hull shows its label only within 45,
-//! since the hull's label names it. Hull labels reach farther, and stratum labels never fade,
-//! though one the floor hides from above, or too wide for the view, is not drawn. A terminal
-//! or a collar is labelled within 45 of the camera, and every terminal and the collar of the
+//! Labels are drawn in screen space with egui each frame. A process label fades out between 90
+//! and 140 units from the camera; a tower inside a hull shows its label only within 45, since
+//! the hull's label names it. Hull labels reach farther, and stratum labels never fade, though
+//! one the floor hides from above, or too wide for the view, is not drawn. A terminal or a
+//! collar is labelled within 45 of the camera, and every terminal and the collar of the
 //! selected process at any distance. A piece of firmware is labelled as a tower is, fading
 //! between 90 and 140, the selected piece at any distance, and never where the floor hides it
-//! from above. The selected tower's label is always drawn in full and
-//! placed first, then its terminals' and its collar's. Otherwise process and hull labels are
-//! placed before terminal and collar labels, and the
-//! strata frame's after every other, so the frame never displaces a label; among each, nearer
-//! labels win: a label that would overlap one already placed is skipped, and the same text is
-//! drawn at most once per 120 pixels. The inspector's panel is placed before every label and
-//! no label is drawn over it, the selected tower's included (ADR-309).
+//! from above. The selected tower's label is always drawn in full and placed first, then its
+//! terminals' and its collar's. Otherwise process and hull labels are placed before terminal
+//! and collar labels, and the strata frame's after every other, so the frame never displaces a
+//! label; among each, nearer labels win: a label that would overlap one already placed is
+//! skipped, and the same text is drawn at most once per 120 pixels. The inspector's panel is
+//! placed before every label and no label is drawn over it, the selected tower's included
+//! (ADR-309).
 //!
 //! Text is laid out without a color, so egui's layout cache keeps each galley across frames
 //! while the fade changes; the color and fade are applied when painting.

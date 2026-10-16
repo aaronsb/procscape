@@ -5,14 +5,18 @@
 //! opened; the TPM's `tpm_version_major`; the `microcode` lines of `/proc/cpuinfo`; each DRM
 //! card's `device/vbios_version`; and each NVMe controller's `firmware_rev`. Serial numbers,
 //! UUIDs and asset tags are never read, though an NVMe controller's `serial` is world-readable;
-//! nor is any variable's contents. A host without DMI, EFI, a TPM or any of the devices reads as
-//! having none: nothing here fails the collector.
+//! nor is any variable's contents. A file or directory whose mode would not let every user read
+//! it is refused, whatever this process's privilege: a privileged collector must not send
+//! anything the user could not read without privilege (ADR-401), so the firmware can go out in
+//! every mode, `--conceal` included. A host without DMI, EFI, a TPM or any of the devices reads
+//! as having none: nothing here fails the collector.
 //!
 //! The firmware cannot change while the host runs, short of a firmware update or a hot-plugged
 //! device, so it is read once and sent in every snapshot.
 
 use std::{
-    fs::{self, File},
+    fs::{self, File, ReadDir},
+    os::unix::fs::MetadataExt,
     path::Path,
     time::{Duration, Instant},
 };
@@ -28,6 +32,10 @@ use crate::procfs::read_file;
 const ATTRIBUTE_LIMIT: usize = 4096;
 /// The most bytes read from `/proc/cpuinfo`: about 1.5 KiB a CPU, so room for thousands.
 const CPUINFO_LIMIT: usize = 8 << 20;
+/// The mode bits that let every user read a file.
+const WORLD_READ: u32 = 0o004;
+/// The mode bits that let every user list a directory.
+const WORLD_LIST: u32 = 0o005;
 
 /// What reading the firmware cost, for `--dump`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -74,11 +82,26 @@ struct Reader {
 }
 
 impl Reader {
-    /// The text of a file, cut at `limit` bytes, or `None` when it cannot be read.
+    /// The text of a file, cut at `limit` bytes, or `None` when it cannot be read or not every
+    /// user may read it.
     fn text(&mut self, path: &Path, limit: usize) -> Option<String> {
         self.reads += 1;
-        read_file(File::open(path).ok()?, &mut self.buf, limit).ok()?;
+        let file = File::open(path).ok()?;
+        // Checked on the descriptor read from, so privilege never widens what is sent.
+        if file.metadata().ok()?.mode() & WORLD_READ != WORLD_READ {
+            return None;
+        }
+        read_file(file, &mut self.buf, limit).ok()?;
         Some(String::from_utf8_lossy(&self.buf).into_owned())
+    }
+
+    /// A directory's entries, or `None` when it cannot be listed or not every user may list it.
+    fn listing(&mut self, dir: &Path) -> Option<ReadDir> {
+        self.reads += 1;
+        if fs::metadata(dir).ok()?.mode() & WORLD_LIST != WORLD_LIST {
+            return None;
+        }
+        fs::read_dir(dir).ok()
     }
 
     /// A `/sys` attribute made fit to send, or `None` when it cannot be read or is blank.
@@ -108,8 +131,7 @@ impl Reader {
         if !efi.is_dir() {
             return Efi::Absent;
         }
-        self.reads += 1;
-        let Ok(listing) = fs::read_dir(efi.join("efivars")) else {
+        let Some(listing) = self.listing(&efi.join("efivars")) else {
             return Efi::Unlisted;
         };
         let count = listing.flatten().count();
@@ -147,8 +169,7 @@ impl Reader {
     /// Each device in the class directory `class` named `prefix` and a number, in number
     /// order, whose attribute `attribute` holds a revision; at most [`MAX_DEVICES`].
     fn devices(&mut self, class: &Path, prefix: &str, attribute: &str) -> Vec<DeviceFirmware> {
-        self.reads += 1;
-        let Ok(listing) = fs::read_dir(class) else {
+        let Some(listing) = self.listing(class) else {
             return Vec::new();
         };
         let mut numbered: Vec<(u32, String)> = listing
@@ -202,7 +223,17 @@ mod tests {
         }
 
         fn read(&self) -> Firmware {
-            read_from(&self.0.join("sys"), &self.0.join("proc")).0
+            self.read_counted().0
+        }
+
+        fn read_counted(&self) -> (Firmware, ReadCost) {
+            read_from(&self.0.join("sys"), &self.0.join("proc"))
+        }
+
+        fn mode(&self, path: &str, mode: u32) -> &Self {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(self.0.join(path), fs::Permissions::from_mode(mode)).unwrap();
+            self
         }
     }
 
@@ -252,7 +283,11 @@ mod tests {
         .file("sys/class/nvme/nvme10/firmware_rev", "5B2QGXA7\n")
         .file("sys/class/nvme/nvme2/firmware_rev", "0B2QNXH7  \n")
         .file("sys/class/nvme/nvme2/serial", "SERIAL-NEVER-READ\n");
-        let firmware = tree.read();
+        let (firmware, cost) = tree.read_counted();
+        // Four DMI fields, the EFI listing, the TPM, cpuinfo, the DRM listing and two VBIOS,
+        // the NVMe listing and two revisions: an open of anything else, a serial included,
+        // fails here even if its value were dropped.
+        assert_eq!(cost.reads, 13);
         let device = |name: &str, version: &str| DeviceFirmware {
             name: name.into(),
             version: version.into(),
@@ -314,6 +349,31 @@ mod tests {
             (system.vendor.as_str(), system.version.as_str()),
             ("SeaBIOS", "")
         );
+    }
+
+    #[test]
+    fn should_refuse_what_not_every_user_may_read() {
+        let tree = Tree::new("modes");
+        tree.file("sys/class/dmi/id/bios_vendor", "Vendor\n")
+            .file("sys/class/dmi/id/bios_version", "ROOT-ONLY\n")
+            .mode("sys/class/dmi/id/bios_version", 0o400)
+            .file("sys/firmware/efi/efivars/Boot0000-8be4df61", "")
+            .mode("sys/firmware/efi/efivars", 0o700)
+            .file("sys/class/tpm/tpm0/tpm_version_major", "2\n")
+            .mode("sys/class/tpm/tpm0/tpm_version_major", 0o440)
+            .file("sys/class/nvme/nvme0/firmware_rev", "1.0\n")
+            .mode("sys/class/nvme", 0o750);
+        let firmware = tree.read();
+        let system = firmware.system.unwrap();
+        assert_eq!(
+            (system.vendor.as_str(), system.version.as_str()),
+            ("Vendor", "")
+        );
+        assert_eq!(firmware.efi, Efi::Unlisted);
+        assert_eq!(firmware.tpm, None);
+        assert!(firmware.disks.is_empty());
+        tree.mode("sys/firmware/efi/efivars", 0o755)
+            .mode("sys/class/nvme", 0o755);
     }
 
     #[test]
