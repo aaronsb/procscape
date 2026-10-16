@@ -77,11 +77,12 @@ before=$(stat -c %i -- "$socket" 2>/dev/null || true)
 "$out/release/procscape-collector" "$@" &
 collector=$!
 trap 'rc=$?; kill "$collector" 2>/dev/null || true; wait "$collector" 2>/dev/null || true; exit "$rc"' EXIT
+ready=0
 for _ in $(seq 100); do
     kill -0 "$collector" 2>/dev/null || die "the collector exited before it listened"
     now=$(stat -c %i -- "$socket" 2>/dev/null || true)
-    [[ -S $socket && $now != "$before" ]] && break
+    if [[ -S $socket && $now != "$before" ]]; then ready=1; break; fi
     sleep 0.1
 done
-[[ -S $socket ]] || die "the collector did not listen on $socket within 10 s"
+((ready)) || die "the collector did not listen on $socket within 10 s"
 "$out/release/procscape"
