@@ -15,8 +15,8 @@ concept sheet is written to the figures/ folder beside its record under
 docs/architecture/, named by the record's number (adr-304 to
 viewer/figures/ADR-304-strata.svg, adr-203 to
 collector/figures/ADR-203-file-links.svg; the table in visual_guide/cli.py
-names each file) and is drawn only when named. Run it after changing what the viewer draws, and commit the
-sheets.
+names each file), and is drawn only when named. Run it after changing what a
+sheet draws, and commit the sheets.
 
 --check draws in memory and exits 1 when a sheet on disk is missing or
 differs, when a value mirrored from the viewer's Rust source no longer

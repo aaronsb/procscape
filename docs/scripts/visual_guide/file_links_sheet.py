@@ -2,24 +2,17 @@
 links (open regular files counted per filesystem) and mapped-file links, what travels for each
 object and how often, and whose file links go out in each mode."""
 
-from .values import CAT, DIM, FOOTPRINT, CARD_GAP, CARD_GAP_SHARE, GRID, TEXT
+from .values import CAT, DIM, GRID, TEXT
 from .colour import lit
 from .svg import View, callout, num
 from .model import Tower, sample_map, scene
 from .draw import draw_scene
-from .kit import REF
+from .kit import REF, card_world
 from .solids import hairline, plate, stratum_slab
 from .family import family_sheet, note
 from .catalog_deep import BELOW, DISK, FS, disk_stack, ground_over, spot_of, v_shift
 
 SELECTED = "shell & dev"
-
-
-def card_world(t, card, up=0.5, along=0.5):
-    """A world point on a card's +z face, as kit.card_point gives it on the sheet."""
-    y = t.slot_of(card) + (card.h - min(CARD_GAP, card.h * CARD_GAP_SHARE)) * up
-    h = card.m * FOOTPRINT / 2
-    return (t.x - h + 2 * h * along, y, t.z + h)
 
 
 def above_ground(a, b):
@@ -56,7 +49,7 @@ def links_overview(svg, y):
     ext4 = (9, BELOW + top_b, 12)
     fuse = (20, BELOW + 0.3, 12)
     cards = [c for c in t.cards if any(r == "code" for r, _, _ in c.stripes)][1:4]
-    mapped = [(card_world(t, c, 0.5, 0.3 + 0.2 * i), (-11 + 1.6 * i, btrfs[1], 13.5)) for i, c in enumerate(cards)]
+    mapped = [(card_world(t, c, "z", 0.5, 0.3 + 0.2 * i), (-11 + 1.6 * i, btrfs[1], 13.5)) for i, c in enumerate(cards)]
     ground_over(v, -18, -10, 24, 0.5, 0.0)
     colour = CAT[SELECTED]
     for target in (btrfs, ext4, fuse):
@@ -85,8 +78,8 @@ def links_overview(svg, y):
     callout(svg, v.p(*spot_of(ts[1])), (980, y + 268), ["not selected: its counts travel too, so a",
                                                    "filesystem's panel lists who holds files on it;",
                                                    "no lines are drawn"])
-    note(svg, 980, y + 340, ["Files on mounts the collector cannot see (memfds,",
-                             "other mount namespaces) count as elsewhere:",
+    note(svg, 980, y + 340, ["Files on filesystems the collector does not send",
+                             "(memfds, a sandbox's own tmpfs) count as elsewhere:",
                              "a number in the panel, no line."], 11)
     note(svg, 40, y + 484, ["Heights compressed: the storage slab is 72 below the ground. No path, inode or label "
                             "of a file travels."], 11)
@@ -98,14 +91,14 @@ WIRE = [
      "start; when /proc/partitions changes", "150 µs; check 3 µs", "~22, +12 a partition"),
     ("Filesystem", "/proc/self/mountinfo, one per superblock; pseudo types not sent",
      "start; when poll says it changed", "79 µs; poll 0.1 µs", "~40 + mount points"),
-    ("Usage", "statfs of local, memory and overlay only, mount id checked",
-     "each scan", "7 µs for 20", "~15"),
+    ("Usage", "statfs of local and memory only, walked mount by mount",
+     "each scan", "84 µs for 17", "~15"),
     ("Swap area", "/proc/swaps; on its partition or its file's filesystem",
      "each scan", "1 µs", "~16"),
     ("Disk I/O", "/proc/diskstats: sectors read, written, ms busy",
      "each tick", "10 µs", "~20 a moving disk"),
-    ("File links", "the scan's own statx, with STATX_MNT_ID added",
-     "each scan, every process", "none measured", "~5 a link"),
+    ("File links", "the scan's statx + STATX_MNT_ID; a sandbox's mountinfo",
+     "each scan, every process", "none; 118 µs a table", "~5 a link"),
 ]
 COLUMNS = (40, 170, 650, 920, 1110)
 
@@ -152,7 +145,8 @@ def exposure_row(svg, y):
     note(svg, 980, y + 96, ["File counts follow ADR-202's rule: a run", "sees what its privilege sees, and",
                             "--conceal narrows it to the user's own.", "",
                             "Disks, filesystems, mount points, swap", "and disk I/O go out in every mode:",
-                            "every local user can read them."], 12, TEXT)
+                            "every local user can read them. Under", "--conceal, usage of a filesystem the user",
+                            "could not reach is withheld."], 12, TEXT)
 
 
 def icon_link(svg, x, y):

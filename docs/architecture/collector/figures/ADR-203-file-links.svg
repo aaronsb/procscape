@@ -502,8 +502,8 @@
 <text x="980" y="352" font-size="12" fill="#d8dee6">not selected: its counts travel too, so a</text>
 <text x="980" y="367.6" font-size="12" fill="#d8dee6">filesystem's panel lists who holds files on it;</text>
 <text x="980" y="383.2" font-size="12" fill="#d8dee6">no lines are drawn</text>
-<text x="980" y="424" font-size="11" fill="#8a9aa8">Files on mounts the collector cannot see (memfds,</text>
-<text x="980" y="439.4" font-size="11" fill="#8a9aa8">other mount namespaces) count as elsewhere:</text>
+<text x="980" y="424" font-size="11" fill="#8a9aa8">Files on filesystems the collector does not send</text>
+<text x="980" y="439.4" font-size="11" fill="#8a9aa8">(memfds, a sandbox's own tmpfs) count as elsewhere:</text>
 <text x="980" y="454.8" font-size="11" fill="#8a9aa8">a number in the panel, no line.</text>
 <text x="40" y="568" font-size="11" fill="#8a9aa8">Heights compressed: the storage slab is 72 below the ground. No path, inode or label of a file travels.</text>
 <rect x="16" y="596" width="1408" height="300" rx="6" fill="#06121a" stroke="#1c3c4c"/>
@@ -526,9 +526,9 @@
 <text x="920" y="726" font-size="12" fill="#d8dee6">79 µs; poll 0.1 µs</text>
 <text x="1110" y="726" font-size="12" fill="#d8dee6">~40 + mount points</text>
 <text x="40" y="752" font-size="12" fill="#d8dee6" font-weight="bold">Usage</text>
-<text x="170" y="752" font-size="12" fill="#d8dee6">statfs of local, memory and overlay only, mount id checked</text>
+<text x="170" y="752" font-size="12" fill="#d8dee6">statfs of local and memory only, walked mount by mount</text>
 <text x="650" y="752" font-size="12" fill="#d8dee6">each scan</text>
-<text x="920" y="752" font-size="12" fill="#d8dee6">7 µs for 20</text>
+<text x="920" y="752" font-size="12" fill="#d8dee6">84 µs for 17</text>
 <text x="1110" y="752" font-size="12" fill="#d8dee6">~15</text>
 <text x="40" y="778" font-size="12" fill="#d8dee6" font-weight="bold">Swap area</text>
 <text x="170" y="778" font-size="12" fill="#d8dee6">/proc/swaps; on its partition or its file's filesystem</text>
@@ -541,9 +541,9 @@
 <text x="920" y="804" font-size="12" fill="#d8dee6">10 µs</text>
 <text x="1110" y="804" font-size="12" fill="#d8dee6">~20 a moving disk</text>
 <text x="40" y="830" font-size="12" fill="#d8dee6" font-weight="bold">File links</text>
-<text x="170" y="830" font-size="12" fill="#d8dee6">the scan's own statx, with STATX_MNT_ID added</text>
+<text x="170" y="830" font-size="12" fill="#d8dee6">the scan's statx + STATX_MNT_ID; a sandbox's mountinfo</text>
 <text x="650" y="830" font-size="12" fill="#d8dee6">each scan, every process</text>
-<text x="920" y="830" font-size="12" fill="#d8dee6">none measured</text>
+<text x="920" y="830" font-size="12" fill="#d8dee6">none; 118 µs a table</text>
 <text x="1110" y="830" font-size="12" fill="#d8dee6">~5 a link</text>
 <text x="40" y="866" font-size="11" fill="#8a9aa8">Measured unprivileged on the reference desktop: 4 NVMe disks, 58 mounts on 28 data filesystems, 268 readable processes holding 4,956 regular files.</text>
 <text x="40" y="881.4" font-size="11" fill="#8a9aa8">A snapshot gains about 4 KB; a tick's delta at most about 100 bytes.</text>
@@ -586,7 +586,9 @@
 <text x="980" y="1054.4" font-size="12" fill="#d8dee6"></text>
 <text x="980" y="1071.2" font-size="12" fill="#d8dee6">Disks, filesystems, mount points, swap</text>
 <text x="980" y="1088" font-size="12" fill="#d8dee6">and disk I/O go out in every mode:</text>
-<text x="980" y="1104.8" font-size="12" fill="#d8dee6">every local user can read them.</text>
+<text x="980" y="1104.8" font-size="12" fill="#d8dee6">every local user can read them. Under</text>
+<text x="980" y="1121.6" font-size="12" fill="#d8dee6">--conceal, usage of a filesystem the user</text>
+<text x="980" y="1138.4" font-size="12" fill="#d8dee6">could not reach is withheld.</text>
 <rect x="16" y="1220" width="1408" height="70" rx="6" fill="#06121a" stroke="#1c3c4c"/>
 <text x="30" y="1242" font-size="14" fill="#d8dee6" font-weight="bold">Legend rows this family adds</text>
 <rect x="42" y="1264" width="4" height="4" fill="#7ee07e"/><line x1="44" y1="1266" x2="58" y2="1274" stroke="#7ee07e" stroke-width="1.3"/>
