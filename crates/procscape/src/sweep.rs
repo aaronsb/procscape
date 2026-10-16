@@ -642,6 +642,46 @@ mod tests {
     }
 
     #[test]
+    fn should_scale_a_beams_cross_section_and_keep_its_riser_facing_z() {
+        // A beam's centreline: out of a face along +z, along x, into its spot along +z, up.
+        let points = [
+            Vec3::new(1.5, 4.0, 1.3),
+            Vec3::new(1.5, 4.0, 4.95),
+            Vec3::new(-4.4, 4.0, 4.95),
+            Vec3::new(-4.4, 4.0, 5.65),
+            Vec3::new(-4.4, 20.0, 5.65),
+        ];
+        let mut mesh = MeshData::default();
+        mesh.sweep_scaled(&points, &[1; 4], &[], 2.0);
+        // Above the climb's bend, the riser's cross-section: width along x, thickness along z.
+        let riser: Vec<Vec3> = mesh
+            .positions
+            .iter()
+            .map(|p| Vec3::from_array(*p))
+            .filter(|p| p.y > 5.0)
+            .collect();
+        assert!(!riser.is_empty());
+        let (lo, hi) = riser.iter().fold(
+            (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+            |(lo, hi), p| (lo.min(*p), hi.max(*p)),
+        );
+        assert!(((hi.x - lo.x) - 0.6).abs() < 1e-4, "x-span {}", hi.x - lo.x);
+        assert!(((hi.z - lo.z) - 0.2).abs() < 1e-4, "z-span {}", hi.z - lo.z);
+        // The distance along is in the band's own width, so twice as wide is half as far.
+        let at = |scale| {
+            samples_scaled(&points, &[1; 4], &[], scale)
+                .last()
+                .map_or(0.0, |s| s.along)
+        };
+        assert!(
+            (at(2.0) * 2.0 - at(1.0)).abs() < 1e-3,
+            "{} {}",
+            at(2.0),
+            at(1.0)
+        );
+    }
+
+    #[test]
     fn should_share_a_short_leg_between_the_corners_at_its_ends() {
         let points = [
             Vec3::ZERO,
