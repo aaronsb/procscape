@@ -571,6 +571,8 @@ impl State {
             processes,
             relations: self.table.relations(),
             ends: self.table.ends(),
+            endpoints: Vec::new(),
+            bridges: Vec::new(),
         }
     }
 }
