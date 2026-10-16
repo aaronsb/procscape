@@ -22,7 +22,8 @@ mod hops;
 mod lanes;
 mod levels;
 #[cfg(test)]
-pub use levels::{GRADES, MAX_LEVELS};
+pub use levels::GRADES;
+pub use levels::{LEVEL_PITCH, MAX_LEVELS};
 mod ports;
 mod trunks;
 mod turns;
