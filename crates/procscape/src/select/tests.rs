@@ -823,6 +823,7 @@ fn routed(mut lines: Vec<BusLine>) -> (Vec<BusLine>, Vec<crate::routes::Strand>)
                 candidate: line.candidate,
                 group: line.group,
                 relation: i,
+                level: 0,
             }
         })
         .collect();

@@ -71,7 +71,18 @@ fn should_key_each_line_by_the_relation_its_strand_draws() {
         relation(2, 1, Kind::Pipe),
         relation(1, 2, Kind::Shared),
     ];
-    let lines = build(&routes::route(&towers, &relations, TRUNK_AT), &relations);
+    let lines = build(
+        &routes::route(
+            &towers,
+            &relations,
+            routes::Style {
+                trunk_at: TRUNK_AT,
+                bundling: routes::BUNDLING,
+                ..routes::Style::default()
+            },
+        ),
+        &relations,
+    );
     let keys: Vec<BusKey> = lines.iter().map(|l| l.key).collect();
     assert_eq!(keys, [BusKey::of(&relations[2]), BusKey::of(&relations[3])]);
     assert_eq!(keys[0].a, id(2), "a pipe's key keeps its writer first");
@@ -154,7 +165,18 @@ fn demo_lines(trunk_at: usize) -> Vec<BusLine> {
         })
         .collect();
     let relations = demo::relations(&nodes);
-    build(&routes::route(&ends, &relations, trunk_at), &relations)
+    build(
+        &routes::route(
+            &ends,
+            &relations,
+            routes::Style {
+                trunk_at,
+                bundling: routes::BUNDLING,
+                ..routes::Style::default()
+            },
+        ),
+        &relations,
+    )
 }
 
 #[test]

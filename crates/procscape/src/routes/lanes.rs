@@ -46,16 +46,20 @@ pub(super) struct Stretch {
     pub(super) travel: f32,
     /// Whether it comes in from the tray's high side (larger x or z across it).
     pub(super) from_high: bool,
+    /// The floors it runs on, lowest and highest: one floor, or for a row whose route
+    /// climbs, every floor its riser passes and the one it lands on.
+    pub(super) floors: (u32, u32),
 }
 
 impl Stretch {
-    /// From `entry` to `exit` along a tray, coming in from its high side or not.
+    /// From `entry` to `exit` along a tray, coming in from its high side or not, on
+    /// `floors`.
     pub(super) fn new(
         (route, leg): Leg,
         group: Group,
-        entry: f32,
-        exit: f32,
+        (entry, exit): (f32, f32),
         from_high: bool,
+        floors: (u32, u32),
     ) -> Self {
         Self {
             route,
@@ -66,12 +70,14 @@ impl Stretch {
             entry,
             travel: if exit + EPS < entry { -1.0 } else { 1.0 },
             from_high,
+            floors,
         }
     }
 }
 
+/// Whether two stretches would lie over one another: along the tray, on a floor they share.
 pub(super) fn overlaps(a: &Stretch, b: &Stretch) -> bool {
-    a.lo <= b.hi + EPS && b.lo <= a.hi + EPS
+    a.lo <= b.hi + EPS && b.lo <= a.hi + EPS && a.floors.0 <= b.floors.1 && b.floors.0 <= a.floors.1
 }
 
 /// The most routes of `stretches` over any one point: two legs of one route count once.
@@ -127,6 +133,7 @@ pub(super) fn slots(lane: &[Stretch]) -> (Vec<(Leg, usize)>, usize) {
 }
 
 /// Where each route runs across one tray: its offset from the tray's line.
+#[derive(Clone)]
 pub(super) struct Lanes {
     pub(super) offset_of: HashMap<Leg, f32>,
     /// The tray's width across all its lanes.
@@ -137,9 +144,16 @@ pub(super) struct Lanes {
 /// group on an overlapping stretch, else the first lane free over its whole stretch, and
 /// never a lane where another group overlaps it. A lane
 /// whose busiest point reaches `trunk_at` is one trunk; any other lays its buses side by
-/// side in slots.
+/// side in slots. Stretches are taken in a total order (group, start, route, leg), so the
+/// lanes never depend on the order they were gathered in.
 pub(super) fn assign(stretches: &mut [Stretch], trunk_at: usize) -> Lanes {
-    stretches.sort_by(|a, b| a.group.cmp(&b.group).then(a.lo.total_cmp(&b.lo)));
+    stretches.sort_by(|a, b| {
+        a.group
+            .cmp(&b.group)
+            .then(a.lo.total_cmp(&b.lo))
+            .then(a.route.cmp(&b.route))
+            .then(a.leg.cmp(&b.leg))
+    });
     let mut lanes: Vec<Vec<Stretch>> = Vec::new();
     for s in stretches.iter() {
         let clear =

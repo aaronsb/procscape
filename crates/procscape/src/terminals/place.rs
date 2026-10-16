@@ -10,7 +10,9 @@ use bevy::prelude::*;
 use procscape_layout::FLOOR_HEIGHT;
 
 use super::{Shape, Terminal, scale};
-use crate::routes::{BAND_WIDTH, Kind, LIFT, Routing, width_of};
+use crate::routes::{
+    BAND_WIDTH, Kind, LEVEL_PITCH, LIFT, MAX_LEVELS, Routing, TRUNK_HEIGHT, width_of,
+};
 
 /// How far a stub reaches out of the face before it bends down (ADR-301's port stub).
 const STUB: f32 = 0.4;
@@ -71,8 +73,11 @@ struct Rect3 {
 
 /// The side of an obstacle grid cell.
 const CELL: f32 = 2.0;
-/// How high above its floor a band still counts as on it: humps rise less than this.
-const ON_FLOOR: f32 = 1.0;
+/// How high above its floor a band still counts as on it: the top of the flight-level stack
+/// (ADR-314 §2) and a trunk's thickness, about 3.85, well under a floor's height. Humps rise
+/// far less.
+#[allow(clippy::cast_precision_loss)]
+const ON_FLOOR: f32 = LIFT + (MAX_LEVELS - 1) as f32 * LEVEL_PITCH + TRUNK_HEIGHT;
 
 #[allow(clippy::cast_possible_truncation)]
 fn cell(v: f32) -> i32 {
@@ -347,6 +352,30 @@ mod tests {
         let mut aside = Obstacles::default();
         aside.add(0, Vec2::new(3.0, -1.0), Vec2::new(3.3, 6.0));
         assert!(!place(face(), 0, &[&one], &aside)[0].against_face);
+    }
+
+    #[test]
+    fn should_keep_clear_of_a_bus_cruising_at_a_flight_level() {
+        // A bus along x at level 4, 2.15 above the floor, 1.6 out from the face.
+        let y = LIFT + 4.0 * LEVEL_PITCH;
+        let routing = Routing {
+            strands: vec![crate::routes::Strand {
+                points: vec![Vec3::new(-10.0, y, 3.15), Vec3::new(10.0, y, 3.15)],
+                counts: vec![1],
+                radii: Vec::new(),
+                reversed: false,
+                candidate: false,
+                group: (Kind::Unix, 0),
+                relation: 0,
+                level: 4,
+            }],
+            ..Routing::default()
+        };
+        let one = terminal(Class::Unpaired, 1, vec![Some(Kind::Pipe)]);
+        let placed = &place(face(), 0, &[&one], &Obstacles::new(&routing))[0];
+        // The box's far side stops GAP short of the band's near edge at 3.0.
+        let far = placed.base.z + placed.size.z * 0.5;
+        assert!((far - 2.9).abs() < 1e-4, "{far}");
     }
 
     #[test]

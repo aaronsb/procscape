@@ -10,7 +10,7 @@
 //! | Request | Reply |
 //! |---|---|
 //! | `ping` | `{"ok":true}` |
-//! | `state` | pid, frame, fps, tower count, feed steps still queued (a pid selected while its tower is queued selects nothing: wait for `queued` to reach 0), entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the selected piece of firmware's name and each piece drawn with the centre of its top, the cores (CPUs drawn, core lines, the selected CPU), the last routing pass (relations given, routed, milliseconds, passes run), what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds), and the sky (the deck's height, endpoints drawn, and each cloud's key, squares and oldest square's centre) |
+//! | `state` | pid, frame, fps, tower count, feed steps still queued (a pid selected while its tower is queued selects nothing: wait for `queued` to reach 0), entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the selected piece of firmware's name and each piece drawn with the centre of its top, the cores (CPUs drawn, core lines, the selected CPU), the last routing pass (relations given, routed, milliseconds, its latency from the change it answers, whether a pass is pending, passes run, passes skipped as unchanged, the longest main-thread frame routing took since the last `state`), what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds), and the sky (the deck's height, endpoints drawn, and each cloud's key, squares and oldest square's centre) |
 //! | `timings` or `timings reset` | the frame intervals since the viewer started or the last reset: frames, mean, median, 99th percentile and longest in milliseconds, how many took over 33 and over 100 ms, and the eight longest with their frame numbers; `reset` empties the record |
 //! | `wait <frames>` | sent once that many more frames have run |
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
@@ -22,6 +22,11 @@
 //! | `sky [deck <height above the horizon>\|square <grid cells>]` | sets the sky deck's height above the horizon (above 0, at most 2,000) or a cloud square's side in floor-grid cells (1 to 8), laying the clouds out again at a new size, and replies with the scale in force; the defaults are ADR-304's 36 and one cell |
 //! | `filter [<text>]` | narrows the bus panel's list to the buses whose text holds that text, ignoring case, or with none shows them all; a new bus selection clears it, so `wait` a frame after `select` or `click` first |
 //! | `rearrange` | asks the collector link for a fresh layout |
+//! | `trunks <n>` or `trunks off` | sets the bus trunk threshold, or turns trunks off |
+//! | `bundling on` or `bundling off` | routes long buses along desire paths, or every bus in the fixed shape |
+//! | `levels off`, `levels auto` or `levels on` | keeps buses on the tray plane humping where they cross, cruises them at flight levels only on busy floors (the default), or on every floor |
+//! | `background on` or `background off` | routes off the main thread, or on it with the frame waiting, to compare frame times |
+//! | `routes <absolute path>` | writes what routing is given (every tower's endpoint and every relation) as text, for measuring routing offline |
 //! | `quit` | exits the viewer |
 //!
 //! A screenshot may be written anywhere this user can write; the socket admits only this user.
@@ -53,19 +58,22 @@ use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
-use procscape_protocol::local_socket::{self, Bound};
+use procscape_protocol::{
+    ProcessId,
+    local_socket::{self, Bound},
+};
 
 use crate::{
     ViewTarget,
     beams::DrawnBeams,
-    buses::{BusStyle, RouteStats, lines::BusLines},
+    buses::{self, BusStyle, Relations, RouteStats, RoutingJob, lines::BusLines},
     camera::{FLY_PITCH_LIMIT, FlyCamera, FlyRequest, OrbitCamera, apply_orbit},
     cores::{Cores, DrawnCores},
     firmware::{DrawnFirmware, Piece, SelectedFirmware},
     inspector::BusFilter,
     link::{Link, LinkCommand, LinkStatus},
     peer::{Closer, DevGate},
-    routes::Kind,
+    routes::{self, Endpoint, Kind, Relation},
     select::{SelectRequest, Selected, SelectedBus, SelectedCore, SkyPick, bus_between},
     sky::{CloudKey, DrawnSky, SkyScale},
     storage::{DrawnStorage, SelectedStorage, StorageKey, StorageScene},
@@ -411,14 +419,94 @@ fn json_string(s: &str) -> String {
     out
 }
 
-/// Sets the bus trunk threshold from `trunks <n>` or `trunks off`.
-fn set_trunks(args: &str, buses: &mut BusStyle) -> String {
-    match parse_trunks(args) {
-        Ok(at) => {
-            buses.trunk_at = at;
+/// Sets how buses are drawn: the trunk threshold from `trunks <n>` or `trunks off`, or
+/// desire paths from `bundling on` or `bundling off`, or flight levels from `levels off`,
+/// `levels auto` or `levels on`.
+fn set_style(verb: &str, args: &str, buses: &mut BusStyle) -> String {
+    let style = &mut buses.0;
+    match (verb, args) {
+        ("bundling", "on" | "off") => {
+            style.bundling = args == "on";
             ok_reply()
         }
-        Err(e) => error_reply(&e),
+        ("levels", _) => match routes::Levels::ALL.into_iter().find(|l| l.label() == args) {
+            Some(levels) => {
+                style.levels = levels;
+                ok_reply()
+            }
+            None => error_reply("usage: levels off | auto | on"),
+        },
+        ("bundling", _) => error_reply("usage: bundling on | off"),
+        _ => match parse_trunks(args) {
+            Ok(at) => {
+                style.trunk_at = at;
+                ok_reply()
+            }
+            Err(e) => error_reply(&e),
+        },
+    }
+}
+
+/// What routing is given, one line each: `tower <pid> <start ticks> <x> <z> <floor> <half>
+/// <top> <category>` and `relation <a pid> <a ticks> <b pid> <b ticks> <kind> <candidate>`,
+/// the kind as its place in [`Kind::ALL`].
+fn routes_text(ends: &HashMap<ProcessId, Endpoint>, relations: &[Relation]) -> String {
+    let mut out = String::new();
+    let mut ids: Vec<&ProcessId> = ends.keys().collect();
+    ids.sort();
+    for id in ids {
+        let e = &ends[id];
+        let _ = writeln!(
+            out,
+            "tower {} {} {} {} {} {} {} {}",
+            id.pid, id.start_ticks, e.at.x, e.at.z, e.floor, e.half, e.top, e.category
+        );
+    }
+    for r in relations {
+        let kind = Kind::ALL.iter().position(|k| *k == r.kind).unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "relation {} {} {} {} {kind} {}",
+            r.a.pid,
+            r.a.start_ticks,
+            r.b.pid,
+            r.b.start_ticks,
+            u8::from(r.candidate)
+        );
+    }
+    out
+}
+
+/// Writes what routing is given to `path` (see [`routes_text`]).
+fn write_routes(
+    path: &str,
+    towers: &Query<(&Tower, &Transform)>,
+    relations: &[Relation],
+) -> String {
+    if !Path::new(path).is_absolute() {
+        return error_reply("routes path must be absolute");
+    }
+    let ends = buses::endpoints(towers.iter().map(|(t, _)| t));
+    match std::fs::write(path, routes_text(&ends, relations)) {
+        Ok(()) => format!(
+            r#"{{"ok":true,"path":{},"towers":{},"relations":{}}}"#,
+            json_string(path),
+            ends.len(),
+            relations.len()
+        ),
+        Err(e) => error_reply(&format!("routes not written: {e}")),
+    }
+}
+
+/// Routes off the main thread from `background on`, or on it, the frame waiting for each
+/// pass, from `background off`.
+fn set_background(args: &str, job: &mut RoutingJob) -> String {
+    match args {
+        "on" | "off" => {
+            job.inline = args == "off";
+            ok_reply()
+        }
+        _ => error_reply("usage: background on | off"),
     }
 }
 
@@ -538,11 +626,15 @@ fn camera_json((o, t, fly): (&OrbitCamera, &Transform, Option<&FlyCamera>)) -> S
 /// `terminals` members of a JSON object.
 fn drawing_json(r: &RouteStats, t: &TerminalStats) -> String {
     format!(
-        r#""routing":{{"relations":{},"routed":{},"ms":{:.1},"passes":{}}},"terminals":{{"runs":{},"obstacles":{},"rows":{},"meshes":{},"spawned":{},"ms":{:.1}}}"#,
+        r#""routing":{{"relations":{},"routed":{},"ms":{:.1},"latency_ms":{:.1},"pending":{},"passes":{},"skipped":{},"frame_ms_max":{:.1}}},"terminals":{{"runs":{},"obstacles":{},"rows":{},"meshes":{},"spawned":{},"ms":{:.1}}}"#,
         r.relations,
         r.routed,
         r.ms,
+        r.latency_ms,
+        r.pending,
         r.passes,
+        r.skipped,
+        r.frame_ms_max,
         t.runs,
         t.obstacles,
         t.rows,
@@ -856,7 +948,7 @@ fn capture(
 /// cost, the terminals, beams and firmware as drawn, every bus's centreline, the storage
 /// stratum, and the cores as drawn and fed with the selected one.
 type Drawing<'w> = (
-    Res<'w, RouteStats>,
+    ResMut<'w, RouteStats>,
     Res<'w, TerminalStats>,
     Res<'w, DrawnTerminals>,
     Res<'w, DrawnBeams>,
@@ -930,12 +1022,15 @@ fn cores_json(drawn: &DrawnCores, cores: &Cores, selected: SelectedCore) -> Stri
 }
 
 /// What the socket sets and reads beside the scene: the buses' style, the sky's scale, the
-/// frame clock and the feed's backlog.
+/// frame clock, the feed's backlog, and routing's relations and job (for `routes` and
+/// `background`).
 type Settings<'w> = (
     ResMut<'w, BusStyle>,
     ResMut<'w, SkyScale>,
     ResMut<'w, FrameTimes>,
     Res<'w, Backlog>,
+    Res<'w, Relations>,
+    ResMut<'w, RoutingJob>,
 );
 
 /// Every slot's selection, and the bus panel's filter.
@@ -963,9 +1058,9 @@ fn handle_requests(
     mut fly: MessageWriter<FlyRequest>,
     mut select: MessageWriter<SelectRequest>,
     (selected, selected_bus, mut filter, selected_firmware, selected_storage): Selections,
-    (mut buses, mut scale, mut times, backlog): Settings,
+    (mut buses, mut scale, mut times, backlog, relations, mut job): Settings,
     (
-        routing,
+        mut routing,
         terminals,
         drawn,
         beams,
@@ -985,7 +1080,9 @@ fn handle_requests(
         let args = args.trim();
         let response = match (verb, args) {
             ("ping", "") => Some(ok_reply()),
-            ("trunks", n) => Some(set_trunks(n, &mut buses)),
+            ("trunks" | "bundling" | "levels", args) => Some(set_style(verb, args, &mut buses)),
+            ("background", args) => Some(set_background(args, &mut job)),
+            ("routes", path) => Some(write_routes(path, &towers, &relations.0)),
             ("sky", args) => Some(set_sky(args, &mut scale)),
             ("timings", "" | "reset") => Some(times.answer(args)),
             ("state", "") => {
@@ -997,6 +1094,8 @@ fn handle_requests(
                     .single()
                     .map_or_else(|_| "null".to_owned(), camera_json);
                 let (link, drawing) = (link_json(&link), drawing_json(&routing, &terminals));
+                // Each `state` reports the longest routing frame since the one before.
+                routing.frame_ms_max = 0.0;
                 let (selected, bus) = selection_json(&selected, &selected_bus, &filter);
                 let storage = storage_json(*selected_storage, &stratum);
                 let firmware = firmware_json(*selected_firmware, &firmware);
