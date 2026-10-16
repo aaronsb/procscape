@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="2231.0" viewBox="0 0 1000 2231.0" font-family="DejaVu Sans, Verdana, sans-serif">
-<rect width="1000" height="2231.0" fill="#03090e"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="2247.0" viewBox="0 0 1000 2247.0" font-family="DejaVu Sans, Verdana, sans-serif">
+<rect width="1000" height="2247.0" fill="#03090e"/>
 <text x="24" y="36" font-size="22" fill="#d8dee6" font-weight="bold">Strata</text>
 <text x="24" y="60" font-size="13" fill="#8a9aa8">Height orders the landscape from data at rest below to leaving the host above. The frame marks where each stratum stands</text>
 <text x="24" y="78" font-size="13" fill="#8a9aa8">before the viewer draws anything to stand in it; of the six, only the ground holds anything yet (ADR-308).</text>
@@ -1112,8 +1112,8 @@
 <text x="662.1" y="315.8" font-size="14.0" fill="#9aa6b2" text-anchor="middle">horizon · network interfaces · not yet drawn</text>
 <text x="662.1" y="456.2" font-size="14.0" fill="#9aa6b2" text-anchor="middle">ground · processes</text>
 <text x="662.1" y="549.8" font-size="14.0" fill="#9aa6b2" text-anchor="middle">machine · cores, memory, device nodes · not yet drawn</text>
-<text x="662.1" y="643.4" font-size="14.0" fill="#9aa6b2" text-anchor="middle">storage · disks, filesystems · not yet drawn</text>
-<text x="662.1" y="737" font-size="14.0" fill="#9aa6b2" text-anchor="middle">bedrock · firmware, EFI variables, TPM · not yet drawn</text>
+<text x="662.1" y="643.4" font-size="14.0" fill="#9aa6b2" text-anchor="middle">storage · disks, filesystems</text>
+<text x="662.1" y="737" font-size="14.0" fill="#9aa6b2" text-anchor="middle">bedrock · firmware, EFI variables, TPM</text>
 <line x1="522.1" y1="218.7" x2="254" y2="167.8" stroke="#5f7584" stroke-width="1"/>
 <circle cx="522.1" cy="218.7" r="2.2" fill="#5f7584"/>
 <text x="250" y="172" font-size="12" fill="#d8dee6" text-anchor="end">sky: no surface; until clouds</text>
@@ -1139,9 +1139,12 @@
 <text x="250" y="650" font-size="12" fill="#d8dee6" text-anchor="end">near edges</text>
 <line x1="359.5" y1="741.5" x2="254" y2="747.8" stroke="#5f7584" stroke-width="1"/>
 <circle cx="359.5" cy="741.5" r="2.2" fill="#5f7584"/>
-<text x="250" y="752" font-size="12" fill="#d8dee6" text-anchor="end">nothing stands on a plate:</text>
-<text x="250" y="767.6" font-size="12" fill="#d8dee6" text-anchor="end">each stratum's objects are</text>
-<text x="250" y="783.2" font-size="12" fill="#d8dee6" text-anchor="end">not yet drawn</text>
+<text x="250" y="752" font-size="12" fill="#d8dee6" text-anchor="end">bedrock holds the firmware's</text>
+<text x="250" y="767.6" font-size="12" fill="#d8dee6" text-anchor="end">tablets in a row under the</text>
+<text x="250" y="783.2" font-size="12" fill="#d8dee6" text-anchor="end">floor's centre, hidden from</text>
+<text x="250" y="798.8" font-size="12" fill="#d8dee6" text-anchor="end">above (ADR-305 §11); the</text>
+<text x="250" y="814.4" font-size="12" fill="#d8dee6" text-anchor="end">machine's and storage's</text>
+<text x="250" y="830" font-size="12" fill="#d8dee6" text-anchor="end">objects are not yet drawn</text>
 <rect x="16" y="874" width="968" height="430" rx="6" fill="#06121a" stroke="#1c3c4c"/>
 <text x="30" y="896" font-size="14" fill="#d8dee6" font-weight="bold">Heights in floor pitches</text>
 <text x="30" y="915" font-size="12" fill="#8a9aa8">Levels from the floor pitch, 18, and the highest floor F. The dashed brackets are the ground's band, and the deck's line marks a</text>
@@ -1259,8 +1262,8 @@
 <path d="M250,1754L208.4,1778 M260.4,1760L218.8,1784 M270.8,1766L229.2,1790 M281.2,1772L239.6,1796 M291.6,1778L250,1802 M244.8,1751L296.8,1781 M234.4,1757L286.4,1787 M224,1763L276,1793 M213.6,1769L265.6,1799 M203.2,1775L255.2,1805" fill="none" stroke="#1c3c4c" stroke-width="0.6"/>
 <text x="296.8" y="1777.1" font-size="14.0" fill="#9aa6b2" text-anchor="middle">ground · processes</text>
 <text x="296.8" y="1831.1" font-size="14.0" fill="#9aa6b2" text-anchor="middle">machine · cores, memory, device nodes · not yet drawn</text>
-<text x="296.8" y="1885.1" font-size="14.0" fill="#9aa6b2" text-anchor="middle">storage · disks, filesystems · not yet drawn</text>
-<text x="296.8" y="1939.1" font-size="14.0" fill="#9aa6b2" text-anchor="middle">bedrock · firmware, EFI variables, TPM · not yet drawn</text>
+<text x="296.8" y="1885.1" font-size="14.0" fill="#9aa6b2" text-anchor="middle">storage · disks, filesystems</text>
+<text x="296.8" y="1939.1" font-size="14.0" fill="#9aa6b2" text-anchor="middle">bedrock · firmware, EFI variables, TPM</text>
 <text x="250" y="2023" font-size="12" fill="#8a9aa8" text-anchor="middle">from above: the floor stays opaque; the plates show past its near edges</text>
 <path d="M714.8,1995L673.2,1971 M725.2,1989L683.6,1965 M735.6,1983L694,1959 M746,1977L704.4,1953 M756.4,1971L714.8,1947 M766.8,1965L725.2,1941 M714.8,1995L766.8,1965 M704.4,1989L756.4,1959 M694,1983L746,1953 M683.6,1977L735.6,1947 M673.2,1971L725.2,1941" fill="none" stroke="#1c3c4c" stroke-width="0.6"/>
 <polygon points="714.8,1941 766.8,1911 725.2,1887 673.2,1917" fill="#9aa6b2" fill-opacity="0.153"/>
@@ -1270,10 +1273,10 @@
 <polygon points="714.8,1833 766.8,1803 725.2,1779 673.2,1809" fill="#9aa6b2" fill-opacity="0.153"/>
 <polyline points="714.8,1833 766.8,1803 725.2,1779 673.2,1809 714.8,1833" fill="none" stroke="#1c3c4c" stroke-width="1.2" stroke-linejoin="round"/>
 <text x="766.8" y="1908" font-size="14.0" fill="#9aa6b2" text-anchor="middle">machine · cores, memory, device nodes · not yet drawn</text>
-<text x="766.8" y="1854" font-size="14.0" fill="#9aa6b2" text-anchor="middle">storage · disks, filesystems · not yet drawn</text>
-<text x="766.8" y="1800" font-size="14.0" fill="#9aa6b2" text-anchor="middle">bedrock · firmware, EFI variables, TPM · not yet drawn</text>
+<text x="766.8" y="1854" font-size="14.0" fill="#9aa6b2" text-anchor="middle">storage · disks, filesystems</text>
+<text x="766.8" y="1800" font-size="14.0" fill="#9aa6b2" text-anchor="middle">bedrock · firmware, EFI variables, TPM</text>
 <text x="720" y="2023" font-size="12" fill="#8a9aa8" text-anchor="middle">from below, in fly mode: only the floor's grid is drawn; the plates read as sheets</text>
-<rect x="16" y="2055" width="968" height="160.0" rx="6" fill="#06121a" stroke="#1c3c4c"/>
+<rect x="16" y="2055" width="968" height="176.0" rx="6" fill="#06121a" stroke="#1c3c4c"/>
 <text x="30" y="2077" font-size="14" fill="#d8dee6" font-weight="bold">In the legend: Strata</text>
 <rect x="34.8" y="2095.8" width="14.4" height="14.4" fill="none" stroke="#1c3c4c" stroke-width="1.6"/>
 <text x="62.8" y="2109.4" font-size="17.6" fill="#666666">sky</text>
@@ -1283,11 +1286,12 @@
 <text x="62.8" y="2157.4" font-size="17.6" fill="#d8dee6">ground</text>
 <rect x="346.8" y="2095.8" width="14.4" height="14.4" fill="none" stroke="#1c3c4c" stroke-width="1.6"/>
 <text x="374.8" y="2109.4" font-size="17.6" fill="#666666">machine</text>
-<rect x="346.8" y="2119.8" width="14.4" height="14.4" fill="none" stroke="#1c3c4c" stroke-width="1.6"/>
-<text x="374.8" y="2133.4" font-size="17.6" fill="#666666">storage</text>
-<rect x="346.8" y="2143.8" width="14.4" height="14.4" fill="none" stroke="#1c3c4c" stroke-width="1.6"/>
-<text x="374.8" y="2157.4" font-size="17.6" fill="#666666">bedrock</text>
+<rect x="346.8" y="2119.8" width="14.4" height="14.4" fill="#020609" stroke="#1c3c4c" stroke-width="1.6"/>
+<text x="374.8" y="2133.4" font-size="17.6" fill="#d8dee6">storage</text>
+<rect x="346.8" y="2143.8" width="14.4" height="14.4" fill="#020609" stroke="#1c3c4c" stroke-width="1.6"/>
+<text x="374.8" y="2157.4" font-size="17.6" fill="#d8dee6">bedrock</text>
 <text x="658" y="2107.8" font-size="16.0" fill="#666666" font-style="italic">dimmed: not yet drawn</text>
 <text x="34" y="2179" font-size="12" fill="#8a9aa8">Under the categories, top to bottom, outlined in grid colour as the scene outlines each level; a stratum not yet drawn is dimmed</text>
-<text x="34" y="2195" font-size="12" fill="#8a9aa8">beside an empty swatch, and the ground's is filled in the floor's colour. What each will hold is on its label in the scene.</text>
+<text x="34" y="2195" font-size="12" fill="#8a9aa8">beside an empty swatch, and the ground's and bedrock's are filled in the floor's colour. What each holds is on its label in the</text>
+<text x="34" y="2211" font-size="12" fill="#8a9aa8">scene.</text>
 </svg>

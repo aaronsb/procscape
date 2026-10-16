@@ -1,6 +1,7 @@
 //! The legend (SPEC §6, §9, §15): category swatches, the memory role colors and marks, the
-//! bus kinds, the terminals (ADR-303), and the strata (ADR-308), in a small translucent panel at
-//! the bottom left.
+//! bus kinds, the terminals (ADR-303), the strata (ADR-308), the machine's cores and core lines
+//! (ADR-305 §8), the storage stratum's objects and links (ADR-305 §10) and the firmware on
+//! bedrock (ADR-305 §11), in a small translucent panel at the bottom left.
 //!
 //! Off-host connections rise as beams (ADR-304 decision 6, which replaces ADR-303's edge
 //! gateway): the Terminals group's last row shows a beam's icon and counts them across the
@@ -13,7 +14,7 @@ use procscape_protocol::classify::Role;
 use crate::{
     buses,
     cards::Mark,
-    category,
+    category, cores,
     faceted::Pattern,
     palette,
     routes::Kind,
@@ -192,19 +193,21 @@ pub(crate) fn terminal_row(ui: &mut egui::Ui, class: Class) {
     });
 }
 
-/// Paints a beam's icon in `rect` as it is seen from the default view: an upright band in the
-/// network kind's dots, through a steel collar near its top.
+/// Paints a beam's icon in `rect`: a steel line rising through a steel collar's tick near its
+/// top, as a connection off the host is drawn.
 fn beam_icon(painter: &egui::Painter, rect: egui::Rect) {
-    let ground = MARK_GROUND.to_array();
-    let ink = color32(buses::ink([ground[0], ground[1], ground[2]]));
-    let band = egui::Rect::from_center_size(rect.center(), egui::vec2(4.0, rect.height()));
-    fill(painter, band, MARK_GROUND, buses::pattern(Kind::Inet), ink);
-    let [r, g, b, _] = palette::STEEL.to_srgba().to_u8_array();
-    let collar = egui::Rect::from_min_size(
-        rect.left_top() + egui::vec2(0.0, 1.5),
-        egui::vec2(rect.width(), 2.5),
+    let [r, g, b, _] = palette::BEAM.to_srgba().to_u8_array();
+    let steel = color32([r, g, b]);
+    let x = rect.center().x;
+    painter.line_segment(
+        [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+        egui::Stroke::new(1.5, steel),
     );
-    painter.rect_filled(collar, 0.0, color32([r, g, b]));
+    let collar = egui::Rect::from_min_size(
+        rect.left_top() + egui::vec2(1.0, 2.0),
+        egui::vec2(rect.width() - 2.0, 1.5),
+    );
+    painter.rect_filled(collar, 0.0, steel);
 }
 
 /// The off-host row: a beam's icon, since off-host connections rise as beams.
@@ -220,6 +223,63 @@ pub(crate) fn off_host_row(ui: &mut egui::Ui, name: &str) {
 /// each process's.
 fn off_host_text(off: OffHost) -> String {
     format!("off host ×{}", off.connections)
+}
+
+/// The Machine rows (ADR-305 §8): a core's pyramid in steel, a dim one beside a bright one as
+/// load brightens it, and a core line as a hairline falling to an apex.
+pub(crate) fn machine_rows(ui: &mut egui::Ui) {
+    ui.label(egui::RichText::new("Machine").strong().size(11.0));
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        let painter = ui.painter();
+        for (x, busy) in [(0.0, 10), (5.0, 90)] {
+            let base = rect.left_bottom() + egui::vec2(x, 0.0);
+            let points = vec![
+                base,
+                base + egui::vec2(5.0, 0.0),
+                base + egui::vec2(2.5, -rect.height()),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                points,
+                color32(cores::busy_rgb(busy)),
+                egui::Stroke::NONE,
+            ));
+        }
+        ui.label(egui::RichText::new("core: brighter when busy").size(11.0));
+    });
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        let [r, g, b, _] = palette::STEEL.to_srgba().to_u8_array();
+        ui.painter().line_segment(
+            [rect.left_top(), rect.right_bottom()],
+            egui::Stroke::new(1.5, color32([r, g, b])),
+        );
+        ui.label(egui::RichText::new("core line: CPU it last ran on").size(11.0));
+    });
+}
+
+/// Paints a piece of firmware's icon in `rect`: a tablet seen edge on, a flat steel bar, or
+/// the TPM's cube, a steel square.
+fn firmware_icon(painter: &egui::Painter, rect: egui::Rect, tpm: bool) {
+    let [r, g, b, _] = palette::STEEL.to_srgba().to_u8_array();
+    let shape = if tpm {
+        rect
+    } else {
+        egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 3.0))
+    };
+    painter.rect_filled(shape, 0.0, color32([r, g, b]));
+}
+
+/// The Firmware group's rows: a tablet and the TPM's cube.
+fn firmware_rows(ui: &mut egui::Ui) {
+    ui.label(egui::RichText::new("Firmware").strong().size(11.0));
+    for (tpm, name) in [(false, "firmware tablet"), (true, "TPM")] {
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            firmware_icon(ui.painter(), rect, tpm);
+            ui.label(egui::RichText::new(name).size(11.0));
+        });
+    }
 }
 
 /// One row showing a bus's direction marks as `ArchiMate` draws them (ADR-302): a filled
@@ -248,6 +308,114 @@ fn arrow_row(ui: &mut egui::Ui, two_way: bool, name: &str) {
         }
         ui.label(egui::RichText::new(name).size(11.0));
     });
+}
+
+/// A plate's swatch: its used share solid, the rest faint, as the scene draws a filesystem.
+fn plate_row(ui: &mut egui::Ui, [r, g, b]: [u8; 3], pattern: Pattern, dashed: bool, name: &str) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        let painter = ui.painter();
+        let faint = egui::Color32::from_rgba_unmultiplied(r, g, b, 70);
+        painter.rect_filled(rect, 0.0, faint);
+        let used = egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + 6.0, rect.bottom()));
+        if dashed {
+            let corners = [
+                rect.left_top(),
+                rect.right_top(),
+                rect.right_bottom(),
+                rect.left_bottom(),
+                rect.left_top(),
+            ];
+            for side in corners.windows(2) {
+                painter.extend(egui::Shape::dashed_line(
+                    side,
+                    egui::Stroke::new(1.2, color32([r, g, b])),
+                    2.5,
+                    1.5,
+                ));
+            }
+        } else {
+            fill(
+                painter,
+                used,
+                color32([r, g, b]),
+                pattern,
+                color32(pattern.ink()),
+            );
+        }
+        ui.label(egui::RichText::new(name).size(11.0));
+    });
+}
+
+/// A link's swatch: a short diagonal hairline in a process's colour, faint for a mapped
+/// file's.
+fn link_row(ui: &mut egui::Ui, alpha: u8, name: &str) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        let [r, g, b, _] = palette::CATEGORIES[10].to_srgba().to_u8_array();
+        ui.painter().line_segment(
+            [rect.left_top(), rect.right_bottom()],
+            egui::Stroke::new(1.5, egui::Color32::from_rgba_unmultiplied(r, g, b, alpha)),
+        );
+        ui.label(egui::RichText::new(name).size(11.0));
+    });
+}
+
+/// The storage stratum's rows (ADR-305 §10).
+fn storage_rows(ui: &mut egui::Ui) {
+    use crate::storage::layout::{disk_color, holder_color, plate_color, swap_color};
+    use procscape_protocol::FsKind;
+    ui.label(egui::RichText::new("Storage").strong().size(11.0));
+    row(
+        ui,
+        color32(disk_color()),
+        Pattern::Solid,
+        "disk or partition",
+    );
+    row(
+        ui,
+        color32(holder_color()),
+        Pattern::Solid,
+        "holder (LUKS, LVM, md)",
+    );
+    plate_row(
+        ui,
+        plate_color(FsKind::Local),
+        Pattern::Solid,
+        false,
+        "filesystem: used solid",
+    );
+    plate_row(
+        ui,
+        plate_color(FsKind::Memory),
+        Pattern::Solid,
+        false,
+        "in memory (tmpfs)",
+    );
+    plate_row(
+        ui,
+        plate_color(FsKind::Network),
+        Pattern::Solid,
+        true,
+        "network: not measured",
+    );
+    plate_row(
+        ui,
+        plate_color(FsKind::Fuse),
+        Pattern::Dots,
+        false,
+        "FUSE: behind a process",
+    );
+    plate_row(ui, swap_color(), Pattern::Solid, false, "swap");
+    let [r, g, b, _] = palette::CATEGORIES[1].to_srgba().to_u8_array();
+    row(
+        ui,
+        egui::Color32::from_rgba_unmultiplied(r, g, b, 160),
+        Pattern::Solid,
+        "disk I/O glow",
+    );
+    link_row(ui, 255, "file link, with its count");
+    link_row(ui, 115, "mapped-file link");
 }
 
 /// Draws the legend, its off-host row written again only when the count changes.
@@ -288,6 +456,9 @@ fn legend(ctx: &egui::Context, off_host: &str) {
                             }
                             ui.add_space(4.0);
                             crate::strata::legend_rows(ui);
+                            ui.add_space(4.0);
+                            machine_rows(ui);
+                            firmware_rows(ui);
                         });
                         ui.add_space(12.0);
                         ui.vertical(|ui| {
@@ -318,6 +489,8 @@ fn legend(ctx: &egui::Context, off_host: &str) {
                             }
                             off_host_row(ui, off_host);
                         });
+                        ui.add_space(12.0);
+                        ui.vertical(storage_rows);
                     });
                 });
         });

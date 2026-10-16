@@ -61,7 +61,7 @@ fn should_anchor_a_bus_at_the_point_it_was_clicked_and_keep_off_its_band_there()
         "{}",
         shown.anchor
     );
-    assert_eq!(shown.category, 4, "the bus's own colour");
+    assert_eq!(shown.category, Some(4), "the bus's own colour");
     let (lo, hi) = shown.bounds;
     assert!(lo.abs_diff_eq(Vec3::new(3.7, -0.15, -0.3), 1e-5), "{lo}");
     assert!(hi.abs_diff_eq(Vec3::new(4.3, 0.45, 0.3), 1e-5), "{hi}");

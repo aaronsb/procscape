@@ -1,9 +1,14 @@
 //! A synthetic machine of about 1,040 processes (the reference count) for previews without a
 //! collector: `kthreadd` with its kernel workers, and `systemd` with services, a desktop
 //! session, a browser and a few shells. Each user process gets a synthetic memory map shaped
-//! like a real one, synthetic relations, and synthetic ends in every terminal class, so buses
-//! and terminals show without a collector. It is laid out and fed like live data, and a
-//! thread answers selections with each process's details as the link would.
+//! like a real one, synthetic relations, synthetic ends in every terminal class, and
+//! synthetic storage with file counts and moving disk I/O, so buses, terminals and the
+//! storage stratum show without a collector; and the machine has synthetic firmware, so
+//! bedrock shows too. The machine has the reference host's 32 CPUs, 16 cores of two SMT
+//! siblings in one package, each with a fixed busy share, and each process a CPU it last ran
+//! on, so the cores and the running processes' core lines show too. It is laid out and fed
+//! like live data, and a thread answers selections with each process's details, its
+//! file-backed cards and its core line, as the link would.
 
 use std::{
     collections::HashMap,
@@ -14,23 +19,29 @@ use std::{
 use bevy::log::error;
 use procscape_layout::{Node, Placement};
 use procscape_protocol::{
-    Ends, MapState, PathId, Perms, ProcessId, ProcessInfo, ProcessRecord, ProcessStats, Region,
-    Regions,
+    Cpu, Ends, MapState, PathId, Perms, ProcessId, ProcessInfo, ProcessRecord, ProcessStats,
+    Region, Regions,
 };
 
 use crate::{
     cards::{self, Card},
     category,
-    details::{Details, DetailsSlot, Sockets},
+    cores::Cores,
+    details::{Details, DetailsSlot, OpenFiles, Sockets},
     link::LinkCommand,
     palette,
     routes::{Kind, Relation},
     slots::Layout,
+    storage::MappedCard,
     towers::{FeedEvent, TowerSpec},
 };
 
 /// The demo's user ids: the desktop session runs as [`SESSION_UID`], the rest as root.
 const SESSION_UID: u32 = 1000;
+/// The demo's cores, each with two SMT siblings, as on the reference host.
+const CORES: u32 = 16;
+/// One process in this many has its main thread running.
+const RUNNING_ONE_IN: u64 = 40;
 
 /// Deterministic hash for demo content (the `SplitMix64` finalizer).
 fn hash(mut x: u64) -> u64 {
@@ -314,6 +325,24 @@ fn weight(name: &str) -> u64 {
     }
 }
 
+/// The demo's CPUs: [`CORES`] cores of two siblings in one package, numbered as Linux numbers
+/// them (CPU n and n + 16 share a core), each busy a fixed share between 2% and 95%.
+pub(crate) fn cpus() -> Vec<Cpu> {
+    (0..2 * CORES)
+        .map(|number| {
+            let h = hash(u64::from(number) ^ 0xc0de);
+            // Skewed toward idle, as a desktop is.
+            let busy = 2 + (h % 94) * (h >> 8 & 0xff) / 255;
+            Cpu {
+                number,
+                core: number % CORES,
+                package: 0,
+                busy: u8::try_from(busy).unwrap_or(95),
+            }
+        })
+        .collect()
+}
+
 /// What the collector would report for a demo process with this map.
 fn record(node: &Node, session: bool, regions: Option<Vec<Region>>) -> ProcessRecord {
     let h = hash(u64::from(node.id.pid) ^ 0x5eed);
@@ -343,11 +372,16 @@ fn record(node: &Node, session: bool, regions: Option<Vec<Region>>) -> ProcessRe
             euid: uid,
         },
         stats: ProcessStats {
-            state: if h.is_multiple_of(7) { b'R' } else { b'S' },
+            state: if h.is_multiple_of(RUNNING_ONE_IN) {
+                b'R'
+            } else {
+                b'S'
+            },
             threads: 1 + u32::try_from(h % 24).unwrap_or(0),
             rss_bytes: resident & !4095,
             minor_faults: h % 200_000,
             major_faults: (h >> 20) % 300,
+            processor: u32::try_from((h >> 32) % u64::from(2 * CORES)).unwrap_or(0),
         },
         maps: regions.map_or(MapState::Empty, |r| MapState::Regions(Regions(r))),
     }
@@ -453,8 +487,37 @@ pub(crate) fn relations(nodes: &[Node]) -> Vec<Relation> {
     out
 }
 
-/// Sends one reset holding the whole demo machine, then answers selections on `commands`
-/// with details into `slot` until every sender of `commands` is gone.
+/// Each mapped process's tower, stacked against `reference` and standing where `placement`
+/// puts it.
+fn specs(
+    nodes: &[Node],
+    cards: Vec<Vec<Card>>,
+    reference: f64,
+    placement: &Placement,
+    families: &[procscape_layout::Family],
+) -> Vec<TowerSpec> {
+    let shades = palette::family_shades(families);
+    nodes
+        .iter()
+        .zip(cards)
+        .filter_map(|(n, cards)| {
+            let (_, stacked) = Layout::new(cards, reference);
+            Some(TowerSpec {
+                id: n.id,
+                name: n.name.clone(),
+                category: n.category,
+                cards: stacked.cards,
+                stack: stacked.stack,
+                at: placement.spot(n.id)?,
+                shade: shades.get(&n.id).copied().unwrap_or(0.0),
+            })
+        })
+        .collect()
+}
+
+/// Sends one reset holding the whole demo machine and its cores, then answers selections on
+/// `commands` with details into `slot`, the selection's file-backed cards, and the cores with
+/// the selection's core line, until every sender of `commands` is gone.
 pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCommand>) {
     let nodes = machine();
     let placement = Placement::full(&nodes);
@@ -481,43 +544,55 @@ pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCo
     // The demo always maps some processes, so it always has a reference.
     let reference = cards::calibrate(&towers).unwrap_or(1.0);
     let families = procscape_layout::families(&nodes);
-    let shades = palette::family_shades(&families);
-    let towers = nodes
-        .iter()
-        .zip(cards)
-        .filter_map(|(n, cards)| {
-            let (_, stacked) = Layout::new(cards, reference);
-            Some(TowerSpec {
-                id: n.id,
-                name: n.name.clone(),
-                category: n.category,
-                cards: stacked.cards,
-                stack: stacked.stack,
-                at: placement.spot(n.id)?,
-                shade: shades.get(&n.id).copied().unwrap_or(0.0),
-            })
-        })
-        .collect();
+    let towers = specs(&nodes, cards, reference, &placement, &families);
     let _ = tx.send(FeedEvent::Reset(towers));
     let _ = tx.send(FeedEvent::Floors(placement.upper_floors()));
     let _ = tx.send(FeedEvent::Families(families));
     let relations = relations(&nodes);
-    let ends = ends(&nodes);
+    let mut ends = ends(&nodes);
+    let sky = sky(&nodes, &mut ends);
     let _ = tx.send(FeedEvent::Relations(relations.clone()));
+    let _ = tx.send(FeedEvent::Sky(sky));
     let _ = tx.send(FeedEvent::Ends(ends.clone()));
+    let _ = tx.send(FeedEvent::Firmware(firmware()));
     let ends: HashMap<ProcessId, Ends> = ends.into_iter().collect();
+    tick_storage(tx.clone(), nodes.clone());
 
     let records: HashMap<ProcessId, ProcessRecord> = nodes
         .iter()
         .zip(maps)
         .map(|(n, m)| (n.id, record(n, n.id.pid >= session, m)))
         .collect();
+    let cpus = cpus();
+    let cores = move |records: &HashMap<ProcessId, ProcessRecord>, selected| {
+        Cores::of(
+            &cpus,
+            records.iter().map(|(&id, r)| (id, &r.stats)),
+            selected,
+        )
+    };
+    let _ = tx.send(FeedEvent::Cores(cores(&records, None)));
+    let tx = tx.clone();
     let users = HashMap::from([(0, "root".to_owned()), (SESSION_UID, "demo".to_owned())]);
+    let tx = tx.clone();
+    let demo_storage = storage::storage();
+    let filesystems: Vec<u32> = demo_storage.filesystems.iter().map(|f| f.dev).collect();
+    let open = storage::files(&nodes);
     let answering = thread::Builder::new()
         .name("demo-details".into())
         .spawn(move || {
             for command in commands {
                 if let LinkCommand::Select(id) = command {
+                    let mapped = id.and_then(|id| {
+                        let MapState::Regions(regions) = &records.get(&id)?.maps else {
+                            return None;
+                        };
+                        let (_, stacked) = Layout::new(cards::cards(&regions.0, path), reference);
+                        let held = |dev| filesystems.contains(&dev);
+                        Some((id, MappedCard::of(&regions.0, &stacked, held)))
+                    });
+                    let _ = tx.send(FeedEvent::Mapped(mapped));
+                    let _ = tx.send(FeedEvent::Cores(cores(&records, id)));
                     slot.publish(id.and_then(|id| records.get(&id)).map(|r| {
                         let id = r.info.id;
                         let mut details = Details::new(r, path, &users);
@@ -528,6 +603,15 @@ pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCo
                                 .filter(|b| b.a == id || b.b == id)
                                 .map(|b| (b.kind, 1, b.candidate)),
                         );
+                        details.files = open.get(&id).map(|links| {
+                            OpenFiles::of(links, |dev| {
+                                demo_storage
+                                    .filesystems
+                                    .iter()
+                                    .find(|f| f.dev == dev)
+                                    .map_or_else(String::new, crate::storage::layout::fs_label)
+                            })
+                        });
                         details
                     }));
                 }
@@ -538,8 +622,34 @@ pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCo
     }
 }
 
+/// Sends the demo's storage now and again each second with its disks' I/O moved on, until
+/// the viewer has gone.
+fn tick_storage(tx: Sender<FeedEvent>, nodes: Vec<Node>) {
+    let ticking = thread::Builder::new()
+        .name("demo-storage".into())
+        .spawn(move || {
+            for second in 0.. {
+                let scene = storage::scene(&nodes, second);
+                if tx.send(FeedEvent::Storage(Box::new(scene))).is_err() {
+                    return;
+                }
+                thread::sleep(std::time::Duration::from_secs(1));
+            }
+        });
+    if let Err(e) = ticking {
+        error!("cannot start the demo's storage: {e}");
+    }
+}
+
 mod ends;
+mod firmware;
+mod sky;
+mod storage;
 pub(crate) use ends::ends;
+use firmware::firmware;
+use sky::sky;
+#[cfg(test)]
+pub(crate) use storage::{ROOT, io as storage_io, storage as storage_fixture};
 
 #[cfg(test)]
 mod tests {
@@ -591,6 +701,69 @@ mod tests {
             relations(&nodes).iter().filter(|r| r.candidate).count(),
             1,
             "one inferred relation"
+        );
+    }
+
+    #[test]
+    fn should_give_every_storage_form_a_demo_object_and_links_that_land() {
+        use procscape_protocol::FsKind;
+        let nodes = machine();
+        let scene = storage::scene(&nodes, 3);
+        let kinds: std::collections::BTreeSet<String> = scene
+            .storage
+            .filesystems
+            .iter()
+            .map(|f| f.kind.label().to_owned())
+            .collect();
+        assert_eq!(kinds.len(), 5, "{kinds:?}");
+        assert!(
+            scene.storage.devices.iter().any(|d| !d.slaves.is_empty()),
+            "a holder"
+        );
+        assert!(
+            scene.storage.devices.iter().any(|d| d.removable),
+            "a removable disk"
+        );
+        assert!(!scene.storage.swaps.is_empty());
+        let sent: Vec<u32> = scene.storage.filesystems.iter().map(|f| f.dev).collect();
+        assert!(scene.files.len() >= 8);
+        for links in scene.files.values() {
+            assert!(links.files.iter().all(|(dev, _)| sent.contains(dev)));
+        }
+        assert!(
+            sent.contains(&storage::ROOT),
+            "the device every demo file maps"
+        );
+        assert!(
+            scene
+                .storage
+                .filesystems
+                .iter()
+                .any(|f| f.kind == FsKind::Fuse && f.usage.is_none()),
+            "FUSE is never measured"
+        );
+        let later = storage::scene(&nodes, 4);
+        assert!(later.storage.io[0].sectors_written > scene.storage.io[0].sectors_written);
+    }
+
+    #[test]
+    fn should_give_the_demo_every_piece_of_firmware() {
+        use crate::firmware::{Piece, pieces};
+        let shown: Vec<Piece> = pieces(&firmware())
+            .into_iter()
+            .map(|(piece, ..)| piece)
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                Piece::Microcode,
+                Piece::Disk(0),
+                Piece::Disk(1),
+                Piece::Gpu(0),
+                Piece::System,
+                Piece::Efi,
+                Piece::Tpm,
+            ]
         );
     }
 

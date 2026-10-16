@@ -5,21 +5,27 @@
 //! opens its process's panel, the details of SPEC §15; selecting a terminal opens that
 //! terminal's panel and selects its process (ADR-303 decision 8 as ADR-309 amends it), and
 //! selecting a beam opens its panel the same way (ADR-305 §4); selecting a bus opens the bus's
-//! panel ([`bus`]) beside it. The hairline's anchor is read every frame from the geometry as
-//! drawn: the centre of the tower's lid, the top of the terminal's end-piece, the foot of the
-//! beam's riser, or the point on the bus's centreline where it was clicked. Each panel
-//! floats beside its anchor ([`place`]), in slot order, keeping off the panels placed before
-//! it; `I` or a panel's own button docks them all in one column at the window's top right, in
-//! slot order, where they keep their hairlines.
+//! panel ([`bus`]) beside it, and selecting a piece of firmware or a core its own (ADR-305 §11,
+//! §8), each standing alone; selecting an endpoint or a cloud opens its panel ([`sky`]) in a
+//! slot of its own. The hairline's anchor is read every frame from the geometry as drawn: the
+//! centre of the tower's lid, the top of the terminal's end-piece, the foot of the beam's riser,
+//! the point on the bus's centreline where it was clicked, the centre of the firmware's top,
+//! the core's apex, the endpoint's vertex, or the centre of the cloud's oldest square.
+//! Firmware, cores and the sky's objects have no category, so their hairlines are steel. Each
+//! panel floats beside its anchor ([`place`]), in slot order, keeping off the panels placed
+//! before it; `I` or a panel's own button docks them all in one column at the window's top
+//! right, in slot order, where they keep their hairlines.
 //!
 //! The panels are placed before any label, and labels give way to them ([`Reserved`]). Where a
-//! tower stands between the camera and an anchor, its panel stays and its hairline is dashed;
-//! where the anchor leaves the window or goes behind the camera, the panel waits at the window
-//! edge toward it, its hairline ending in an arrowhead that points where the object went.
+//! tower, or the floor seen from above, stands between the camera and an anchor, its panel
+//! stays and its hairline is dashed; where the anchor leaves the window or goes behind the
+//! camera, the panel waits at the window edge toward it, its hairline ending in an arrowhead
+//! that points where the object went.
 //!
 //! A panel shows only what the collector reported: the process's details, the terminal's
-//! counts, ports and notes from the same read, the beam's off-host count, or the bus's
-//! relation and, where the clicked stretch carries several buses, which.
+//! counts, ports and notes from the same read, the beam's off-host count, the bus's relation
+//! and, where the clicked stretch carries several buses, which, what the collector read of the
+//! firmware at its start, or the core's CPU, busy share and the processes last run on it ([`crate::cores::panel`]).
 
 use std::collections::HashMap;
 
@@ -31,20 +37,33 @@ use crate::{
     beams::{DrawnBeam, DrawnBeams},
     buses::lines::{self, BusLine, BusLines},
     camera::{OrbitCamera, keyboard_free, not_flying},
+    cores::{
+        Cores, DrawnCores, Pyramid,
+        panel::{self as core_panel, CorePanel},
+    },
     details::{self, Part},
+    firmware::{self, DrawnFirmware, FirmwareInfo, Piece, SelectedFirmware},
     link::Link,
     palette,
     routes::BusKey,
+    scene::FloorBounds,
     select::{
-        Focus, Panel, SelectRequest, Selected, SelectedBus, Selection, SelectionSettled, enter,
-        tower_box,
+        Focus, Panel, SelectRequest, Selected, SelectedBus, SelectedCore, SelectedSky, Selection,
+        SelectionSettled, SkyPick, enter, tower_box,
     },
+    sky::{CloudKey, DrawnSky, SkyTable},
+    storage::{
+        DiskRates, DrawnStorage, SelectedStorage, StorageKey, StorageScene,
+        panel::{self as storage_panel, StoragePanel},
+    },
+    strata::hidden_by_floor,
     terminals::{Class, DrawnTerminal, DrawnTerminals},
     towers::{Extent, Tower},
 };
 
 pub mod bus;
 mod place;
+pub mod sky;
 use place::{Side, Sight, Spot};
 
 /// The key that docks the panel at the window's side, or floats it again.
@@ -79,8 +98,16 @@ impl Plugin for InspectorPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Docked>()
             .init_resource::<Reserved>()
+            .init_resource::<DrawnSky>()
+            .init_resource::<SkyTable>()
+            .init_resource::<SelectedSky>()
             .init_resource::<BusFilter>()
             .init_resource::<BusPanelCache>()
+            .init_resource::<StoragePanelCache>()
+            .init_resource::<StorageScene>()
+            .init_resource::<DiskRates>()
+            .init_resource::<DrawnStorage>()
+            .init_resource::<SelectedStorage>()
             .add_systems(
                 Update,
                 (
@@ -95,6 +122,16 @@ impl Plugin for InspectorPlugin {
                                 .or_else(tower_renamed),
                         )
                         .after(SelectionSettled),
+                    cache_storage_panel
+                        .run_if(
+                            resource_changed::<SelectedStorage>
+                                .or_else(resource_changed::<StorageScene>)
+                                .or_else(resource_changed::<DiskRates>)
+                                .or_else(resource_changed::<DrawnStorage>)
+                                .or_else(tower_renamed),
+                        )
+                        .after(SelectionSettled)
+                        .after(crate::storage::StorageDrawn),
                 ),
             )
             .add_systems(EguiPrimaryContextPass, show.in_set(InspectorPass));
@@ -130,6 +167,16 @@ pub enum Subject {
     Beam { count: u32 },
     /// The selected bus.
     Bus(BusKey),
+    /// The selected disk or filesystem.
+    Storage(StorageKey),
+    /// The selected piece of firmware.
+    Firmware(Piece),
+    /// The selected core, by its CPU's number.
+    Core(u32),
+    /// The selected endpoint, by its id.
+    Endpoint(u32),
+    /// The selected cloud.
+    Cloud(CloudKey),
 }
 
 impl Subject {
@@ -141,6 +188,11 @@ impl Subject {
             Self::Terminal { .. } => 1,
             Self::Bus(_) => 2,
             Self::Beam { .. } => 3,
+            Self::Storage(_) => 4,
+            Self::Firmware(_) => 5,
+            Self::Core(_) => 6,
+            Self::Endpoint(_) => 7,
+            Self::Cloud(_) => 8,
         }
     }
 }
@@ -157,10 +209,41 @@ pub struct Inspected {
     pub anchor: Vec3,
     /// The box the panel keeps off, by its lowest and highest corners: the tower as drawn,
     /// for a terminal its end-piece with it, for a beam its stub and riser up to the collar
-    /// with it, and for a bus its band around the anchor.
+    /// with it, for a bus its band around the anchor, and for firmware its tablet or cube.
     pub bounds: (Vec3, Vec3),
-    /// The process's category, or the bus's.
-    pub category: usize,
+    /// The process's category, or the bus's; `None` for a neutral object such as firmware or
+    /// a core, or the sky's endpoints and clouds, whose hairline is steel.
+    pub category: Option<usize>,
+}
+
+impl Inspected {
+    /// The colour of its hairline: its category's, or steel.
+    fn color(&self) -> Color {
+        self.category
+            .map_or(palette::STEEL, |c| palette::CATEGORIES[c])
+    }
+}
+
+/// The panel the piece of firmware `drawn` opens: its anchor the centre of its top.
+#[must_use]
+pub fn inspected_firmware(drawn: &firmware::DrawnPiece) -> Inspected {
+    Inspected {
+        subject: Subject::Firmware(drawn.piece),
+        anchor: drawn.top(),
+        bounds: drawn.bounds(),
+        category: None,
+    }
+}
+
+/// The panel core `pyramid` opens: tied at its apex, keeping off its pyramid.
+#[must_use]
+pub fn inspected_core(pyramid: &Pyramid) -> Inspected {
+    Inspected {
+        subject: Subject::Core(pyramid.number),
+        anchor: pyramid.apex(),
+        bounds: pyramid.bounds(),
+        category: None,
+    }
 }
 
 /// The panel bus `line` opens, tied at `at`: its anchor the point of its centreline nearest
@@ -182,7 +265,7 @@ pub fn inspected_bus(line: &BusLine, at: Vec3) -> Inspected {
         subject: Subject::Bus(line.key),
         anchor,
         bounds: (anchor - Vec3::splat(half), anchor + Vec3::splat(half)),
-        category: line.group.1,
+        category: Some(line.group.1),
     }
 }
 
@@ -217,19 +300,19 @@ pub fn inspected(
             },
             anchor: t.top(),
             bounds: around(t.bounds()),
-            category: t.category,
+            category: Some(t.category),
         },
         (None, Some(b)) => Inspected {
             subject: Subject::Beam { count: b.count },
             anchor: b.foot(),
             bounds: around(b.bounds()),
-            category: b.category,
+            category: Some(b.category),
         },
         (None, None) => Inspected {
             subject: Subject::Process,
             anchor: ground + Vec3::Y * size.height,
             bounds: tower,
-            category,
+            category: Some(category),
         },
     }
 }
@@ -246,6 +329,26 @@ pub fn hidden(eye: Vec3, anchor: Vec3, boxes: impl IntoIterator<Item = (Vec3, Ve
     boxes
         .into_iter()
         .any(|(lo, hi)| enter(ray, lo, hi).is_some_and(|t| t < reach))
+}
+
+/// Each open panel's window and its size as egui last drew it, in logical pixels.
+fn measured(ctx: &egui::Context, opened: &[(Panel, Opened)], zoom: f32) -> Vec<(egui::Id, Vec2)> {
+    opened
+        .iter()
+        .map(|(panel, opened)| {
+            let id = egui::Id::new(("inspector", *panel, opened.shown.subject.kind()));
+            let size = ctx
+                .memory(|m| m.area_rect(id))
+                .map_or(FIRST_SIZE_PT, |r| Vec2::new(r.width(), r.height()));
+            (id, size * zoom)
+        })
+        .collect()
+}
+
+/// Whether a tower's box, or the floor seen from above, stands between `eye` and `anchor`.
+fn blocked(eye: Vec3, anchor: Vec3, boxes: &[(Vec3, Vec3)], bounds: &FloorBounds) -> bool {
+    let (centre, half) = bounds.floor();
+    hidden(eye, anchor, boxes.iter().copied()) || hidden_by_floor(eye, anchor, centre, half)
 }
 
 /// The outline on screen of the box `lo..hi` seen by `camera` from `view`: the bounds of its
@@ -295,17 +398,28 @@ fn title(subject: Subject, name: &str, pid: u32) -> String {
     match subject {
         Subject::Terminal { class, .. } => format!("{} · {name} · {pid}", class.label()),
         Subject::Beam { .. } => format!("off host · {name} · {pid}"),
-        Subject::Process | Subject::Bus(_) => format!("{name} · {pid}"),
+        Subject::Process
+        | Subject::Bus(_)
+        | Subject::Storage(_)
+        | Subject::Firmware(_)
+        | Subject::Core(_)
+        | Subject::Endpoint(_)
+        | Subject::Cloud(_) => format!("{name} · {pid}"),
     }
 }
 
 /// What the open panel is tied to, for holding its side as the camera moves: the selected
-/// process, or the click that selected a bus, which choosing another bus from its list and
-/// the bus moving with the routing both keep.
+/// process, the click that selected a bus, which choosing another bus from its list and
+/// the bus moving with the routing both keep, the selected piece of firmware, or the
+/// selected endpoint or cloud.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tie {
     Object(Selection),
     Bus(u32),
+    Storage(StorageKey),
+    Firmware(Piece),
+    Core(u32),
+    Sky(SkyPick),
 }
 
 /// What the panel's body draws.
@@ -314,6 +428,14 @@ enum Body {
     Process(ProcessId, Option<Part>),
     /// The bus's panel, as [`BusPanelCache`] holds it.
     Bus,
+    /// The disk's or filesystem's panel, as [`StoragePanelCache`] holds it.
+    Storage,
+    /// The firmware's panel.
+    Firmware(Piece),
+    /// A core's panel.
+    Core(Option<CorePanel>),
+    /// An endpoint's or a cloud's panel.
+    Sky(SkyPick),
 }
 
 /// The open panel: what it shows, its title, its body, and what it is tied to.
@@ -342,7 +464,13 @@ fn opened_process(
     let part = match shown.subject {
         Subject::Terminal { class, count } => Some(Part::Terminal(class, count)),
         Subject::Beam { count } => Some(Part::Beam(count)),
-        Subject::Process | Subject::Bus(_) => None,
+        Subject::Process
+        | Subject::Bus(_)
+        | Subject::Storage(_)
+        | Subject::Firmware(_)
+        | Subject::Core(_)
+        | Subject::Endpoint(_)
+        | Subject::Cloud(_) => None,
     };
     Some(Opened {
         title: title(shown.subject, name.as_str(), selection.id.pid),
@@ -404,10 +532,126 @@ fn cache_bus_panel(
     });
 }
 
+/// The selected disk's or filesystem's panel, built when the selection, storage, a disk's
+/// rate or a tower's name changes: its contents and the panel it opens.
+#[derive(Resource, Default)]
+pub(crate) struct StoragePanelCache(Option<(StoragePanel, Inspected, StorageKey)>);
+
+/// Rebuilds the storage panel's cache from the selected disk or filesystem; empties it while
+/// none is selected or it is not drawn.
+fn cache_storage_panel(
+    selected: Res<SelectedStorage>,
+    scene: Res<StorageScene>,
+    rates: Res<DiskRates>,
+    drawn: Res<DrawnStorage>,
+    towers: Query<(&Tower, &Name)>,
+    mut cache: ResMut<StoragePanelCache>,
+) {
+    cache.0 = selected.0.and_then(|key| {
+        let placed = drawn.0.find(key)?;
+        let names: HashMap<ProcessId, &str> = towers
+            .iter()
+            .map(|(t, name)| (t.id, name.as_str()))
+            .collect();
+        let panel = storage_panel::panel(&scene, &rates, key, |id| {
+            names.get(&id).map(|n| (*n).to_owned())
+        })?;
+        let shown = Inspected {
+            subject: Subject::Storage(key),
+            anchor: placed.top(),
+            bounds: (placed.lo, placed.hi),
+            category: Some(STORAGE_CATEGORY),
+        };
+        Some((panel, shown, key))
+    });
+}
+
+/// The storage category, which colours a storage object's hairline.
+const STORAGE_CATEGORY: usize = 1;
+/// The selected piece of firmware's panel, while it is drawn.
+fn opened_firmware(piece: Piece, drawn: &DrawnFirmware) -> Option<Opened> {
+    let shown = inspected_firmware(drawn.find(piece)?);
+    Some(Opened {
+        shown,
+        title: firmware::panel::title(piece),
+        body: Body::Firmware(piece),
+        tie: Tie::Firmware(piece),
+    })
+}
+
+/// The selected core's panel, while its core is drawn.
+fn opened_core(
+    number: u32,
+    (cores, drawn): (&Cores, &DrawnCores),
+    towers: &Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
+) -> Option<Opened> {
+    let pyramid = drawn.get(number)?;
+    let name = |id: ProcessId| {
+        towers
+            .iter()
+            .find(|(t, ..)| t.id == id)
+            .map(|(_, _, name, _)| name.as_str().to_owned())
+    };
+    Some(Opened {
+        shown: inspected_core(pyramid),
+        title: CorePanel::title(number),
+        body: Body::Core(CorePanel::of(cores, number, name)),
+        tie: Tie::Core(number),
+    })
+}
+
+/// The selected endpoint's or cloud's panel, while it is drawn.
+fn opened_sky(pick: SkyPick, sky: &DrawnSky) -> Option<Opened> {
+    let (subject, anchor, bounds, title) = match pick {
+        SkyPick::Endpoint(id) => {
+            let e = sky.endpoint(id)?;
+            (
+                Subject::Endpoint(id),
+                e.vertex,
+                e.bounds(),
+                sky::endpoint_title(e),
+            )
+        }
+        SkyPick::Cloud(key) => {
+            let c = sky.cloud(key)?;
+            let anchor = c.anchor(sky.deck, sky.square);
+            let (lo, hi) = c.squares.iter().fold((anchor, anchor), |(lo, hi), s| {
+                let o = s.cell.as_vec2() * sky.square;
+                let far = o + Vec2::splat(sky.square);
+                (
+                    lo.min(Vec3::new(o.x, sky.deck, o.y)),
+                    hi.max(Vec3::new(far.x, sky.deck, far.y)),
+                )
+            });
+            (Subject::Cloud(key), anchor, (lo, hi), sky::cloud_title(key))
+        }
+    };
+    Some(Opened {
+        shown: Inspected {
+            subject,
+            anchor,
+            bounds,
+            category: None,
+        },
+        title,
+        body: Body::Sky(pick),
+        tie: Tie::Sky(pick),
+    })
+}
+
+/// Every slot's selection, as the inspector reads it.
+type SlotsRead<'a> = (
+    &'a Selected,
+    &'a BusPanelCache,
+    &'a StoragePanelCache,
+    (&'a SelectedFirmware, &'a DrawnFirmware),
+    (&'a SelectedCore, &'a Cores, &'a DrawnCores),
+    (&'a SelectedSky, &'a DrawnSky),
+);
+
 /// The open panels, one for each slot that holds a selection, in [`Panel::ALL`]'s order.
 fn opened(
-    selected: &Selected,
-    cache: &BusPanelCache,
+    (selected, cache, stored, firmware, (core, cores, drawn_cores), sky): SlotsRead,
     towers: &Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
     drawn: (&[DrawnTerminal], &[DrawnBeam]),
 ) -> Vec<(Panel, Opened)> {
@@ -422,6 +666,17 @@ fn opened(
                     body: Body::Bus,
                     tie: *tie,
                 }),
+                Panel::Storage => stored.0.as_ref().map(|(panel, shown, key)| Opened {
+                    shown: *shown,
+                    title: panel.title.clone(),
+                    body: Body::Storage,
+                    tie: Tie::Storage(*key),
+                }),
+                Panel::Firmware => firmware.0.0.and_then(|p| opened_firmware(p, firmware.1)),
+                Panel::Core => core
+                    .0
+                    .and_then(|n| opened_core(n, (cores, drawn_cores), towers)),
+                Panel::Sky => sky.0.0.and_then(|pick| opened_sky(pick, sky.1)),
             }?;
             Some((panel, opened))
         })
@@ -442,20 +697,55 @@ fn clear_filter(
     *last = click;
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What the firmware's panel reads: its selection, the pieces as drawn, what the collector
+/// read, and the floor that may hide it.
+type FirmwareView<'w> = (
+    Res<'w, SelectedFirmware>,
+    Res<'w, DrawnFirmware>,
+    Res<'w, FirmwareInfo>,
+    Res<'w, FloorBounds>,
+);
+
+/// What a core's panel reads: its selection, the cores the feed sent, and the cores as drawn.
+type CoreView<'w> = (Res<'w, SelectedCore>, Res<'w, Cores>, Res<'w, DrawnCores>);
+
+/// What the process's, bus's, storage object's and sky's panels read.
+type PanelSlots<'w> = (
+    Res<'w, Selected>,
+    Res<'w, BusPanelCache>,
+    Res<'w, StoragePanelCache>,
+    Res<'w, SelectedSky>,
+    Res<'w, DrawnSky>,
+);
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // places and draws every slot's panel
 fn show(
     mut contexts: EguiContexts,
-    (selected, cache): (Res<Selected>, Res<BusPanelCache>),
+    (selected, cache, stored, picked, sky): PanelSlots,
+    (time, table): (Res<Time>, Res<SkyTable>),
     (mut docked, mut reserved, mut filter): (ResMut<Docked>, ResMut<Reserved>, ResMut<BusFilter>),
     link: Res<Link>,
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
     towers: Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
     (terminals, beams): (Res<DrawnTerminals>, Res<DrawnBeams>),
+    (selected_firmware, firmware, info, bounds): FirmwareView,
+    (core, cores, drawn_cores): CoreView,
     mut requests: MessageWriter<SelectRequest>,
     mut held: Local<HashMap<Panel, (Tie, Side)>>,
 ) -> Result {
     reserved.0.clear();
-    let opened = opened(&selected, &cache, &towers, (&terminals.0, &beams.0));
+    let core_view = (&*core, &*cores, &*drawn_cores);
+    let shown_firmware = (&*selected_firmware, &*firmware);
+    let sky_view = (&*picked, &*sky);
+    let slots = (
+        &*selected,
+        &*cache,
+        &*stored,
+        shown_firmware,
+        core_view,
+        sky_view,
+    );
+    let opened = opened(slots, &towers, (&terminals.0, &beams.0));
     held.retain(|panel, _| opened.iter().any(|(p, _)| p == panel));
     if opened.is_empty() {
         return Ok(());
@@ -473,17 +763,7 @@ fn show(
         .iter()
         .map(|(_, size, _, t)| tower_box(t.translation(), *size))
         .collect();
-    // Each panel's window and its size as egui last drew it, in logical pixels.
-    let measured: Vec<(egui::Id, Vec2)> = opened
-        .iter()
-        .map(|(panel, opened)| {
-            let id = egui::Id::new(("inspector", *panel, opened.shown.subject.kind()));
-            let size = ctx
-                .memory(|m| m.area_rect(id))
-                .map_or(FIRST_SIZE_PT, |r| Vec2::new(r.width(), r.height()));
-            (id, size * zoom)
-        })
-        .collect();
+    let measured = measured(ctx, &opened, zoom);
     let column = docked.0.then(|| {
         let sizes: Vec<Vec2> = measured.iter().map(|&(_, size)| size).collect();
         place::dock_column(&sizes, viewport)
@@ -493,7 +773,7 @@ fn show(
         let shown = opened.shown;
         let sight = sight_of(camera, view, shown.anchor, viewport);
         let hid = matches!(sight, Sight::In(_))
-            && hidden(view.translation(), shown.anchor, boxes.iter().copied());
+            && blocked(view.translation(), shown.anchor, &boxes, &bounds);
         let (id, size_px) = measured[n];
         let (rect, tallest) = if let Some(column) = &column {
             column[n]
@@ -517,12 +797,20 @@ fn show(
         };
         let mut carried = None;
         let (response, open, toggle) = window(ctx, frame, |ui| match &opened.body {
-            Body::Process(id, part) => details::contents(ui, &link, *id, *part),
+            Body::Process(id, part) => details::contents(ui, &link, *id, *part, &table),
             Body::Bus => {
                 if let Some((panel, ..)) = &cache.0 {
                     carried = bus::contents(ui, panel, &mut filter.0);
                 }
             }
+            Body::Storage => {
+                if let Some((panel, ..)) = &stored.0 {
+                    storage_panel::contents(ui, panel);
+                }
+            }
+            Body::Firmware(piece) => firmware::panel::contents(ui, *piece, info.0.as_ref()),
+            Body::Core(panel) => core_panel::contents(ui, panel.as_ref()),
+            Body::Sky(pick) => sky_body(ui, *pick, &sky, &towers, time.elapsed_secs_f64()),
         });
         if toggle {
             docked.0 = !docked.0;
@@ -546,10 +834,38 @@ fn show(
             on,
             sight.scaled(1.0 / zoom),
             hid,
-            color32(palette::CATEGORIES[shown.category], LEADER_ALPHA),
+            color32(shown.color(), LEADER_ALPHA),
         ));
     }
     Ok(())
+}
+
+/// An endpoint's or a cloud's panel body, at viewer time `now`.
+fn sky_body(
+    ui: &mut egui::Ui,
+    pick: SkyPick,
+    drawn: &DrawnSky,
+    towers: &Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
+    now: f64,
+) {
+    match pick {
+        SkyPick::Endpoint(id) => {
+            if let Some(e) = drawn.endpoint(id) {
+                let name = |p: ProcessId| {
+                    towers
+                        .iter()
+                        .find(|(t, ..)| t.id == p)
+                        .map(|(_, _, n, _)| n.as_str().to_owned())
+                };
+                sky::contents(ui, sky::endpoint_text(e, now, name), "Processes connected");
+            }
+        }
+        SkyPick::Cloud(key) => {
+            if let Some(c) = drawn.cloud(key) {
+                sky::contents(ui, sky::cloud_text(c), "Squares by address block");
+            }
+        }
+    }
 }
 
 /// What the floating panel stands beside in `viewport`: the anchor where it is seen, or the

@@ -147,7 +147,8 @@ fn should_label_a_collar_with_its_count_as_a_terminal_is_labelled() {
             Vec3::new(0.0, 4.0, 5.65),
             Vec3::new(0.0, 54.15, 5.65),
         ],
-        size: Vec2::new(0.6, 0.2),
+        width_px: 3.0,
+        fans: Vec::new(),
     };
     assert_eq!(beam.text, "off host ×37");
     let eye = Vec3::new(44.0, 54.45, 5.65);
@@ -182,6 +183,22 @@ fn should_draw_the_selected_label_in_full_first_at_any_distance() {
             Depth {
                 tier: Tier::Landscape,
                 distance: 60.0
+            },
+            1.0
+        ))
+    );
+}
+
+#[test]
+fn should_label_firmware_as_a_tower_and_the_selected_piece_anywhere_after_the_tower() {
+    assert_eq!(firmware_label(60.0, false), tower_label(60.0, false, false));
+    assert_eq!(firmware_label(1_000.0, false), None, "faded out");
+    assert_eq!(
+        firmware_label(1_000.0, true),
+        Some((
+            Depth {
+                tier: Tier::SelectedTerminals,
+                distance: 1_000.0
             },
             1.0
         ))

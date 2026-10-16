@@ -11,6 +11,17 @@ use crate::{cards::Mark, faceted::Pattern};
 /// Scene background (SPEC §13).
 pub const BACKGROUND: Color = Color::srgb_u8(0x03, 0x09, 0x0e);
 
+/// The dark sky straight overhead (ADR-316): darker than the background, so the sky deepens
+/// upward from the horizon.
+pub const SKY_ZENITH: Color = Color::srgb_u8(0x01, 0x03, 0x06);
+
+/// The dark sky just above the horizon's glow (ADR-316).
+pub const SKY_LOW: Color = Color::srgb_u8(0x04, 0x0c, 0x13);
+
+/// The peak of the dark sky's lit band at the horizon (ADR-316): lighter than the sky so the
+/// skyline reads against it, darker than the grid so the horizon's outline reads on it.
+pub const SKY_BAND: Color = Color::srgb_u8(0x0c, 0x21, 0x2c);
+
 /// Floor surface albedo; lit by the sun and the fill it lands just above the background.
 pub const FLOOR: Color = Color::srgb_u8(0x02, 0x06, 0x09);
 
@@ -37,6 +48,10 @@ pub const CATEGORIES: [Color; 13] = [
 /// The neutral for what no category classifies: the strata frame's labels and plates
 /// (ADR-308).
 pub const STEEL: Color = Color::srgb_u8(0x9a, 0xa6, 0xb2);
+
+/// A beam's line and fan: the sky's steel, as its collar, endpoints and clouds are (the
+/// off-host lines' record, ADR-315).
+pub const BEAM: Color = STEEL;
 
 /// Slabs under stacked floors: a shade above the floor so they read against it.
 pub const SLAB: Color = Color::srgb_u8(0x10, 0x26, 0x33);

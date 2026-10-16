@@ -112,7 +112,8 @@ def frame_view(svg, top):
          f"a plate for each stratum below the ground, {g(STRATUM_PITCH)} apart: the floor's extent in steel "
          f"at {pct(PLATE_ALPHA)}, outlined in grid colour, seen past the floor's near edges")
     note(v.p(x0, level("bedrock", 0), z1), top + 600,
-         f"nothing stands on a plate: each stratum's objects are {NOT_DRAWN}")
+         f"bedrock holds the firmware's tablets in a row under the floor's centre, hidden from above "
+         f"(ADR-305 §11); the machine's and storage's objects are {NOT_DRAWN}")
 
 
 def elevation(svg, ox, oy, s, held, floors, title, title_y):
@@ -271,7 +272,7 @@ def sheet_strata():
     strata = [grp for grp in legend_groups() if grp[1] == "Strata"]
     end = legend_strip(svg, y, "In the legend: Strata", strata, k=1.6, cols=3,
                        note=f"Under the categories, top to bottom, outlined in grid colour as the scene outlines each level; "
-                            f"a stratum {NOT_DRAWN} is dimmed beside an empty swatch, and the ground's is filled in "
-                            "the floor's colour. What each will hold is on its label in the scene.")
+                            f"a stratum {NOT_DRAWN} is dimmed beside an empty swatch, and the ground's and bedrock's "
+                            "are filled in the floor's colour. What each holds is on its label in the scene.")
     svg.h = end + 16
     return svg

@@ -48,6 +48,12 @@ fn should_place_a_new_parent_and_child_from_a_resync_without_moving_survivors() 
         ],
         relations: Vec::new(),
         ends: Vec::new(),
+        storage: procscape_protocol::Storage::default(),
+        files: Vec::new(),
+        endpoints: Vec::new(),
+        bridges: Vec::new(),
+        cpus: Vec::new(),
+        firmware: procscape_protocol::Firmware::default(),
     });
     assert!(gone.is_empty());
     assert_eq!(specs.len(), 4);
@@ -191,6 +197,12 @@ fn should_drop_the_slots_of_processes_a_resync_no_longer_lists() {
         processes: vec![kept],
         relations: Vec::new(),
         ends: Vec::new(),
+        storage: procscape_protocol::Storage::default(),
+        files: Vec::new(),
+        endpoints: Vec::new(),
+        bridges: Vec::new(),
+        cpus: Vec::new(),
+        firmware: procscape_protocol::Firmware::default(),
     });
     let mut ids: Vec<ProcessId> = mirror.layouts.keys().copied().collect();
     ids.sort_unstable();
@@ -246,9 +258,11 @@ fn should_resend_families_and_restyle_their_members_only_after_membership_change
 }
 
 #[test]
-fn should_accept_protocol_4_and_refuse_3() {
-    assert!(check_version(4).is_ok());
-    assert!(check_version(3).is_err());
+fn should_accept_protocol_9_and_refuse_older() {
+    assert!(check_version(9).is_ok());
+    assert!(check_version(8).is_err());
+    assert!(check_version(7).is_err());
+    assert!(check_version(5).is_err());
 }
 
 fn relation(a: u32, b: u32, kind: RelationKind, count: u32, candidate: bool) -> Relation {
@@ -727,4 +741,170 @@ fn should_ask_for_a_rearrange_on_r_only_while_the_keyboard_is_the_scenes() {
     crate::camera::return_keyboard(&mut app);
     press_r(&mut app);
     assert!(matches!(rx.try_recv(), Ok(LinkCommand::Rearrange)));
+}
+
+/// A snapshot holding the demo's storage and `files`.
+fn stored(files: Vec<(ProcessId, procscape_protocol::FileLinks)>) -> Snapshot {
+    Snapshot {
+        seq: 1,
+        captured_at_ms: 10,
+        paths: Vec::new(),
+        processes: vec![record(1, None, "systemd"), record(2, Some(1), "zsh")],
+        relations: Vec::new(),
+        ends: Vec::new(),
+        storage: crate::demo::storage_fixture(),
+        files,
+        endpoints: Vec::new(),
+        bridges: Vec::new(),
+        cpus: Vec::new(),
+        firmware: procscape_protocol::Firmware::default(),
+    }
+}
+
+#[test]
+fn should_send_storage_once_it_changes_and_drop_an_exited_processs_files() {
+    let root = crate::demo::ROOT;
+    let links = |n| procscape_protocol::FileLinks::from_counts([(root, n)], 0);
+    let mut mirror = Mirror::default();
+    mirror.adopt(stored(vec![(pid(2), links(3))]));
+    let Some(FeedEvent::Storage(scene)) = mirror.storage_changed() else {
+        panic!("the snapshot's storage is sent");
+    };
+    assert_eq!(scene.files[&pid(2)].files, [(root, 3)]);
+    assert_eq!(scene.at_ms, 10);
+    assert!(mirror.storage_changed().is_none(), "sent once");
+
+    let mut delta = Delta::empty(1, 20);
+    delta.files = vec![(pid(2), links(5))];
+    mirror.apply(delta);
+    let Some(FeedEvent::Storage(scene)) = mirror.storage_changed() else {
+        panic!("changed counts are sent");
+    };
+    assert_eq!(scene.files[&pid(2)].files, [(root, 5)]);
+
+    let mut delta = Delta::empty(2, 30);
+    delta.exited = vec![pid(2)];
+    mirror.apply(delta);
+    let Some(FeedEvent::Storage(scene)) = mirror.storage_changed() else {
+        panic!("an exit takes its counts");
+    };
+    assert!(scene.files.is_empty());
+    assert_eq!(
+        scene.at_ms, 10,
+        "no storage changed: the totals keep their time"
+    );
+}
+
+#[test]
+fn should_send_the_selected_processs_file_backed_cards_when_they_change() {
+    let mut mirror = Mirror::default();
+    let mut snapshot = stored(Vec::new());
+    snapshot.processes[1].maps = pages(&[1, 3]);
+    if let MapState::Regions(regions) = &mut snapshot.processes[1].maps {
+        for r in &mut regions.0 {
+            (r.dev, r.inode) = (crate::demo::ROOT, 7);
+        }
+    }
+    mirror.adopt(snapshot);
+    mirror.relayout();
+    let Some(FeedEvent::Mapped(Some((id, cards)))) = mirror.mapped_changed(Some(pid(2))) else {
+        panic!("the selection's cards are sent");
+    };
+    assert_eq!(id, pid(2));
+    assert!(!cards.is_empty() && cards.iter().all(|c| c.dev == crate::demo::ROOT));
+    assert!(
+        mirror.mapped_changed(Some(pid(2))).is_none(),
+        "unchanged: not sent again"
+    );
+    assert!(matches!(
+        mirror.mapped_changed(None),
+        Some(FeedEvent::Mapped(None))
+    ));
+}
+
+/// The reviews' H1 on the viewer's side: an id a delta both enters and ends is not kept, and
+/// the table never grows past what the collector's may hold.
+#[test]
+fn should_keep_no_endpoint_a_delta_enters_and_ends_and_hold_at_most_the_cap() {
+    use procscape_protocol::{Endpoint, EndpointKey, Role, Transport, sky::MAX_ENDPOINTS};
+    let key = |n: u32| EndpointKey {
+        role: Role::Service,
+        transport: Transport::Udp,
+        addr: std::net::IpAddr::V4(std::net::Ipv4Addr::from(n)),
+        port: 443,
+    };
+    let mut mirror = Mirror::default();
+    mirror.apply_sky(
+        vec![
+            Endpoint { id: 5, key: key(5) },
+            Endpoint { id: 6, key: key(6) },
+        ],
+        &[5],
+        Vec::new(),
+        &[],
+    );
+    let ids: Vec<u32> = mirror.sky.endpoints.keys().copied().collect();
+    assert_eq!(ids, [6]);
+    let flood: Vec<Endpoint> = (100..100 + 2 * u32::try_from(MAX_ENDPOINTS).unwrap())
+        .map(|id| Endpoint { id, key: key(id) })
+        .collect();
+    mirror.apply_sky(flood, &[], Vec::new(), &[]);
+    assert_eq!(mirror.sky.endpoints.len(), MAX_ENDPOINTS);
+}
+
+#[test]
+fn should_send_the_cores_with_running_and_selected_lines_only_when_they_change() {
+    use procscape_protocol::Cpu;
+    let cpus: Vec<Cpu> = (0..4)
+        .map(|number| Cpu {
+            number,
+            core: number % 2,
+            package: 0,
+            busy: 0,
+        })
+        .collect();
+    let mut running = record(2, None, "cc1");
+    running.stats.state = b'R';
+    running.stats.processor = 3;
+    let mut sleeping = record(3, None, "zsh");
+    sleeping.stats.processor = 1;
+    let mut mirror = Mirror::default();
+    mirror.adopt(Snapshot {
+        seq: 1,
+        captured_at_ms: 0,
+        paths: Vec::new(),
+        processes: vec![running, sleeping],
+        relations: Vec::new(),
+        ends: Vec::new(),
+        storage: procscape_protocol::Storage::default(),
+        files: Vec::new(),
+        cpus,
+        endpoints: Vec::new(),
+        bridges: Vec::new(),
+        firmware: procscape_protocol::Firmware::default(),
+    });
+    let Some(FeedEvent::Cores(cores)) = mirror.cores_changed(None) else {
+        panic!("the first cores are sent");
+    };
+    let lines: Vec<(u32, u32)> = cores.lines.iter().map(|l| (l.id.pid, l.cpu)).collect();
+    assert_eq!(lines, [(2, 3)], "only the running process draws a line");
+    assert!(
+        mirror.cores_changed(None).is_none(),
+        "nothing changed, nothing sent"
+    );
+
+    let Some(FeedEvent::Cores(cores)) = mirror.cores_changed(Some(pid(3))) else {
+        panic!("a selection adds its line");
+    };
+    let lines: Vec<(u32, u32)> = cores.lines.iter().map(|l| (l.id.pid, l.cpu)).collect();
+    assert_eq!(lines, [(2, 3), (3, 1)]);
+
+    let mut delta = Delta::empty(1, 0);
+    delta.cpu_busy = vec![(2, 64), (9, 99)];
+    assert!(mirror.apply(delta).fits);
+    let Some(FeedEvent::Cores(cores)) = mirror.cores_changed(Some(pid(3))) else {
+        panic!("a busy share moved");
+    };
+    let busy: Vec<u8> = cores.cpus.iter().map(|c| c.cpu.busy).collect();
+    assert_eq!(busy, [0, 0, 64, 0], "an unknown CPU's share is ignored");
 }

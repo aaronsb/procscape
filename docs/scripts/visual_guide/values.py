@@ -37,6 +37,14 @@ FLOOR_ALBEDO = "#020609"  # procscape/src/palette.rs:FLOOR
 GRID = "#1c3c4c"  # procscape/src/palette.rs:GRID
 SELECTION = "#d1ffce"  # procscape/src/palette.rs:SELECTION
 
+# The dark sky (ADR-316): overhead, just above the band's glow, and the band's peak; below the
+# band it is BACKGROUND. The glow's reach above and below the band, radians as e-folds.
+SKY_ZENITH = "#010306"  # procscape/src/palette.rs:SKY_ZENITH
+SKY_LOW = "#040c13"  # procscape/src/palette.rs:SKY_LOW
+SKY_BAND = "#0c212c"  # procscape/src/palette.rs:SKY_BAND
+GLOW_UP = 0.07  # procscape/src/skybox.rs:GLOW_UP
+GLOW_DOWN = 0.018  # procscape/src/skybox.rs:GLOW_DOWN
+
 # Pattern inks in Pattern order: solid, diagonal, dots, crosshatch, vertical. Order mirrored from
 # procscape/src/faceted.rs Pattern::bits, not checked by drift.py (#58).
 PATTERN_INKS = [  # procscape/src/faceted.rs:fn ink
@@ -205,9 +213,9 @@ STRATUM_HOLDS = [  # procscape-layout/src/strata.rs:fn holds
     "remote endpoints", "network interfaces", "processes", "cores, memory, device nodes",
     "disks, filesystems", "firmware, EFI variables, TPM",
 ]
-# Mirrored from procscape/src/strata.rs fn drawn, not checked by drift.py: only the ground's
-# objects are drawn.
-DRAWN = {"ground"}
+# Mirrored from procscape/src/strata.rs fn drawn, not checked by drift.py: the ground's
+# objects, storage's and bedrock's firmware are drawn.
+DRAWN = {"ground", "storage", "bedrock"}
 NOT_DRAWN_TEXT = ["not yet drawn"]  # procscape/src/strata.rs:NOT_DRAWN[]
 NOT_DRAWN = NOT_DRAWN_TEXT[0]
 # The neutral for what no category classifies: the strata frame, and ADR-303's terminals.
@@ -218,6 +226,14 @@ STRATUM_EDGE = 12.0  # procscape/src/labels.rs:STRATUM_EDGE_PX
 STRATA_DIM = "#666666"  # procscape/src/strata.rs:fn legend_rows/from_gray(grey)
 STRATA_NOTE_FONT = 10.0  # procscape/src/strata.rs:NOTE_FONT
 
+# ------------------------------------------------------------ firmware on bedrock (ADR-305 §11)
+
+FIRMWARE_SYSTEM = 4.8  # procscape/src/firmware/mod.rs:SYSTEM_SIDE
+FIRMWARE_DEVICE = 2.4  # procscape/src/firmware/mod.rs:DEVICE_SIDE
+FIRMWARE_THICK = 0.3  # procscape/src/firmware/mod.rs:THICKNESS
+FIRMWARE_TPM = 1.2  # procscape/src/firmware/mod.rs:TPM_SIDE
+FIRMWARE_GAP = 2.4  # procscape/src/firmware/mod.rs:GAP
+
 # ------------------------------------------------------------ beams (ADR-305 §4)
 
 # Riser spots, fixed in the cell's coordinates: two rows of twelve along x, floor k taking spot k.
@@ -225,10 +241,11 @@ SPOT_Z = 5.65  # procscape/src/beams/shape.rs:SPOT_Z
 SPOT_ROW = 0.3  # procscape/src/beams/shape.rs:SPOT_ROW
 SPOT_X0 = -4.4  # procscape/src/beams/shape.rs:SPOT_X0
 SPOT_DX = 0.8  # procscape/src/beams/shape.rs:SPOT_DX
-# The stub's slot past the terminal row, and how far short of the spot's depth it runs along x
-# before turning into +z for the climb (a turn and a climb at their full radii).
+# The stub's slot past the terminal row, and how far short of the spot's depth it ran along x
+# before turning into +z for the climb, as ADR-304's revision and the sheets published with it
+# draw it. The viewer's line no longer jogs (ADR-315), so JOG mirrors no source.
 SLOT_SPACING = 0.3  # procscape/src/beams/shape.rs:SLOT_SPACING
-JOG = TURN_RADIUS + FLATWISE_RADIUS  # procscape/src/beams/shape.rs:JOG
+JOG = TURN_RADIUS + FLATWISE_RADIUS
 # A beam's collar: a square frame lying in the horizon's plane.
 COLLAR = 1.2  # procscape/src/beams/shape.rs:COLLAR
 COLLAR_BAR = 0.25  # procscape/src/beams/shape.rs:COLLAR_BAR

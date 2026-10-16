@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// Nominal tower footprint (SPEC §5).
-const FOOTPRINT: f32 = 2.2;
+pub(crate) const FOOTPRINT: f32 = 2.2;
 /// Lid overhang and height (SPEC §7); a clipped tower's lid stands twice as tall.
 const LID_OVERHANG: f32 = 0.3;
 const LID_HEIGHT: f32 = 0.35;

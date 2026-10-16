@@ -5,17 +5,18 @@ Usage:
     docs/scripts/visual-guide [--check] [SHEET...]
 
 Guide sheets: towers, marks, buses, trunks, direction, legend, terminals,
-strata and inspector. Concept sheets for decision records: adr-303, adr-304,
-adr-305-sky, adr-305-networks, adr-305-groups, adr-305-devices, adr-305-machine,
-adr-305-storage, adr-305-firmware, adr-307, adr-310, adr-311, adr-312, adr-313
-and adr-314.
+strata and inspector. Concept sheets for decision records: adr-203, adr-303,
+adr-304, adr-305-sky, adr-305-networks, adr-305-groups, adr-305-devices,
+adr-305-machine, adr-305-storage, adr-305-firmware, adr-307, adr-310, adr-311,
+adr-312, adr-313, adr-314, adr-315 and adr-316.
 
 With no SHEET it writes every guide sheet to docs/guide/figures/SHEET.svg. A
-concept sheet is written to docs/architecture/viewer/figures/ under its
-record's number (adr-304 to ADR-304-strata.svg, adr-305-sky to
-ADR-305-sky.svg; the table in visual_guide/cli.py names each file) and is drawn
-only when named. Run it after changing what the viewer draws, and commit the
-sheets.
+concept sheet is written to the figures/ folder beside its record under
+docs/architecture/, named by the record's number (adr-304 to
+viewer/figures/ADR-304-strata.svg, adr-203 to
+collector/figures/ADR-203-file-links.svg; the table in visual_guide/cli.py
+names each file), and is drawn only when named. Run it after changing what a
+sheet draws, and commit the sheets.
 
 --check draws in memory and exits 1 when a sheet on disk is missing or
 differs, when a value mirrored from the viewer's Rust source no longer

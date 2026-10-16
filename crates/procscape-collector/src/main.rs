@@ -6,7 +6,11 @@
 //! user over the socket. Privileged, it serves only its restricted peer: the viewer it starts
 //! with `--viewer`, or one viewer admitted by a code the operator asks for.
 
+mod bridges;
+mod cpus;
+mod endpoint_table;
 mod fds;
+mod firmware;
 mod gate;
 mod launch;
 mod maps;
@@ -19,6 +23,7 @@ mod scan;
 mod server;
 mod sockdiag;
 mod state;
+mod storage;
 mod terminal;
 
 use std::{
@@ -63,9 +68,10 @@ struct Cli {
     /// Conceal other users' memory maps: keep sizes, order and each file's own layout, and
     /// put one page at every other boundary, so their address-space randomization stays
     /// hidden from every process of this user, not only the viewer. Also send only the
-    /// relations between this user's own processes, and no terminals of other users'
-    /// processes. By default every map keeps its absolute addresses and every relation is
-    /// sent (SPEC §2, ADR-400, ADR-200).
+    /// relations between this user's own processes, and no terminals, remote endpoints or
+    /// bridged counts of other users' processes. By default every map keeps its absolute
+    /// addresses and every relation and endpoint is sent (SPEC §2, ADR-400, ADR-200,
+    /// ADR-202).
     #[arg(long)]
     conceal: bool,
 
@@ -101,12 +107,41 @@ fn mib(bytes: usize) -> f64 {
     bytes as f64 / f64::from(1 << 20)
 }
 
+/// Prints each bridge with its index, state and subnets (ADR-202 decision 3). Names are
+/// filtered to printable ASCII when read, so they print raw.
+fn print_bridges(bridges: &[procscape_protocol::Bridge]) {
+    for b in bridges {
+        let subnets: Vec<String> = b
+            .subnets
+            .iter()
+            .map(|s| format!("{}/{}", s.addr, s.prefix))
+            .collect();
+        println!(
+            "  bridge {} (index {}, {}): {}",
+            b.name,
+            b.index,
+            if b.up { "up" } else { "down" },
+            subnets.join(" ")
+        );
+    }
+}
+
 fn dump(cli: &Cli, interval: Duration, scan_every: u32) -> io::Result<()> {
-    let mut state = State::new(cli.threads, cli.conceal).scan_every(scan_every);
+    let (firmware, cost) = firmware::read();
+    let mut state = State::new(cli.threads, cli.conceal)
+        .scan_every(scan_every)
+        .firmware(firmware);
     let started = Instant::now();
     state.tick();
     let first_ms = started.elapsed().as_secs_f64() * 1e3;
     let snapshot = state.snapshot();
+    let without = procscape_protocol::Snapshot {
+        firmware: procscape_protocol::Firmware::default(),
+        ..snapshot.clone()
+    };
+    let firmware_bytes = encoded_len(&ServerFrame::Snapshot(snapshot.clone()))?
+        - encoded_len(&ServerFrame::Snapshot(without))?;
+    print_firmware(&snapshot.firmware, cost, firmware_bytes);
 
     let mut regions = 0;
     let (mut kernel, mut unreadable) = (0, 0);
@@ -140,16 +175,19 @@ fn dump(cli: &Cli, interval: Duration, scan_every: u32) -> io::Result<()> {
         .map(|(r, n)| format!("{} {n}", r.label()))
         .collect();
     println!("  roles: {}", role_counts.join(" · "));
+    print_cpus(&snapshot.cpus, state.report.cpus_us);
     if let Some(scan) = &state.report.scan {
         println!("{scan}");
+        print_bridges(&snapshot.bridges);
         print_wire_cost(&snapshot)?;
     }
+    print_storage(&state, &snapshot)?;
 
     std::thread::sleep(interval);
     let delta = state.tick();
     let r = &state.report;
     println!(
-        "delta after {:.1} s: {} added, {} exited, {} info, {} stats, {} maps changed, {} new paths, {} relations, {} ended, {} ends · encoded {} B{}",
+        "delta after {:.1} s: {} added, {} exited, {} info, {} stats, {} maps changed, {} new paths, {} relations, {} ended, {} ends, {} endpoints entered, {} ended · encoded {} B{}",
         interval.as_secs_f64(),
         delta.added.len(),
         delta.exited.len(),
@@ -160,6 +198,8 @@ fn dump(cli: &Cli, interval: Duration, scan_every: u32) -> io::Result<()> {
         delta.relations.len(),
         delta.relations_ended.len(),
         delta.ends.len(),
+        delta.endpoints.len(),
+        delta.endpoints_ended.len(),
         encoded_len(&ServerFrame::Delta(delta.clone()))?,
         if r.scan.is_some() {
             " (a scan tick)"
@@ -168,9 +208,14 @@ fn dump(cli: &Cli, interval: Duration, scan_every: u32) -> io::Result<()> {
         }
     );
     println!(
-        "  read {:.0} ms · apply {:.1} ms · {} maps parsed",
-        r.read_ms, r.apply_ms, r.maps_parsed
+        "  read {:.0} ms · apply {:.1} ms · {} maps parsed · /proc/stat {:.0} µs, {} CPUs' busy share moved",
+        r.read_ms,
+        r.apply_ms,
+        r.maps_parsed,
+        r.cpus_us,
+        delta.cpu_busy.len()
     );
+    print_storage_delta(&delta, &state);
 
     if let Some(pid) = cli.pid {
         dump_process(&state, pid);
@@ -178,21 +223,290 @@ fn dump(cli: &Cli, interval: Duration, scan_every: u32) -> io::Result<()> {
     Ok(())
 }
 
-/// Prints how many bytes the relations and ends add to a snapshot.
+/// Prints what storage a delta carries, and what the tick's storage reads cost.
+fn print_storage_delta(delta: &procscape_protocol::Delta, state: &State) {
+    println!(
+        "  storage in the delta: {} devices, {} removed · {} filesystems, {} removed, {} usage · swap {} · {} disks' I/O · {} processes' file links\n{}",
+        delta.storage.devices.len(),
+        delta.storage.devices_removed.len(),
+        delta.storage.filesystems.len(),
+        delta.storage.filesystems_removed.len(),
+        delta.storage.usage.len(),
+        if delta.storage.swaps.is_some() {
+            "changed"
+        } else {
+            "unchanged"
+        },
+        delta.storage.io.len(),
+        delta.files.len(),
+        state.storage_report()
+    );
+}
+
+/// Prints the CPUs' topology and what reading their busy shares cost (ADR-305 §8).
+fn print_cpus(cpus: &[procscape_protocol::Cpu], micros: f64) {
+    let cores: std::collections::BTreeSet<(u32, u32)> =
+        cpus.iter().map(|c| (c.package, c.core)).collect();
+    let packages: std::collections::BTreeSet<u32> = cpus.iter().map(|c| c.package).collect();
+    println!(
+        "  cpus: {} online on {} cores in {} packages · /proc/stat read and parsed in {micros:.0} µs",
+        cpus.len(),
+        cores.len(),
+        packages.len()
+    );
+}
+
+/// Prints the firmware read at start (ADR-305 §11) and what reading it cost; `bytes` is what
+/// it adds to every snapshot.
+fn print_firmware(fw: &procscape_protocol::Firmware, cost: firmware::ReadCost, bytes: usize) {
+    println!(
+        "firmware: read once in {:.0} µs, {} reads · {bytes} B in every snapshot",
+        cost.elapsed.as_secs_f64() * 1e6,
+        cost.reads
+    );
+    // Firmware strings come from the firmware: print them escaped.
+    match &fw.system {
+        Some(s) => println!(
+            "  system: {:?} {:?} {:?}, board {:?}",
+            s.vendor, s.version, s.date, s.board
+        ),
+        None => println!("  system: no DMI table"),
+    }
+    let efi = match fw.efi {
+        procscape_protocol::Efi::Absent => "not booted through EFI".to_owned(),
+        procscape_protocol::Efi::Unlisted => "efivarfs not listed".to_owned(),
+        procscape_protocol::Efi::Variables(n) => format!("{n} variables"),
+    };
+    let tpm = fw
+        .tpm
+        .map_or_else(|| "none".to_owned(), |v| format!("version {v}"));
+    println!("  EFI: {efi} · TPM: {tpm} · microcode: {:?}", fw.microcode);
+    for (kind, devices) in [("GPU", &fw.gpus), ("NVMe", &fw.disks)] {
+        for d in devices {
+            println!("  {kind} {}: {:?}", d.name, d.version);
+        }
+    }
+}
+
+/// Prints how many bytes the relations and ends, and the endpoint table and bridges, add
+/// to a snapshot.
 fn print_wire_cost(snapshot: &procscape_protocol::Snapshot) -> io::Result<()> {
     let empty = procscape_protocol::Delta::empty(0, 0);
-    let with = procscape_protocol::Delta {
+    let cost = |delta: procscape_protocol::Delta| -> io::Result<usize> {
+        Ok(encoded_len(&ServerFrame::Delta(delta))?
+            - encoded_len(&ServerFrame::Delta(empty.clone()))?)
+    };
+    let relations = cost(procscape_protocol::Delta {
         relations: snapshot.relations.clone(),
         ends: snapshot.ends.clone(),
+        ..empty.clone()
+    })?;
+    let sky = cost(procscape_protocol::Delta {
+        endpoints: snapshot.endpoints.clone(),
+        bridges: snapshot.bridges.clone(),
+        ..empty.clone()
+    })?;
+    println!(
+        "  on the wire: {} relations and {} ends in {relations} B of the snapshot; {} endpoints and {} bridges in {sky} B",
+        snapshot.relations.len(),
+        snapshot.ends.len(),
+        snapshot.endpoints.len(),
+        snapshot.bridges.len()
+    );
+    Ok(())
+}
+
+/// A device number as `major:minor`, with the kernel name of the device or partition it
+/// is, or the first mount point of the filesystem it keys.
+fn device_name(storage: &procscape_protocol::Storage, dev: u32) -> String {
+    let (major, minor) = procscape_protocol::decode_dev(dev);
+    let name = storage
+        .devices
+        .iter()
+        .find_map(|d| {
+            // A device-mapper name may come from a removable disk's header (udisks2's
+            // `luks-<UUID>`), and a kernel name from a driver: print both escaped.
+            if d.dev == dev {
+                return Some(d.display_name().escape_debug().to_string());
+            }
+            d.partitions
+                .iter()
+                .find(|p| p.dev == dev)
+                .map(|p| p.name.escape_debug().to_string())
+        })
+        .or_else(|| {
+            storage
+                .filesystems
+                .iter()
+                .find(|f| f.dev == dev)
+                .map(|f| format!("{:?}", f.label()))
+        });
+    name.map_or_else(
+        || format!("{major}:{minor}"),
+        |n| format!("{major}:{minor} {n}"),
+    )
+}
+
+/// Prints each filesystem with its kind, type, mount points, what it stands on and its
+/// usage.
+fn print_filesystems(storage: &procscape_protocol::Storage, name: &impl Fn(u32) -> String) {
+    #[allow(clippy::cast_precision_loss)] // display only
+    let gib = |bytes: u64| bytes as f64 / f64::from(1 << 30);
+    for f in &storage.filesystems {
+        let usage = f.usage.map_or_else(
+            || "no usage".to_owned(),
+            |u| {
+                format!(
+                    "{:.1} of {:.1} GiB used, {:.1} available",
+                    gib(u.used),
+                    gib(u.size),
+                    gib(u.available)
+                )
+            },
+        );
+        println!(
+            "  filesystem {} {} {} at {:?}{} on {} · {usage}{}{}{}{}",
+            name(f.dev),
+            f.kind.label(),
+            f.fstype.escape_debug(),
+            f.mounts,
+            if f.more_mounts > 0 {
+                format!(" +{}", f.more_mounts)
+            } else {
+                String::new()
+            },
+            f.on.map_or_else(|| "nothing known".to_owned(), name),
+            if f.read_only { " · read-only" } else { "" },
+            f.source
+                .as_ref()
+                .map_or(String::new(), |s| format!(" · source {s:?}")),
+            f.fuse.as_ref().map_or(String::new(), |u| format!(
+                " · FUSE {:?} for uid {:?}",
+                u.subtype, u.owner
+            )),
+            if f.cut { " · cut" } else { "" },
+        );
+    }
+}
+
+/// Prints each process's open files per filesystem, and what storage adds to a snapshot.
+fn print_file_links(
+    snapshot: &procscape_protocol::Snapshot,
+    name: &impl Fn(u32) -> String,
+) -> io::Result<()> {
+    let storage = &snapshot.storage;
+    let names: std::collections::HashMap<procscape_protocol::ProcessId, &str> = snapshot
+        .processes
+        .iter()
+        .map(|p| (p.info.id, p.info.name.as_str()))
+        .collect();
+    let (mut links, mut files, mut elsewhere) = (0, 0u64, 0u64);
+    println!("file links: {} processes", snapshot.files.len());
+    for (id, l) in &snapshot.files {
+        let per: Vec<String> = l
+            .files
+            .iter()
+            .map(|&(dev, n)| format!("{} ×{n}", name(dev)))
+            .collect();
+        links += l.files.len();
+        files += l.files.iter().map(|f| u64::from(f.1)).sum::<u64>();
+        elsewhere += u64::from(l.elsewhere);
+        println!(
+            "  {} {:?}: {} · elsewhere {}",
+            id.pid,
+            names.get(id).copied().unwrap_or("?"),
+            per.join(", "),
+            l.elsewhere
+        );
+    }
+    let empty = procscape_protocol::Delta::empty(0, 0);
+    let with = procscape_protocol::Delta {
+        storage: procscape_protocol::StorageChange::between(
+            &procscape_protocol::Storage::default(),
+            storage,
+        ),
+        files: snapshot.files.clone(),
         ..empty.clone()
     };
     let bytes = encoded_len(&ServerFrame::Delta(with))? - encoded_len(&ServerFrame::Delta(empty))?;
     println!(
-        "  on the wire: {} relations and {} ends in {bytes} B of the snapshot",
-        snapshot.relations.len(),
-        snapshot.ends.len()
+        "  {links} links, {files} files placed, {elsewhere} elsewhere · storage and file links {bytes} B of the snapshot"
     );
     Ok(())
+}
+
+/// Prints what ADR-203 sends: each block device with its partitions and what it stands
+/// on, each filesystem with its kind, type, mount points, backing device and usage, each
+/// swap area, each process's open files per filesystem, and what each read cost. Mount
+/// points are printed escaped, since any user chooses them; no file path, inode or label
+/// is printed, since none is held.
+fn print_storage(state: &State, snapshot: &procscape_protocol::Snapshot) -> io::Result<()> {
+    let storage = &snapshot.storage;
+    let name = |dev| device_name(storage, dev);
+    #[allow(clippy::cast_precision_loss)] // display only
+    let gib = |bytes: u64| bytes as f64 / f64::from(1 << 30);
+    println!(
+        "storage: {} block devices, {} filesystems, {} swap areas",
+        storage.devices.len(),
+        storage.filesystems.len(),
+        storage.swaps.len()
+    );
+    for d in &storage.devices {
+        let on: Vec<String> = d.slaves.iter().map(|&s| name(s)).collect();
+        println!(
+            "  disk {} {} {:.1} GiB{}{}{}",
+            name(d.dev),
+            d.kind.label(),
+            gib(d.bytes()),
+            if d.removable { " removable" } else { "" },
+            if d.rotational { " rotational" } else { "" },
+            if on.is_empty() {
+                String::new()
+            } else {
+                format!(" on {}", on.join(", "))
+            }
+        );
+        for p in &d.partitions {
+            println!(
+                "    partition {} at sector {} {:.1} GiB",
+                name(p.dev),
+                p.start,
+                gib(p.sectors.saturating_mul(512))
+            );
+        }
+    }
+    print_filesystems(storage, &name);
+    for s in &storage.swaps {
+        println!(
+            "  swap {:?} {:.1} GiB, {:.2} GiB used, priority {} on {}",
+            s.kind,
+            gib(s.size),
+            gib(s.used),
+            s.priority,
+            s.on.map_or_else(|| "nothing known".to_owned(), name)
+        );
+    }
+    let report = state.storage_report();
+    for (dev, why) in &report.refused {
+        println!("  usage of {} not measured: {why}", name(*dev));
+    }
+    let table = state.mount_table();
+    println!(
+        "  mount table: {} mounts kept, {} KiB read · {} long lines, {} malformed, FUSE past their budget: {} own, {} others'{}",
+        table.mounts.len(),
+        table.bytes >> 10,
+        table.long_lines,
+        table.malformed,
+        table.fuse_dropped[0],
+        table.fuse_dropped[1],
+        if table.cut() {
+            " (cut: files on the mounts left out count as elsewhere)"
+        } else {
+            ""
+        }
+    );
+    println!("{report}");
+    print_file_links(snapshot, &name)
 }
 
 /// Prints one process's ends, relations and map with each region's role.
@@ -205,7 +519,28 @@ fn dump_process(state: &State, pid: u32) {
     // Names and paths come from other users' processes: print them escaped.
     println!("\npid {pid} {:?} {:?}", p.info.name, p.info.cmdline);
     let id = p.info.id;
-    println!("ends: {:?}", state.ends_of(id));
+    let ends = state.ends_of(id);
+    println!("ends: {ends:?}");
+    for e in &ends.endpoints {
+        match snapshot.endpoints.iter().find(|x| x.id == e.id) {
+            Some(x) => println!("endpoint {} ×{}", x.key.label(), e.count),
+            None => println!("endpoint #{} ×{} (not in the table)", e.id, e.count),
+        }
+    }
+    if ends.endpoints_left > 0 {
+        println!("endpoints left out: {}", ends.endpoints_left);
+    }
+    for b in &ends.bridged {
+        let name = snapshot
+            .bridges
+            .iter()
+            .find(|x| x.index == b.bridge)
+            .map_or("?", |x| x.name.as_str());
+        println!("bridged {name} ×{}", b.count);
+    }
+    if let Some((_, links)) = snapshot.files.iter().find(|(f, _)| *f == id) {
+        println!("file links: {links:?}");
+    }
     for r in state.relations().iter().filter(|r| r.a == id || r.b == id) {
         println!(
             "relation {} {} -> {} ×{}{}",
@@ -339,10 +674,14 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Once, after the viewer is started: the firmware cannot change while the host runs.
+    let (firmware, _) = firmware::read();
     let served = server::run(
         peers,
         interval,
-        State::new(cli.threads, cli.conceal).scan_every(scan_every),
+        State::new(cli.threads, cli.conceal)
+            .scan_every(scan_every)
+            .firmware(firmware),
         (cli.conceal, privileged),
         cli.verbose,
     );

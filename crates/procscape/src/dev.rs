@@ -10,14 +10,16 @@
 //! | Request | Reply |
 //! |---|---|
 //! | `ping` | `{"ok":true}` |
-//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the last routing pass (relations given, routed, milliseconds, its latency from the change it answers, whether a pass is pending, passes run, passes skipped as unchanged, the longest main-thread frame routing took since the last `state`), and what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds) |
+//! | `state` | pid, frame, fps, tower count, feed steps still queued (a pid selected while its tower is queued selects nothing: wait for `queued` to reach 0), entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the selected piece of firmware's name and each piece drawn with the centre of its top, the cores (CPUs drawn, core lines, the selected CPU), the last routing pass (relations given, routed, milliseconds, its latency from the change it answers, whether a pass is pending, passes run, passes skipped as unchanged, the longest main-thread frame routing took since the last `state`), what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds), and the sky (the deck's height, endpoints drawn, and each cloud's key, squares and oldest square's centre) |
+//! | `timings` or `timings reset` | the frame intervals since the viewer started or the last reset: frames, mean, median, 99th percentile and longest in milliseconds, how many took over 33 and over 100 ms, and the eight longest with their frame numbers; `reset` empties the record |
 //! | `wait <frames>` | sent once that many more frames have run |
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
 //! | `fly <x> <y> <z> <yaw> <pitch>`, `fly on` or `fly off` | enters fly mode at that pose or from the current view (as `F` does), or returns to orbit; fly pitch is look elevation, negative looking down (the opposite sense to `orbit`'s) |
-//! | `look <pid> [<distance>]` | points the camera at that process's tower, from 40 away by default |
-//! | `select <pid> [listening\|unpaired\|unplaced\|beam]`, `select bus <pid> <pid> [unix\|pipe\|inet\|shared]` or `select none` | selects that process's tower, its terminal of that class or its beam, or the bus between two processes tied at the middle of its route, opening its panel beside any other (ADR-309); or clears every selection; an error when no tower has that pid, no such terminal or beam is drawn or no such bus is routed |
+//! | `look <pid> [<distance>]` or `look storage [<distance>]` | points the camera at that process's tower, from 40 away by default, or at the middle of the storage stratum, from 80 |
+//! | `select <pid> [listening\|unpaired\|unplaced\|beam]`, `select bus <pid> <pid> [unix\|pipe\|inet\|shared]`, `select disk <name>`, `select fs <mount point>`, `select firmware <system\|efi\|tpm\|microcode\|cardN\|nvmeN>`, `select core <cpu>`, `select endpoint <id>`, `select cloud <port\|ephemeral>` or `select none` | selects that process's tower, its terminal of that class or its beam, the bus between two processes tied at the middle of its route, the disk with that kernel or device-mapper name, the filesystem mounted there, that piece of firmware on bedrock, the core of that CPU, or an endpoint by its id in the table or a cloud by its key, opening its panel beside any other (ADR-309); or clears every selection; an error when no tower has that pid, no such terminal, beam, disk, filesystem, piece of firmware, core, endpoint or cloud is drawn or no such bus is routed |
 //! | `click <x> <y>` | picks at that viewport point, in logical pixels, as a click there would, without a real click's egui and fly-mode checks |
+//! | `sky [deck <height above the horizon>\|square <grid cells>]` | sets the sky deck's height above the horizon (above 0, at most 2,000) or a cloud square's side in floor-grid cells (1 to 8), laying the clouds out again at a new size, and replies with the scale in force; the defaults are ADR-304's 36 and one cell |
 //! | `filter [<text>]` | narrows the bus panel's list to the buses whose text holds that text, ignoring case, or with none shows them all; a new bus selection clears it, so `wait` a frame after `select` or `click` first |
 //! | `rearrange` | asks the collector link for a fresh layout |
 //! | `trunks <n>` or `trunks off` | sets the bus trunk threshold, or turns trunks off |
@@ -66,13 +68,17 @@ use crate::{
     beams::DrawnBeams,
     buses::{self, BusStyle, Relations, RouteStats, RoutingJob, lines::BusLines},
     camera::{FLY_PITCH_LIMIT, FlyCamera, FlyRequest, OrbitCamera, apply_orbit},
+    cores::{Cores, DrawnCores},
+    firmware::{DrawnFirmware, Piece, SelectedFirmware},
     inspector::BusFilter,
     link::{Link, LinkCommand, LinkStatus},
     peer::{Closer, DevGate},
     routes::{self, Endpoint, Kind, Relation},
-    select::{SelectRequest, Selected, SelectedBus, bus_between},
+    select::{SelectRequest, Selected, SelectedBus, SelectedCore, SkyPick, bus_between},
+    sky::{CloudKey, DrawnSky, SkyScale},
+    storage::{DrawnStorage, SelectedStorage, StorageKey, StorageScene},
     terminals::{Class, DrawnTerminals, TerminalStats},
-    towers::Tower,
+    towers::{Backlog, Tower},
 };
 
 /// Longest request line accepted, in bytes.
@@ -124,6 +130,9 @@ impl Plugin for DevControlPlugin {
             stop,
         })
         .init_resource::<PendingWaits>()
+        .init_resource::<SkyScale>()
+        .init_resource::<FrameTimes>()
+        .add_systems(First, clock_frame)
         .add_systems(
             Update,
             (handle_requests, release_waits).chain().before(apply_orbit),
@@ -158,6 +167,65 @@ impl Requests {
         } else {
             queued
         }
+    }
+}
+
+/// Each frame's interval since the one before it, by frame number, for `timings`: the time
+/// from one frame's start to the next's, so whatever held the main thread is in it.
+#[derive(Resource, Default)]
+struct FrameTimes {
+    last: Option<Instant>,
+    intervals: Vec<(u32, f32)>,
+}
+
+impl FrameTimes {
+    /// The reply to `timings`: the record, or with `reset`, empties it.
+    fn answer(&mut self, args: &str) -> String {
+        if args == "reset" {
+            self.intervals.clear();
+            return ok_reply();
+        }
+        self.json()
+    }
+
+    /// The record as one reply line.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn json(&self) -> String {
+        let mut ms: Vec<f32> = self.intervals.iter().map(|&(_, ms)| ms).collect();
+        ms.sort_by(f32::total_cmp);
+        let at = |q: f32| {
+            ms.get((ms.len().saturating_sub(1) as f32 * q).round() as usize)
+                .copied()
+                .unwrap_or(0.0)
+        };
+        let mean = ms.iter().sum::<f32>() / ms.len().max(1) as f32;
+        let mut worst = self.intervals.clone();
+        worst.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let worst: Vec<String> = worst
+            .iter()
+            .take(8)
+            .map(|(frame, ms)| format!("[{frame},{ms:.1}]"))
+            .collect();
+        format!(
+            r#"{{"ok":true,"frames":{},"mean":{mean:.2},"p50":{:.2},"p99":{:.2},"max":{:.1},"over33":{},"over100":{},"worst":[{}]}}"#,
+            ms.len(),
+            at(0.5),
+            at(0.99),
+            at(1.0),
+            ms.iter().filter(|&&m| m > 33.0).count(),
+            ms.iter().filter(|&&m| m > 100.0).count(),
+            worst.join(","),
+        )
+    }
+}
+
+/// Records how long it has been since the last frame started.
+fn clock_frame(mut times: ResMut<FrameTimes>, frame: Res<FrameCount>) {
+    let now = Instant::now();
+    if let Some(last) = times.last.replace(now) {
+        times
+            .intervals
+            .push((frame.0, (now - last).as_secs_f32() * 1000.0));
     }
 }
 
@@ -515,6 +583,31 @@ fn parse_look(
     Ok(orbit)
 }
 
+/// Parses ` [<distance>]` after `look storage` onto `orbit`: aimed at the middle of the
+/// storage stratum from below the floor, as `B` aims it, from 80 away by default.
+fn look_storage(
+    args: &str,
+    drawn: &DrawnStorage,
+    current: OrbitCamera,
+) -> Result<OrbitCamera, String> {
+    let distance = match args.trim() {
+        "" => 80.0,
+        d => d
+            .parse::<f32>()
+            .ok()
+            .filter(|d| d.is_finite())
+            .ok_or_else(|| "usage: look storage [<distance>]".to_owned())?,
+    };
+    let bounds = drawn
+        .0
+        .bounds()
+        .ok_or_else(|| "no storage drawn".to_owned())?;
+    let mut orbit = crate::storage::looking_below(current, bounds);
+    orbit.distance = distance;
+    orbit.clamp_limits();
+    Ok(orbit)
+}
+
 /// The camera as JSON: its mode and, in orbit, the orbit; in fly mode, the pose.
 fn camera_json((o, t, fly): (&OrbitCamera, &Transform, Option<&FlyCamera>)) -> String {
     match fly {
@@ -548,6 +641,65 @@ fn drawing_json(r: &RouteStats, t: &TerminalStats) -> String {
         t.meshes,
         t.spawned,
         t.ms
+    )
+}
+
+/// Most grid cells a cloud square may span through the dev socket.
+const MAX_SQUARE_CELLS: u32 = 8;
+/// Highest the sky deck may stand above the horizon through the dev socket.
+const MAX_DECK: f32 = 2000.0;
+
+/// Sets the sky's scale for comparing sizes: `deck <above horizon>` or `square <cells>`,
+/// replying with the scale now in force.
+fn set_sky(args: &str, scale: &mut ResMut<SkyScale>) -> String {
+    const USAGE: &str = "usage: sky deck <height above the horizon> | sky square <grid cells>";
+    let words: Vec<&str> = args.split_whitespace().collect();
+    let set = match words[..] {
+        ["deck", h] => h
+            .parse::<f32>()
+            .ok()
+            .filter(|h| h.is_finite() && *h > 0.0 && *h <= MAX_DECK)
+            .map(|h| scale.above_horizon = h),
+        ["square", n] => n
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (1..=MAX_SQUARE_CELLS).contains(n))
+            .map(|n| scale.cells = n),
+        [] => Some(()),
+        _ => None,
+    };
+    match set {
+        Some(()) => format!(
+            r#"{{"ok":true,"deck_above_horizon":{},"square_cells":{}}}"#,
+            scale.above_horizon, scale.cells
+        ),
+        None => error_reply(USAGE),
+    }
+}
+
+/// The sky as JSON: the deck's height, how many endpoints are drawn, and each cloud's key,
+/// squares and the centre of its oldest square, so a script can frame them.
+fn sky_json(sky: &DrawnSky) -> String {
+    let clouds: Vec<String> = sky
+        .clouds
+        .iter()
+        .map(|c| {
+            let at = c.anchor(sky.deck, sky.square);
+            format!(
+                r#"{{"key":{},"squares":{},"at":[{},{},{}]}}"#,
+                json_string(&c.key.to_string()),
+                c.squares.len(),
+                at.x,
+                at.y,
+                at.z
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"deck":{},"endpoints":{},"clouds":[{}]}}"#,
+        sky.deck,
+        sky.endpoints.len(),
+        clouds.join(",")
     )
 }
 
@@ -595,6 +747,29 @@ fn selection_json(selected: &Selected, bus: &SelectedBus, filter: &BusFilter) ->
     (process, bus)
 }
 
+/// The firmware as JSON: the selected piece's name, `null` when none is, and the pieces drawn,
+/// in row order, each by its name and the centre of its top.
+fn firmware_json(selected: SelectedFirmware, drawn: &DrawnFirmware) -> String {
+    let names: Vec<String> = drawn
+        .0
+        .iter()
+        .map(|p| {
+            let top = p.top();
+            format!(
+                r#"{{"name":{},"top":[{:.2},{:.2},{:.2}]}}"#,
+                json_string(&p.piece.name()),
+                top.x,
+                top.y,
+                top.z
+            )
+        })
+        .collect();
+    let selected = selected
+        .0
+        .map_or_else(|| "null".to_owned(), |p| json_string(&p.name()));
+    format!(r#"{{"selected":{selected},"drawn":[{}]}}"#, names.join(","))
+}
+
 /// Sets the bus panel's filter to `text`, or empties it; an error with no bus selected.
 fn set_filter(text: &str, bus: &SelectedBus, filter: &mut BusFilter) -> String {
     if bus.0.is_none() {
@@ -636,7 +811,9 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
     if verb == "select" {
         let usage = || {
             "usage: select <pid> [listening|unpaired|unplaced|beam] \
-             | select bus <pid> <pid> [unix|pipe|inet|shared] | select none"
+             | select bus <pid> <pid> [unix|pipe|inet|shared] \
+             | select firmware <system|efi|tpm|microcode|cardN|nvmeN> | select core <cpu> \
+             | select endpoint <id> | select cloud <port|ephemeral> | select none"
                 .to_owned()
         };
         let words: Vec<&str> = args.split_whitespace().collect();
@@ -649,8 +826,18 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
         };
         return match words[..] {
             ["none"] => Ok(SelectRequest::Clear),
+            ["endpoint", id] => pid(id).map(|id| SelectRequest::Sky(SkyPick::Endpoint(id))),
+            ["cloud", "ephemeral"] => Ok(SelectRequest::Sky(SkyPick::Cloud(CloudKey::Ephemeral))),
+            ["cloud", port] => port
+                .parse::<u16>()
+                .map(|p| SelectRequest::Sky(SkyPick::Cloud(CloudKey::Port(p))))
+                .map_err(|_| usage()),
+            ["firmware", name] => Piece::named(name)
+                .map(SelectRequest::Firmware)
+                .ok_or_else(usage),
             ["bus", p, q] => Ok(SelectRequest::Bus(pid(p)?, pid(q)?, None)),
             ["bus", p, q, k] => Ok(SelectRequest::Bus(pid(p)?, pid(q)?, Some(kind(k)?))),
+            ["core", n] => pid(n).map(SelectRequest::Core),
             [p] => pid(p).map(SelectRequest::Pid),
             [p, "beam"] => pid(p).map(SelectRequest::Beam),
             [p, class] => {
@@ -675,12 +862,18 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
     }
 }
 
-/// `request` when what it names stands: a tower for its pid, the terminal or the beam it asks
-/// for, or a bus routed between its pids.
+/// `request` when what it names stands: a tower for its pid, the terminal, beam, piece of
+/// firmware or core it asks for, or a bus routed between its pids.
 fn present(
     request: SelectRequest,
     towers: &Query<(&Tower, &Transform)>,
-    (drawn, beams): (&DrawnTerminals, &DrawnBeams),
+    (drawn, beams, firmware, cores, sky): (
+        &DrawnTerminals,
+        &DrawnBeams,
+        &DrawnFirmware,
+        &DrawnCores,
+        &DrawnSky,
+    ),
     buses: &BusLines,
 ) -> Result<SelectRequest, String> {
     match request {
@@ -697,6 +890,18 @@ fn present(
         }
         SelectRequest::Bus(p, q, kind) if bus_between(&buses.0, p, q, kind).is_none() => {
             Err(format!("no bus routed between pids {p} and {q}"))
+        }
+        SelectRequest::Sky(SkyPick::Endpoint(id)) if sky.endpoint(id).is_none() => {
+            Err(format!("no endpoint {id} drawn"))
+        }
+        SelectRequest::Sky(SkyPick::Cloud(key)) if sky.cloud(key).is_none() => {
+            Err(format!("no cloud of {key} drawn"))
+        }
+        SelectRequest::Firmware(piece) if firmware.find(piece).is_none() => {
+            Err(format!("no firmware {} drawn", piece.name()))
+        }
+        SelectRequest::Core(n) if cores.get(n).is_none() => {
+            Err(format!("no core drawn for cpu {n}"))
         }
         _ => Ok(request),
     }
@@ -740,16 +945,104 @@ fn capture(
 }
 
 /// What the requests read of what is drawn: the last routing pass, what drawing terminals
-/// cost, the terminals and beams as drawn, and every bus's centreline.
+/// cost, the terminals, beams and firmware as drawn, every bus's centreline, the storage
+/// stratum, and the cores as drawn and fed with the selected one.
 type Drawing<'w> = (
     ResMut<'w, RouteStats>,
     Res<'w, TerminalStats>,
     Res<'w, DrawnTerminals>,
     Res<'w, DrawnBeams>,
+    Res<'w, DrawnFirmware>,
     Res<'w, BusLines>,
+    Res<'w, DrawnStorage>,
+    Res<'w, StorageScene>,
+    (Res<'w, DrawnCores>, Res<'w, Cores>, Res<'w, SelectedCore>),
+    Res<'w, DrawnSky>,
 );
 
-#[allow(clippy::too_many_arguments)]
+/// The disk or filesystem `select disk <name>` or `select fs <mount point>` names, while it
+/// is drawn; `what` is `disk` or `fs`.
+fn storage_named(
+    what: &str,
+    name: &str,
+    scene: &StorageScene,
+    drawn: &DrawnStorage,
+) -> Result<SelectRequest, String> {
+    let key = if what == "disk" {
+        scene
+            .storage
+            .devices
+            .iter()
+            .find(|d| d.name == name || d.dm_name.as_deref() == Some(name))
+            .map(|d| StorageKey::Disk(d.dev))
+    } else {
+        scene
+            .storage
+            .filesystems
+            .iter()
+            .find(|f| f.mounts.iter().any(|m| m == name))
+            .map(|f| StorageKey::Fs(f.dev))
+    };
+    key.filter(|&k| drawn.0.find(k).is_some())
+        .map(SelectRequest::Storage)
+        .ok_or_else(|| format!("no {what} {name} drawn"))
+}
+
+/// The storage selection and the stratum as JSON: what is selected, how many objects are
+/// drawn, and the middle of their boxes.
+fn storage_json(selected: SelectedStorage, drawn: &DrawnStorage) -> String {
+    let selected = match selected.0 {
+        Some(StorageKey::Disk(dev)) => format!(r#""disk {dev}""#),
+        Some(StorageKey::Fs(dev)) => format!(r#""fs {dev}""#),
+        None => "null".to_owned(),
+    };
+    let centre = drawn.0.bounds().map_or_else(
+        || "null".to_owned(),
+        |(lo, hi)| {
+            let c = (lo + hi) * 0.5;
+            format!("[{:.1},{:.1},{:.1}]", c.x, c.y, c.z)
+        },
+    );
+    format!(
+        r#"{{"selected":{selected},"objects":{},"centre":{centre}}}"#,
+        drawn.0.placed.len()
+    )
+}
+
+/// The cores as JSON: CPUs drawn, core lines, and the selected CPU.
+fn cores_json(drawn: &DrawnCores, cores: &Cores, selected: SelectedCore) -> String {
+    format!(
+        r#"{{"drawn":{},"lines":{},"selected":{}}}"#,
+        drawn.0.len(),
+        cores.lines.len(),
+        selected
+            .0
+            .map_or_else(|| "null".to_owned(), |n| n.to_string())
+    )
+}
+
+/// What the socket sets and reads beside the scene: the buses' style, the sky's scale, the
+/// frame clock, the feed's backlog, and routing's relations and job (for `routes` and
+/// `background`).
+type Settings<'w> = (
+    ResMut<'w, BusStyle>,
+    ResMut<'w, SkyScale>,
+    ResMut<'w, FrameTimes>,
+    Res<'w, Backlog>,
+    Res<'w, Relations>,
+    ResMut<'w, RoutingJob>,
+);
+
+/// Every slot's selection, and the bus panel's filter.
+type Selections<'w> = (
+    Res<'w, Selected>,
+    Res<'w, SelectedBus>,
+    ResMut<'w, BusFilter>,
+    Res<'w, SelectedFirmware>,
+    Res<'w, SelectedStorage>,
+);
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one arm per request
 fn handle_requests(
     mut commands: Commands,
     requests: Res<Requests>,
@@ -764,9 +1057,20 @@ fn handle_requests(
     mut exit: MessageWriter<AppExit>,
     mut fly: MessageWriter<FlyRequest>,
     mut select: MessageWriter<SelectRequest>,
-    (selected, selected_bus, mut filter): (Res<Selected>, Res<SelectedBus>, ResMut<BusFilter>),
-    (mut buses, relations, mut job): (ResMut<BusStyle>, Res<Relations>, ResMut<RoutingJob>),
-    (mut routing, terminals, drawn, beams, lines): Drawing,
+    (selected, selected_bus, mut filter, selected_firmware, selected_storage): Selections,
+    (mut buses, mut scale, mut times, backlog, relations, mut job): Settings,
+    (
+        mut routing,
+        terminals,
+        drawn,
+        beams,
+        firmware,
+        lines,
+        stratum,
+        scene,
+        (drawn_cores, cores, core),
+        sky,
+    ): Drawing,
 ) {
     if requests.stop.load(Ordering::SeqCst) {
         waits.0.clear();
@@ -779,6 +1083,8 @@ fn handle_requests(
             ("trunks" | "bundling" | "levels", args) => Some(set_style(verb, args, &mut buses)),
             ("background", args) => Some(set_background(args, &mut job)),
             ("routes", path) => Some(write_routes(path, &towers, &relations.0)),
+            ("sky", args) => Some(set_sky(args, &mut scale)),
+            ("timings", "" | "reset") => Some(times.answer(args)),
             ("state", "") => {
                 let fps = diagnostics
                     .get(&FrameTimeDiagnosticsPlugin::FPS)
@@ -791,11 +1097,15 @@ fn handle_requests(
                 // Each `state` reports the longest routing frame since the one before.
                 routing.frame_ms_max = 0.0;
                 let (selected, bus) = selection_json(&selected, &selected_bus, &filter);
+                let storage = storage_json(*selected_storage, &stratum);
+                let firmware = firmware_json(*selected_firmware, &firmware);
+                let (cores, sky) = (cores_json(&drawn_cores, &cores, *core), sky_json(&sky));
                 Some(format!(
-                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},"bus":{bus},{drawing}}}"#,
+                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"queued":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},"bus":{bus},"firmware":{firmware},"cores":{cores},"storage":{storage},{drawing},"sky":{sky}}}"#,
                     std::process::id(),
                     frame.0,
                     towers.iter().count(),
+                    backlog.len(),
                     entities.iter().count(),
                 ))
             }
@@ -821,6 +1131,8 @@ fn handle_requests(
                 Ok((_, _, Some(_))) => error_reply("flying; send `fly off` first"),
                 Ok((mut orbit, _, None)) => match if verb == "orbit" {
                     parse_orbit(args, *orbit)
+                } else if let Some(rest) = args.strip_prefix("storage") {
+                    look_storage(rest, &stratum, *orbit)
                 } else {
                     parse_look(args, &towers, *orbit)
                 } {
@@ -839,10 +1151,21 @@ fn handle_requests(
                 }
                 Err(e) => error_reply(&e),
             }),
+            ("select", args) if args.starts_with("disk ") || args.starts_with("fs ") => {
+                let (what, name) = args.split_once(' ').unwrap_or_default();
+                Some(match storage_named(what, name.trim(), &scene, &stratum) {
+                    Ok(request) => {
+                        select.write(request);
+                        ok_reply()
+                    }
+                    Err(e) => error_reply(&e),
+                })
+            }
             ("select" | "click", args) => Some(
-                match parse_select(verb, args)
-                    .and_then(|r| present(r, &towers, (&drawn, &beams), &lines))
-                {
+                match parse_select(verb, args).and_then(|r| {
+                    let drawn = (&*drawn, &*beams, &*firmware, &*drawn_cores, &*sky);
+                    present(r, &towers, drawn, &lines)
+                }) {
                     Ok(request) => {
                         select.write(request);
                         ok_reply()

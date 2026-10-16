@@ -2,12 +2,16 @@
 //!
 //! A relation joins two processes by kind and stands for every kernel object of that kind
 //! between them. A socket that forms no relation ends in a terminal, which travels as a
-//! count in its process's [`Ends`]. No path, remote address or port, or inode travels: the
-//! only port sent is a listening socket's own, with a scope in place of its address.
+//! count in its process's [`Ends`]. No path or inode travels. The only local port sent is a
+//! listening socket's own, with a scope in place of its address; the far ends of connections
+//! off the host travel as ids into the endpoint table ([`crate::sky`], ADR-202).
 
 use serde::{Deserialize, Serialize};
 
-use crate::ProcessId;
+use crate::{
+    ProcessId,
+    sky::{BridgedCount, EndpointCount},
+};
 
 /// What joins two processes, in the order the viewer's trays lay buses (SPEC §9).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -164,8 +168,8 @@ pub const MAX_PORTS: usize = 64;
 pub const MAX_RELATION_BYTES: usize = 38;
 
 /// The most bytes one process's [`Ends`] with its identity encodes to, at [`MAX_PORTS`]
-/// ports.
-pub const MAX_ENDS_BYTES: usize = 360;
+/// ports, [`crate::sky::MAX_ENDPOINTS_PER_PROCESS`] endpoints and [`crate::sky::MAX_BRIDGES`] bridged counts.
+pub const MAX_ENDS_BYTES: usize = 1700;
 
 /// Whether a process's descriptors were read in the last relations scan.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -191,7 +195,9 @@ pub enum FdState {
 pub struct Ends {
     /// Listening sockets.
     pub listening: Listening,
-    /// TCP and UDP sockets talking to another machine.
+    /// TCP and UDP sockets talking to another machine: those counted in `endpoints`, and
+    /// those past them in `endpoints_left`. Connections on a local bridge's network are in
+    /// `bridged` instead (ADR-202 decision 2).
     pub off_host: u32,
     /// Sockets and pipe ends whose other side no readable process holds; under `--conceal`,
     /// none of the user's own processes. After a cut pass, for a process the last complete
@@ -209,6 +215,15 @@ pub struct Ends {
     /// Relations of this process left out: past the cap per process and kind, or past
     /// the scan's cap on relations.
     pub relations_left: u32,
+    /// The endpoints its off-host connections reach, with its connections to each, ordered
+    /// by count and then id, at most [`crate::sky::MAX_ENDPOINTS_PER_PROCESS`] (ADR-202 decision 2).
+    pub endpoints: Vec<EndpointCount>,
+    /// Distinct endpoints left out: past [`crate::sky::MAX_ENDPOINTS_PER_PROCESS`], or not entered
+    /// because the endpoint table was full.
+    pub endpoints_left: u32,
+    /// Its connections per local bridge, by the bridge's index, at most [`crate::sky::MAX_BRIDGES`]
+    /// (ADR-202 decision 3).
+    pub bridged: Vec<BridgedCount>,
     /// The process's network namespace's TCP and UDP tables were cut at their limit, so
     /// its inet counts may be short.
     pub tables_cut: bool,
@@ -253,6 +268,7 @@ impl Ends {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sky::{MAX_BRIDGES, MAX_ENDPOINTS_PER_PROCESS};
 
     #[test]
     fn should_keep_the_lowest_64_distinct_ports_and_count_the_rest() {
@@ -284,8 +300,8 @@ mod tests {
     }
 
     /// Every field that travels, named. A new field fails to compile here until someone
-    /// has checked it carries no path, inode, remote address or remote port (ADR-200
-    /// decision 10) and added it.
+    /// has checked it carries no path or inode (ADR-200 decision 10) and no remote address
+    /// beyond ADR-202's endpoints, and added it.
     #[test]
     fn should_send_only_the_reviewed_fields() {
         let Relation {
@@ -335,6 +351,9 @@ mod tests {
             ports: _,
             ports_left: _,
             relations_left: _,
+            endpoints: _,
+            endpoints_left: _,
+            bridged: _,
             tables_cut: _,
             unpaired_stale: _,
             fds: _,
@@ -394,6 +413,21 @@ mod tests {
             .collect();
         ends.set_ports(ports, usize::MAX);
         ends.ports_left = u32::MAX;
+        ends.endpoints = vec![
+            EndpointCount {
+                id: u32::MAX,
+                count: u32::MAX,
+            };
+            MAX_ENDPOINTS_PER_PROCESS
+        ];
+        ends.endpoints_left = u32::MAX;
+        ends.bridged = vec![
+            BridgedCount {
+                bridge: u32::MAX,
+                count: u32::MAX,
+            };
+            MAX_BRIDGES
+        ];
         assert!(
             size(&(id, ends.clone())) <= MAX_ENDS_BYTES,
             "{}",

@@ -9,7 +9,7 @@ use std::{
     time::Instant,
 };
 
-use procscape_protocol::{Ends, Relation, RelationKind};
+use procscape_protocol::{Ends, Relation, RelationKind, Role};
 use rustix::fs::{AtFlags, Mode, OFlags, StatxFlags};
 
 use crate::{
@@ -322,6 +322,20 @@ pub struct ScanReport {
     pub ends: Ends,
     /// Listening ports sent, summed over processes, those left out included.
     pub ports: usize,
+    /// Time reading the bridges and their routes, ms.
+    pub bridges_ms: f64,
+    /// Bridges on the host.
+    pub bridges: usize,
+    /// Entries in the endpoint table.
+    pub endpoints: usize,
+    /// Connections to service endpoints the ends name, summed over processes.
+    pub service: u64,
+    /// Connections from client endpoints the ends name, summed over processes.
+    pub client: u64,
+    /// Distinct endpoints the caps left out, summed over processes.
+    pub endpoints_left: u64,
+    /// Connections on a local bridge's network, summed over processes.
+    pub bridged: u64,
 }
 
 impl ScanReport {
@@ -350,9 +364,10 @@ impl ScanReport {
     /// One line for `-v`.
     pub fn summary(&self) -> String {
         format!(
-            "relations scan: {} relations ({} candidate) · {} descriptors · {} unreadable, {} skipped · {} pairing ops{} · {:.1} ms",
+            "relations scan: {} relations ({} candidate) · {} endpoints · {} descriptors · {} unreadable, {} skipped · {} pairing ops{} · {:.1} ms",
             self.relations.iter().sum::<usize>(),
             self.candidates,
+            self.endpoints,
             self.descriptors,
             self.unreadable,
             self.skipped,
@@ -399,9 +414,33 @@ impl ScanReport {
         }
     }
 
+    /// Sums where the ends' connections off the host go (ADR-202): to service and client
+    /// endpoints, by `role` of each id, past the caps, and on local bridges; with the
+    /// endpoint table's size and the bridges'.
+    pub fn tally_sky<'a>(
+        &mut self,
+        ends: impl Iterator<Item = &'a Ends>,
+        role: impl Fn(u32) -> Option<Role>,
+        endpoints: usize,
+        bridges: usize,
+    ) {
+        (self.endpoints, self.bridges) = (endpoints, bridges);
+        for e in ends {
+            for c in &e.endpoints {
+                match role(c.id) {
+                    Some(Role::Service) => self.service += u64::from(c.count),
+                    Some(Role::Client) => self.client += u64::from(c.count),
+                    None => {}
+                }
+            }
+            self.endpoints_left += u64::from(e.endpoints_left);
+            self.bridged += e.bridged.iter().map(|b| u64::from(b.count)).sum::<u64>();
+        }
+    }
+
     /// The reader time from listing descriptors through pairing, ms.
     pub fn total_ms(&self) -> f64 {
-        self.fd_ms + self.unix_ms + self.tables_ms + self.pair_ms
+        self.fd_ms + self.unix_ms + self.tables_ms + self.bridges_ms + self.pair_ms
     }
 }
 
@@ -450,6 +489,16 @@ impl fmt::Display for ScanReport {
         )?;
         writeln!(
             f,
+            "  off the host: {} endpoints in the table · service {} client {} connections · {} endpoints past the caps · bridged {} on {} bridges",
+            self.endpoints,
+            self.service,
+            self.client,
+            self.endpoints_left,
+            self.bridged,
+            self.bridges
+        )?;
+        writeln!(
+            f,
             "  descriptors: {} processes read, {} cut, {} unreadable, {} skipped, {} withheld, {} kernel threads, {} dropped · {} links, {} followed, {} fdinfo, {} refused · netns unreadable {}",
             self.read,
             self.cut,
@@ -481,10 +530,11 @@ impl fmt::Display for ScanReport {
         )?;
         write!(
             f,
-            "  time: descriptors {:.1} ms (reader time) · unix dump {:.1} ms · tables {:.1} ms · pairing {:.1} ms, {} ops{} · total {:.1} ms",
+            "  time: descriptors {:.1} ms (reader time) · unix dump {:.1} ms · tables {:.1} ms · bridges {:.2} ms · pairing {:.1} ms, {} ops{} · total {:.1} ms",
             self.fd_ms,
             self.unix_ms,
             self.tables_ms,
+            self.bridges_ms,
             self.pair_ms,
             self.pair_ops,
             self.cut_note(),

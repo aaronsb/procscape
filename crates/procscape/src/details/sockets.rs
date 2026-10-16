@@ -7,7 +7,9 @@
 //! whether its namespace's tables were cut.
 //!
 //! A terminal's own inspector (ADR-309) shows the part of this section that is about its
-//! class, [`terminal`]; a beam's shows the part about its off-host connections, [`beam`].
+//! class, [`terminal`]; a beam's shows the part about its off-host connections, [`beam`]:
+//! their count, the endpoints they reach with the connections to each and how many more the
+//! collector left out, and its connections on this host's bridges (ADR-202).
 
 use bevy_egui::egui;
 use procscape_protocol::{Ends, FdState, PortScope};
@@ -15,6 +17,7 @@ use procscape_protocol::{Ends, FdState, PortScope};
 use crate::{
     legend,
     routes::Kind,
+    sky::SkyTable,
     terminals::{Class, LINGER_SECONDS},
 };
 
@@ -148,7 +151,7 @@ const UNPLACED: &str =
     "Unplaced: its network namespace, or that namespace's tables, could not be read.";
 const TABLES_CUT: &str =
     "Its namespace's TCP and UDP tables were cut: network counts may be short.";
-const ENDPOINTS: &str = "Which remote addresses and ports they reach is not read yet.";
+const ENDPOINTS: &str = "Which remote addresses and ports they reach was not sent.";
 
 /// Whether the collector read the process's descriptors in its last scan: `Read` is complete,
 /// and `Cut` is read up to its limit, so a class found empty there may hold sockets it never reached.
@@ -254,10 +257,15 @@ fn held(s: &Sockets, piece: &str, drawn: u32) -> String {
     format!("{found}: its {piece} {holds}")
 }
 
-/// A beam's section: its off-host connections in the last scan, and what the section's notes
-/// say of them, in order. `drawn` is the count the beam stands for, which it holds a while
-/// after the count falls to none.
-fn beam_text(s: &Sockets, drawn: u32) -> (Vec<(&'static str, String)>, Vec<String>) {
+/// A beam's section: its off-host connections in the last scan, the endpoints they reach
+/// with the connections to each, its connections on local bridges, and what the section's
+/// notes say of them, in order. `drawn` is the count the beam stands for, which it holds a
+/// while after the count falls to none; `sky` names the endpoints and bridges.
+fn beam_text(
+    s: &Sockets,
+    drawn: u32,
+    sky: &SkyTable,
+) -> (Vec<(&'static str, String)>, Vec<String>, Vec<String>) {
     let e = &s.ends;
     let mut rows = Vec::new();
     let mut out = vec![read(s).to_owned()];
@@ -266,17 +274,43 @@ fn beam_text(s: &Sockets, drawn: u32) -> (Vec<(&'static str, String)>, Vec<Strin
     } else {
         out.push(held(s, "beam", drawn));
     }
-    out.push(ENDPOINTS.to_owned());
+    let left = e.endpoints_left;
+    if !e.endpoints.is_empty() || left > 0 {
+        let reached = u32::try_from(e.endpoints.len()).unwrap_or(u32::MAX);
+        rows.push(("Endpoints", reached.saturating_add(left).to_string()));
+    }
+    let mut list: Vec<String> = e
+        .endpoints
+        .iter()
+        .map(|c| {
+            let label = sky
+                .label(c.id)
+                .unwrap_or_else(|| format!("endpoint {}", c.id));
+            format!("{label} ×{}", c.count)
+        })
+        .collect();
+    if left > 0 {
+        list.push(format!("+{left} more"));
+    }
+    for b in &e.bridged {
+        let name = sky
+            .bridge(b.bridge)
+            .map_or("a bridge gone since", |b| &b.name);
+        list.push(format!("{name} ×{} (a network on this host)", b.count));
+    }
+    if e.off_host > 0 && e.endpoints.is_empty() && left == 0 {
+        out.push(ENDPOINTS.to_owned());
+    }
     if e.tables_cut {
         out.push(TABLES_CUT.to_owned());
     }
-    (rows, out)
+    (rows, list, out)
 }
 
-/// A beam's section in its inspector: its count of connections off the host, and what the
-/// collector says of them.
-pub(super) fn beam(ui: &mut egui::Ui, s: &Sockets, drawn: u32) {
-    let (rows, notes) = beam_text(s, drawn);
+/// A beam's section in its inspector: its count of connections off the host, the endpoints
+/// they reach, and what the collector says of them.
+pub(super) fn beam(ui: &mut egui::Ui, s: &Sockets, drawn: u32, sky: &SkyTable) {
+    let (rows, list, notes) = beam_text(s, drawn, sky);
     egui::Grid::new("beam").num_columns(2).show(ui, |ui| {
         for (label, value) in rows {
             ui.weak(label);
@@ -284,6 +318,16 @@ pub(super) fn beam(ui: &mut egui::Ui, s: &Sockets, drawn: u32) {
             ui.end_row();
         }
     });
+    if !list.is_empty() {
+        egui::ScrollArea::vertical()
+            .id_salt("endpoints")
+            .max_height(PORTS_HEIGHT * 2.0)
+            .show(ui, |ui| {
+                for line in list {
+                    ui.label(line);
+                }
+            });
+    }
     for note in notes {
         ui.weak(note);
     }

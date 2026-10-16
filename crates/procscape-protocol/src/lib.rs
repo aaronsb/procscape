@@ -7,21 +7,32 @@
 #![forbid(unsafe_code)]
 
 pub mod classify;
+pub mod firmware;
 pub mod framing;
 pub mod local_socket;
 mod regions;
 mod relations;
+pub mod sky;
+mod storage;
 
 use serde::{Deserialize, Serialize};
 
+pub use firmware::{DeviceFirmware, Efi, Firmware, SystemFirmware};
 pub use regions::{Perms, Region, Regions, decode_dev, encode_dev};
 pub use relations::{
     Ends, FdState, Listening, MAX_ENDS_BYTES, MAX_PORTS, MAX_RELATION_BYTES, Port, PortProto,
     PortScope, Relation, RelationKey, RelationKind, Unpaired,
 };
+pub use sky::{
+    Bridge, BridgedCount, Endpoint, EndpointCount, EndpointKey, Role, Subnet, Transport,
+};
+pub use storage::{
+    BlockDevice, DiskIo, DiskKind, FileLinks, Filesystem, FsKind, Fuse, MAX_FILE_LINKS, MAX_MOUNTS,
+    Partition, ProcessFiles, Storage, StorageChange, SwapArea, SwapKind, Usage,
+};
 
 /// Protocol version carried in [`ServerFrame::Hello`]; bumped on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 9;
 
 /// Who may receive a collector's view (ADR-402). Every connection learns it from
 /// [`ServerFrame::Hello`].
@@ -102,6 +113,26 @@ pub struct ProcessStats {
     pub minor_faults: u64,
     /// Major page faults since start.
     pub major_faults: u64,
+    /// The CPU the process's main thread last ran on (`stat` field 39, ADR-305 §8).
+    pub processor: u32,
+}
+
+/// Most CPUs a collector reports: the kernel's own ceiling (`NR_CPUS` at most 8192).
+pub const MAX_CPUS: usize = 8192;
+
+/// One logical CPU of the machine (ADR-305 §8): its place in the topology, read once when
+/// the collector starts, and its busy share, read every tick.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Cpu {
+    /// Its number, as `stat` field 39 names it.
+    pub number: u32,
+    /// Its core, named by the lowest-numbered CPU on it: its SMT siblings share this.
+    pub core: u32,
+    /// Its package (`physical_package_id`).
+    pub package: u32,
+    /// The part of the last tick it spent other than idle or waiting for I/O, in whole
+    /// percent; the first tick's covers the time since boot.
+    pub busy: u8,
 }
 
 /// The memory map of a process as the collector last read it.
@@ -210,6 +241,20 @@ pub struct Snapshot {
     /// The [`Ends`] of every process that has something to say (a terminal, or descriptors
     /// not fully read), sorted by identity; any other process's are [`Ends::default`].
     pub ends: Vec<(ProcessId, Ends)>,
+    /// Block devices, filesystems with their usage, swap areas and I/O totals (ADR-203).
+    pub storage: Storage,
+    /// The [`FileLinks`] of every process that has open regular files, sorted by identity.
+    pub files: ProcessFiles,
+    /// The endpoint table whole, sorted by id; every id an [`Ends`] names is in it
+    /// (ADR-202 decision 2).
+    pub endpoints: Vec<Endpoint>,
+    /// Every bridge on the host, sorted by index (ADR-202 decision 3).
+    pub bridges: Vec<Bridge>,
+    /// The machine's online CPUs, by number.
+    pub cpus: Vec<Cpu>,
+    /// The host's firmware, read once at the collector's start (ADR-305 §11); no delta
+    /// changes it.
+    pub firmware: Firmware,
 }
 
 /// Changes since `base`.
@@ -240,6 +285,23 @@ pub struct Delta {
     pub relations_ended: Vec<RelationKey>,
     /// Processes whose [`Ends`] changed, each sent whole.
     pub ends: Vec<(ProcessId, Ends)>,
+    /// How storage changed (ADR-203).
+    pub storage: StorageChange,
+    /// Processes whose [`FileLinks`] changed, each sent whole: on scan ticks, and on any
+    /// tick for a process whose counts may no longer go out (one `--conceal` now hides).
+    /// An empty one says the process holds no regular files, or none that may be sent.
+    pub files: ProcessFiles,
+    /// Endpoints entered in the table, applied before `ends`, so every id an [`Ends`]
+    /// names is held.
+    pub endpoints: Vec<Endpoint>,
+    /// Ids of endpoints that left the table: no connection uses them.
+    pub endpoints_ended: Vec<u32>,
+    /// Bridges that appeared or changed, each sent whole.
+    pub bridges: Vec<Bridge>,
+    /// Indexes of bridges that are gone.
+    pub bridges_ended: Vec<u32>,
+    /// CPUs whose busy share moved, by number, with the new share.
+    pub cpu_busy: Vec<(u32, u8)>,
 }
 
 impl Delta {
@@ -259,6 +321,13 @@ impl Delta {
             relations: Vec::new(),
             relations_ended: Vec::new(),
             ends: Vec::new(),
+            storage: StorageChange::default(),
+            files: Vec::new(),
+            endpoints: Vec::new(),
+            endpoints_ended: Vec::new(),
+            bridges: Vec::new(),
+            bridges_ended: Vec::new(),
+            cpu_busy: Vec::new(),
         }
     }
 }
@@ -392,10 +461,50 @@ mod tests {
         );
         ends.relations_left = 8;
         ends.tables_cut = true;
+        ends.endpoints = vec![EndpointCount { id: 3, count: 2 }];
+        ends.endpoints_left = 1;
+        ends.bridged = vec![BridgedCount {
+            bridge: 4,
+            count: 5,
+        }];
         (
             relations,
             vec![(id(1), ends), (id(4), Ends::not_yet_read())],
         )
+    }
+
+    fn sample_sky() -> (Vec<Endpoint>, Vec<Bridge>) {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        let endpoints = vec![
+            Endpoint {
+                id: 3,
+                key: EndpointKey {
+                    role: Role::Service,
+                    transport: Transport::Tcp,
+                    addr: IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7)),
+                    port: 443,
+                },
+            },
+            Endpoint {
+                id: 9,
+                key: EndpointKey {
+                    role: Role::Client,
+                    transport: Transport::Udp,
+                    addr: IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
+                    port: 22,
+                },
+            },
+        ];
+        let bridges = vec![Bridge {
+            index: 4,
+            name: "docker0".into(),
+            subnets: vec![Subnet {
+                addr: IpAddr::V4(Ipv4Addr::new(172, 17, 0, 0)),
+                prefix: 16,
+            }],
+            up: false,
+        }];
+        (endpoints, bridges)
     }
 
     fn round_trip(frame: &ServerFrame) -> ServerFrame {
@@ -405,7 +514,7 @@ mod tests {
     }
 
     #[test]
-    fn should_round_trip_a_snapshot_with_relations_and_ends() {
+    fn should_round_trip_a_snapshot_with_relations_ends_and_firmware() {
         let (relations, ends) = sample_relations();
         let frame = ServerFrame::Snapshot(Snapshot {
             seq: 9,
@@ -414,6 +523,35 @@ mod tests {
             processes: Vec::new(),
             relations,
             ends,
+            storage: storage::tests::sample(),
+            files: vec![(id(1), FileLinks::from_counts([(0x10301, 3)], 2))],
+            endpoints: sample_sky().0,
+            bridges: sample_sky().1,
+            cpus: vec![Cpu {
+                number: 3,
+                core: 1,
+                package: 0,
+                busy: 42,
+            }],
+            firmware: Firmware {
+                system: Some(SystemFirmware {
+                    vendor: "American Megatrends International, LLC.".into(),
+                    version: "2.A91".into(),
+                    date: "09/09/2025".into(),
+                    board: "MAG X870E TOMAHAWK WIFI (MS-7E59)".into(),
+                }),
+                efi: Efi::Variables(123),
+                tpm: Some(2),
+                microcode: vec!["0xb404035".into()],
+                gpus: vec![DeviceFirmware {
+                    name: "card1".into(),
+                    version: "113-D70201-810009".into(),
+                }],
+                disks: vec![DeviceFirmware {
+                    name: "nvme0".into(),
+                    version: "0B2QNXH7".into(),
+                }],
+            },
         });
         assert_eq!(round_trip(&frame), frame);
     }
@@ -426,6 +564,12 @@ mod tests {
         delta.relations = relations;
         delta.ends = ends;
         delta.exited = vec![id(9)];
+        delta.storage = StorageChange::between(&Storage::default(), &storage::tests::sample());
+        delta.files = vec![(id(1), FileLinks::default())];
+        (delta.endpoints, delta.bridges) = sample_sky();
+        delta.endpoints_ended = vec![1, 2];
+        delta.bridges_ended = vec![7];
+        delta.cpu_busy = vec![(3, 17)];
         let frame = ServerFrame::Delta(delta);
         assert_eq!(round_trip(&frame), frame);
     }

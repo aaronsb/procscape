@@ -2,6 +2,7 @@
 
 use super::*;
 use super::{bus::*, pick::*};
+use crate::sky::DrawnSky;
 use crate::{buses::lines::BusLine, camera::FlyCamera, terminals::DrawnTerminal};
 use bevy_egui::input::EguiWantsInput;
 use procscape_layout::{Point, Spot};
@@ -116,7 +117,17 @@ fn should_select_a_terminals_process_with_the_terminal_in_focus() {
     // Low from the front: through the end-piece, then the tower's +z face behind it.
     let through = down_from(Vec3::new(0.0, 3.0, 20.0), Vec3::new(0.0, 0.4, 2.6));
     assert_eq!(
-        target_at(through, 1e-3, &towers, &terminals, &[], &[]),
+        target_at(
+            through,
+            1e-3,
+            &towers,
+            &terminals,
+            &[],
+            &[],
+            &[],
+            &[],
+            &DrawnSky::default()
+        ),
         Some(Target::Object(Selection {
             id,
             root,
@@ -126,7 +137,17 @@ fn should_select_a_terminals_process_with_the_terminal_in_focus() {
     // Over the end-piece's top at 0.8: the tower's face at mid-height.
     let over = down_from(Vec3::new(0.0, 3.0, 20.0), Vec3::new(0.0, 5.0, 0.0));
     assert_eq!(
-        target_at(over, 1e-3, &towers, &terminals, &[], &[]),
+        target_at(
+            over,
+            1e-3,
+            &towers,
+            &terminals,
+            &[],
+            &[],
+            &[],
+            &[],
+            &DrawnSky::default()
+        ),
         Some(Target::Object(Selection {
             id,
             root,
@@ -134,7 +155,17 @@ fn should_select_a_terminals_process_with_the_terminal_in_focus() {
         }))
     );
     assert_eq!(
-        target_at(through, 1e-3, &[], &terminals, &[], &[]),
+        target_at(
+            through,
+            1e-3,
+            &[],
+            &terminals,
+            &[],
+            &[],
+            &[],
+            &[],
+            &DrawnSky::default()
+        ),
         None,
         "a terminal whose tower is gone selects nothing"
     );
@@ -181,7 +212,8 @@ fn beam(id: ProcessId) -> crate::beams::DrawnBeam {
             Vec3::new(-4.4, 4.0, 5.65),
             Vec3::new(-4.4, 54.15, 5.65),
         ],
-        size: Vec2::new(0.525, 0.175),
+        width_px: 2.625,
+        fans: Vec::new(),
     }
 }
 
@@ -201,15 +233,48 @@ fn should_select_a_beams_process_with_the_beam_in_focus_by_its_riser_or_its_coll
     }));
     // From the front, through the riser halfway up.
     let riser = down_from(Vec3::new(-4.4, 30.0, 40.0), Vec3::new(-4.4, 30.0, 5.65));
-    assert_eq!(target_at(riser, 1e-3, &towers, &[], &beams, &[]), selection);
+    assert_eq!(
+        target_at(
+            riser,
+            1e-3,
+            &towers,
+            &[],
+            &beams,
+            &[],
+            &[],
+            &[],
+            &DrawnSky::default()
+        ),
+        selection
+    );
     // From above, onto the collar beside the riser.
     let collar = down_from(Vec3::new(-3.9, 80.0, 5.65), Vec3::new(-3.9, 54.0, 5.65));
     assert_eq!(
-        target_at(collar, 1e-3, &towers, &[], &beams, &[]),
+        target_at(
+            collar,
+            1e-3,
+            &towers,
+            &[],
+            &beams,
+            &[],
+            &[],
+            &[],
+            &DrawnSky::default()
+        ),
         selection
     );
     assert_eq!(
-        target_at(riser, 1e-3, &[], &[], &beams, &[]),
+        target_at(
+            riser,
+            1e-3,
+            &[],
+            &[],
+            &beams,
+            &[],
+            &[],
+            &[],
+            &DrawnSky::default()
+        ),
         None,
         "a beam whose tower is gone selects nothing"
     );
@@ -399,6 +464,43 @@ fn should_clear_the_selection_when_its_tower_goes() {
     assert!(!outlined(&mut app).1, "the outline is no longer drawn");
 }
 
+#[test]
+fn should_select_a_queued_tower_only_once_it_stands() {
+    use crate::towers::{
+        Backlog, FeedEvent,
+        tests::{Frames, pid, spot, tower_of},
+    };
+    let mut frames = Frames::new();
+    frames
+        .app
+        .add_plugins(SelectPlugin)
+        .init_resource::<BusLines>()
+        .init_resource::<crate::buses::Routed>()
+        .init_resource::<Assets<GizmoAsset>>()
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<EguiWantsInput>();
+    // More boxes than a frame spawns, process 60's tower last among them.
+    let burst = (1..=60)
+        .map(|n| tower_of(pid(n), 20, spot(n as f32 * 10.0)))
+        .collect();
+    frames.run(vec![FeedEvent::Upsert(burst)]);
+    let select = |frames: &mut Frames| {
+        frames.app.world_mut().write_message(SelectRequest::Pid(60));
+        frames.run(Vec::new());
+        selected_process(&frames.app)
+    };
+    assert_eq!(select(&mut frames), None, "still queued");
+    while !frames.app.world().resource::<Backlog>().is_empty() {
+        frames.run(Vec::new());
+    }
+    let selection = select(&mut frames).expect("it stands now");
+    assert_eq!(selection.id, pid(60));
+    let root = frames.app.world().entity(selection.root);
+    assert_eq!(root.get::<Tower>().map(|t| t.id), Some(pid(60)));
+}
+
 fn press_escape(app: &mut App) {
     let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
     keys.release(KeyCode::Escape);
@@ -469,7 +571,8 @@ fn should_not_select_a_tower_the_feed_spawns_in_the_same_frame() {
         .init_resource::<UpperFloors>()
         .init_resource::<Families>()
         .init_resource::<crate::buses::Relations>()
-        .init_resource::<crate::terminals::SocketEnds>();
+        .init_resource::<crate::terminals::SocketEnds>()
+        .init_resource::<crate::firmware::FirmwareInfo>();
     let (tower, _) = root(9, 2.0, 1.0);
     tx.send(FeedEvent::Upsert(vec![TowerSpec {
         id: tower.id,
@@ -532,7 +635,17 @@ fn should_pick_whichever_of_a_bus_and_a_tower_the_ray_meets_first() {
     let root = Entity::from_bits(42);
     let behind = [(root, pid(7), Vec3::new(0.0, 0.0, -3.0), size(2.0, 8.0))];
     let lines = [bus(7, 8, 0.15, 0.0)];
-    let Some(Target::Bus(picked)) = target_at(ray, 1e-3, &behind, &[], &[], &lines) else {
+    let Some(Target::Bus(picked)) = target_at(
+        ray,
+        1e-3,
+        &behind,
+        &[],
+        &[],
+        &[],
+        &lines,
+        &[],
+        &DrawnSky::default(),
+    ) else {
         panic!("the bus stands before the tower");
     };
     assert_eq!(picked.key, lines[0].key);
@@ -543,7 +656,17 @@ fn should_pick_whichever_of_a_bus_and_a_tower_the_ray_meets_first() {
     );
     let before = [(root, pid(7), Vec3::new(0.0, 0.0, 6.0), size(2.0, 8.0))];
     assert_eq!(
-        target_at(ray, 1e-3, &before, &[], &[], &lines),
+        target_at(
+            ray,
+            1e-3,
+            &before,
+            &[],
+            &[],
+            &[],
+            &lines,
+            &[],
+            &DrawnSky::default()
+        ),
         Some(Target::Object(Selection {
             id: pid(7),
             root,
@@ -569,7 +692,17 @@ fn should_pick_the_bus_that_hops_over_another_where_the_ray_meets_both() {
     // Straight down onto the crossing, a little off the hopping bus's centreline and dead on
     // the floor bus's: both bands are under the ray, and the hop is the one seen.
     let ray = down_from(Vec3::new(0.05, 20.0, 0.0), Vec3::new(0.05, 0.0, 0.0));
-    let Some(Target::Bus(picked)) = target_at(ray, 1e-3, &[], &[], &[], &[under, over]) else {
+    let Some(Target::Bus(picked)) = target_at(
+        ray,
+        1e-3,
+        &[],
+        &[],
+        &[],
+        &[],
+        &[under, over],
+        &[],
+        &DrawnSky::default(),
+    ) else {
         panic!("a bus under the ray");
     };
     assert_eq!(picked.key.b, pid(9), "the band on top");
@@ -585,7 +718,17 @@ fn should_pick_a_tower_over_a_bus_running_along_its_foot_that_the_ray_only_nears
     // the ray, which at 5 px of 4 milliradians passes within reach of it.
     let ray = down_from(Vec3::new(20.0, 2.0, 0.0), Vec3::new(1.0, 0.6, 0.0));
     assert_eq!(
-        target_at(ray, 4e-3, &tower, &[], &[], std::slice::from_ref(&foot)),
+        target_at(
+            ray,
+            4e-3,
+            &tower,
+            &[],
+            &[],
+            &[],
+            std::slice::from_ref(&foot),
+            &[],
+            &DrawnSky::default()
+        ),
         Some(Target::Object(Selection {
             id: pid(7),
             root,
@@ -595,7 +738,17 @@ fn should_pick_a_tower_over_a_bus_running_along_its_foot_that_the_ray_only_nears
     );
     // With no tower there, the near miss picks the bus.
     assert!(matches!(
-        target_at(ray, 4e-3, &[], &[], &[], &[foot]),
+        target_at(
+            ray,
+            4e-3,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[foot],
+            &[],
+            &DrawnSky::default()
+        ),
         Some(Target::Bus(_))
     ));
 }
@@ -604,6 +757,14 @@ fn should_pick_a_tower_over_a_bus_running_along_its_foot_that_the_ray_only_nears
 /// 1600 × 900 window, as the renderer would compute it, and the orbit marking it as the
 /// scene's camera.
 fn spawn_camera(app: &mut App) {
+    spawn_camera_at(
+        app,
+        Transform::from_xyz(0.0, 0.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
+    );
+}
+
+/// The camera of [`spawn_camera`], standing and looking as `at` says.
+fn spawn_camera_at(app: &mut App, at: Transform) {
     use bevy::camera::{
         CameraProjection, ComputedCameraValues, PerspectiveProjection, RenderTargetInfo,
     };
@@ -623,7 +784,6 @@ fn spawn_camera(app: &mut App) {
         },
         ..default()
     };
-    let at = Transform::from_xyz(0.0, 0.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y);
     app.world_mut().spawn((
         camera,
         at,
@@ -1126,4 +1286,227 @@ fn should_name_a_renamed_end_in_the_bus_panel() {
         Some(["zsh".to_owned(), "cat".to_owned()]),
         "the panel names it anew"
     );
+}
+
+/// The storage stratum's placed objects, as the storage plugin lays them out.
+fn stratum(app: &mut App) {
+    let storage = crate::demo::storage_fixture();
+    let laid = crate::storage::layout::lay(&storage, Vec2::ZERO, -72.0);
+    app.world_mut().resource_mut::<DrawnStorage>().0 = laid;
+}
+
+#[test]
+fn should_select_a_drawn_disk_or_filesystem_in_its_own_slot_and_close_it_first() {
+    let mut app = app();
+    stratum(&mut app);
+    let root = StorageKey::Fs(crate::demo::ROOT);
+    app.world_mut().write_message(SelectRequest::Storage(root));
+    app.update();
+    assert_eq!(app.world().resource::<SelectedStorage>().0, Some(root));
+    app.world_mut()
+        .write_message(SelectRequest::Storage(StorageKey::Disk(77)));
+    app.update();
+    assert_eq!(
+        app.world().resource::<SelectedStorage>().0,
+        Some(root),
+        "a disk not drawn changes nothing"
+    );
+    app.world_mut().write_message(SelectRequest::Escape);
+    app.update();
+    assert_eq!(
+        app.world().resource::<SelectedStorage>().0,
+        None,
+        "Esc closes it first"
+    );
+}
+
+#[test]
+fn should_pick_a_filesystems_plate_before_the_disk_under_it() {
+    let storage = crate::demo::storage_fixture();
+    let laid = crate::storage::layout::lay(&storage, Vec2::ZERO, -72.0);
+    let root = laid.find(StorageKey::Fs(crate::demo::ROOT)).unwrap().top();
+    // Straight down onto the root filesystem's plate, from under the floor.
+    let ray = Ray3d::new(root + Vec3::Y * 20.0, Dir3::NEG_Y);
+    assert_eq!(
+        storage_at(ray, &laid.placed),
+        Some(StorageKey::Fs(crate::demo::ROOT))
+    );
+    let beside = Ray3d::new(Vec3::new(1e4, -50.0, 0.0), Dir3::NEG_Y);
+    assert_eq!(storage_at(beside, &laid.placed), None);
+}
+
+/// Clicks the middle of the view of a camera at `eye` looking at the root filesystem's
+/// plate on the demo stratum, with process 7 selected, and gives back what each slot holds.
+fn click_the_root_plate_from(eye: Vec3) -> (Option<Selection>, Option<StorageKey>) {
+    let (mut app, _) = selected_app();
+    stratum(&mut app);
+    let root = app
+        .world()
+        .resource::<DrawnStorage>()
+        .0
+        .find(StorageKey::Fs(crate::demo::ROOT))
+        .unwrap()
+        .top();
+    let up = if (eye - root).normalize().y.abs() > 0.99 {
+        Vec3::Z
+    } else {
+        Vec3::Y
+    };
+    spawn_camera_at(
+        &mut app,
+        Transform::from_translation(eye).looking_at(root, up),
+    );
+    app.world_mut()
+        .write_message(SelectRequest::At(Vec2::new(800.0, 450.0)));
+    app.update();
+    (
+        app.world().resource::<Selected>().0,
+        app.world().resource::<SelectedStorage>().0,
+    )
+}
+
+#[test]
+fn should_treat_a_click_on_empty_floor_over_the_stratum_as_empty_floor() {
+    // From above, the opaque floor hides the stratum: the click lands on empty floor,
+    // which closes every panel and selects nothing below it.
+    let (process, storage) = click_the_root_plate_from(Vec3::new(0.5, 120.0, 0.5));
+    assert_eq!(storage, None, "nothing hidden under the floor is selected");
+    assert_eq!(process, None, "empty floor closes the process's panel");
+}
+
+#[test]
+fn should_select_a_plate_clicked_from_below_the_floor() {
+    let (process, storage) = click_the_root_plate_from(Vec3::new(0.5, -20.0, 0.5));
+    assert_eq!(storage, Some(StorageKey::Fs(crate::demo::ROOT)));
+    assert!(process.is_some(), "the process's panel stands beside it");
+}
+
+#[test]
+fn should_select_a_plate_seen_from_above_past_the_floors_edge() {
+    // Far beyond the floor's edge and below its level's height, so the ray reaches the
+    // plate without crossing the floor.
+    let (_, storage) = click_the_root_plate_from(Vec3::new(0.0, 20.0, 600.0));
+    assert_eq!(storage, Some(StorageKey::Fs(crate::demo::ROOT)));
+}
+
+/// A sky on a deck at 100 with one service endpoint of id 5 on port 443.
+fn one_endpoint_sky() -> DrawnSky {
+    use procscape_protocol::{EndpointKey, Role, Transport};
+    let key = EndpointKey {
+        role: Role::Service,
+        transport: Transport::Tcp,
+        addr: std::net::IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 7)),
+        port: 443,
+    };
+    let mut book = crate::sky::book::Book::default();
+    book.update(&std::collections::BTreeMap::from([(5, key)]), 0.0);
+    crate::sky::laid(&book, &std::collections::HashMap::new(), 100.0)
+}
+
+#[test]
+fn should_pick_an_endpoint_over_its_own_cloud_square_from_below() {
+    let sky = one_endpoint_sky();
+    let vertex = sky.endpoint(5).unwrap().vertex;
+    let up = down_from(vertex - Vec3::Y * 50.0, vertex + Vec3::Y);
+    assert_eq!(
+        target_at(up, 1e-3, &[], &[], &[], &[], &[], &[], &sky),
+        Some(Target::Sky(SkyPick::Endpoint(5)))
+    );
+}
+
+#[test]
+fn should_pick_a_cloud_by_its_square_on_the_deck() {
+    let sky = one_endpoint_sky();
+    let cloud = &sky.clouds[0];
+    let corner = cloud.squares[0].cell.as_vec2() * sky.square + Vec2::splat(0.3);
+    let at = Vec3::new(corner.x, sky.deck, corner.y);
+    let down = down_from(at + Vec3::Y * 40.0, at);
+    assert_eq!(
+        target_at(down, 1e-3, &[], &[], &[], &[], &[], &[], &sky),
+        Some(Target::Sky(SkyPick::Cloud(cloud.key)))
+    );
+}
+
+#[test]
+fn should_close_the_sky_panel_on_escape_before_the_process_selection() {
+    let (mut app, selection) = selected_app();
+    app.insert_resource(one_endpoint_sky());
+    app.world_mut()
+        .write_message(SelectRequest::Sky(SkyPick::Endpoint(5)));
+    app.update();
+    let picked = |app: &App| app.world().resource::<SelectedSky>().0;
+    assert_eq!(picked(&app), Some(SkyPick::Endpoint(5)));
+    press_escape(&mut app);
+    assert_eq!(picked(&app), None, "the sky's panel closes first");
+    assert_eq!(selected_process(&app), Some(selection));
+    press_escape(&mut app);
+    assert_eq!(selected_process(&app), None);
+}
+
+#[test]
+fn should_forget_a_selected_endpoint_once_it_is_no_longer_drawn() {
+    let mut app = app();
+    app.insert_resource(one_endpoint_sky());
+    app.world_mut()
+        .write_message(SelectRequest::Sky(SkyPick::Endpoint(5)));
+    app.update();
+    assert_eq!(
+        app.world().resource::<SelectedSky>().0,
+        Some(SkyPick::Endpoint(5))
+    );
+    app.insert_resource(DrawnSky::default());
+    app.update();
+    assert_eq!(app.world().resource::<SelectedSky>().0, None);
+}
+
+#[test]
+fn should_select_a_core_its_ray_meets_before_any_tower() {
+    use crate::cores::Pyramid;
+    let cores = [
+        Pyramid {
+            number: 3,
+            base: Vec3::new(0.0, -35.5, 0.0),
+        },
+        Pyramid {
+            number: 4,
+            base: Vec3::new(2.8, -35.5, 0.0),
+        },
+    ];
+    // From below the floor, toward the second pyramid's middle.
+    let ray = down_from(Vec3::new(2.8, -30.0, 40.0), Vec3::new(2.8, -34.5, 0.0));
+    assert_eq!(
+        target_at(
+            ray,
+            1e-3,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &cores,
+            &DrawnSky::default()
+        ),
+        Some(Target::Core(4))
+    );
+    // A tower in front of it on the ray wins.
+    let root = Entity::from_bits(42);
+    let id = ProcessId {
+        pid: 7,
+        start_ticks: 1,
+    };
+    let towers = [(root, id, Vec3::new(2.8, -34.0, 20.0), size(4.0, 8.0))];
+    assert!(matches!(
+        target_at(
+            ray,
+            1e-3,
+            &towers,
+            &[],
+            &[],
+            &[],
+            &[],
+            &cores,
+            &DrawnSky::default()
+        ),
+        Some(Target::Object(_))
+    ));
 }
