@@ -256,8 +256,9 @@ pub struct Delta {
     pub ends: Vec<(ProcessId, Ends)>,
     /// How storage changed (ADR-203).
     pub storage: StorageChange,
-    /// Processes whose [`FileLinks`] changed, each sent whole; on scan ticks only. An
-    /// empty one says the process holds no regular files any more.
+    /// Processes whose [`FileLinks`] changed, each sent whole: on scan ticks, and on any
+    /// tick for a process whose counts may no longer go out (one `--conceal` now hides).
+    /// An empty one says the process holds no regular files, or none that may be sent.
     pub files: ProcessFiles,
 }
 
