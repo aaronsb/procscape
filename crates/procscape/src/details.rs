@@ -100,6 +100,33 @@ pub struct Details {
     pub memory: Memory,
     /// Its sockets and buses.
     pub sockets: Sockets,
+    /// Its open regular files per filesystem (ADR-203), when the collector counted any.
+    pub files: Option<OpenFiles>,
+}
+
+/// A process's open regular files, counted per filesystem.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpenFiles {
+    /// Each filesystem's label with the count of files open on it, most first.
+    pub on: Vec<(String, u32)>,
+    /// Files on no filesystem sent: memfds, another mount namespace's own filesystems, or
+    /// those the collector has not placed yet.
+    pub elsewhere: u32,
+}
+
+impl OpenFiles {
+    /// The counts of `links`, each filesystem named by `label`.
+    #[must_use]
+    pub fn of(links: &procscape_protocol::FileLinks, label: impl Fn(u32) -> String) -> Self {
+        Self {
+            on: links
+                .files
+                .iter()
+                .map(|&(dev, n)| (label(dev), n))
+                .collect(),
+            elsewhere: links.elsewhere,
+        }
+    }
 }
 
 /// A process's map as the panel summarizes it.
@@ -185,6 +212,7 @@ impl Details {
                 MapState::Regions(regions) => Memory::Mapped(usage(&regions.0, path)),
             },
             sockets: Sockets::default(),
+            files: None,
         }
     }
 }
@@ -268,7 +296,7 @@ pub fn users() -> HashMap<u32, String> {
 }
 
 /// A size in binary units: `512 B`, `4.0 KiB`, `1.5 MiB`.
-fn binary(bytes: u64) -> String {
+pub(crate) fn binary(bytes: u64) -> String {
     const UNITS: [&str; 6] = ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
     if bytes < 1024 {
         return format!("{bytes} B");
@@ -408,6 +436,32 @@ fn facts(ui: &mut egui::Ui, d: &Details) {
     ui.add_space(6.0);
     ui.strong("Sockets");
     sockets(ui, &d.sockets);
+    if let Some(files) = &d.files {
+        ui.add_space(6.0);
+        open_files(ui, files);
+    }
+}
+
+/// A process's open files per filesystem, as its file links in the storage stratum count
+/// them (ADR-203).
+fn open_files(ui: &mut egui::Ui, files: &OpenFiles) {
+    let total: u32 = files.on.iter().map(|f| f.1).sum::<u32>() + files.elsewhere;
+    ui.strong(format!("Open files · {total}"));
+    egui::Grid::new("open-files").num_columns(2).show(ui, |ui| {
+        for (label, n) in &files.on {
+            ui.label(label);
+            ui.label(format!("×{n}"));
+            ui.end_row();
+        }
+        if files.elsewhere > 0 {
+            ui.weak("elsewhere");
+            ui.label(format!("×{}", files.elsewhere));
+            ui.end_row();
+        }
+    });
+    if files.elsewhere > 0 {
+        ui.weak("Elsewhere: memfds, or files on another mount namespace's own filesystems.");
+    }
 }
 
 fn color(role: Role) -> egui::Color32 {

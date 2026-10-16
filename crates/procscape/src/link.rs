@@ -144,6 +144,8 @@ struct Mirror {
     /// Under `--conceal`, the viewer's own user: the collector reads no other user's
     /// descriptors then, and sends their processes no ends.
     conceal: Option<u32>,
+    /// Storage and every process's file links (ADR-203).
+    storage: storage::StorageMirror,
 }
 
 impl Mirror {
@@ -180,6 +182,7 @@ impl Mirror {
             && ends.is_none()
             && !details.sockets.concealed
             && details.sockets.buses.is_empty();
+        details.files = self.storage.open_files(id);
         Some(details)
     }
 
@@ -377,6 +380,8 @@ impl Mirror {
         self.paths = snapshot.paths;
         self.processes = fresh;
         self.take_relations(snapshot.relations, snapshot.ends);
+        self.storage
+            .take(snapshot.storage, snapshot.files, snapshot.captured_at_ms);
         self.families_stale = true;
         let mut specs = self.settle(added);
         specs.extend(survivors.into_iter().filter_map(|id| self.spec(id)));
@@ -399,7 +404,8 @@ struct Applied {
 impl Mirror {
     /// Applies a delta whose base is this mirror's sequence; exited processes leave the
     /// placement, newcomers are placed by [`Mirror::settle`].
-    fn apply(&mut self, delta: Delta) -> Applied {
+    fn apply(&mut self, mut delta: Delta) -> Applied {
+        self.storage.apply(&mut delta);
         self.paths.extend(delta.new_paths);
         self.families_stale |=
             !delta.added.is_empty() || !delta.info.is_empty() || !delta.exited.is_empty();
@@ -719,6 +725,9 @@ fn stream(
                     .map(|p| (p.info.id, p))
                     .collect();
                 mirror.take_relations(snapshot.relations, snapshot.ends);
+                mirror
+                    .storage
+                    .take(snapshot.storage, snapshot.files, snapshot.captured_at_ms);
                 laid_out = true;
                 synced = true;
                 send_all(feed, mirror.relayout())
@@ -761,6 +770,12 @@ fn stream(
             || (rearrange && !send_all(feed, mirror.relayout()))
             || !send_all(feed, mirror.layers_changed().into_iter().flatten())
             || !send_all(feed, mirror.relations_changed().into_iter().flatten())
+            || !send_all(
+                feed,
+                [mirror.storage_changed(), mirror.mapped_changed(*selected)]
+                    .into_iter()
+                    .flatten(),
+            )
         {
             return Ok(());
         }
@@ -898,6 +913,7 @@ fn rearrange_on_key(keys: Res<ButtonInput<KeyCode>>, link: Res<Link>) {
 }
 
 mod relations;
+mod storage;
 use relations::kind;
 
 #[cfg(test)]

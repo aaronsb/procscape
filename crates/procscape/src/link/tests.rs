@@ -250,9 +250,9 @@ fn should_resend_families_and_restyle_their_members_only_after_membership_change
 }
 
 #[test]
-fn should_accept_protocol_4_and_refuse_3() {
-    assert!(check_version(4).is_ok());
-    assert!(check_version(3).is_err());
+fn should_accept_protocol_5_and_refuse_4() {
+    assert!(check_version(5).is_ok());
+    assert!(check_version(4).is_err());
 }
 
 fn relation(a: u32, b: u32, kind: RelationKind, count: u32, candidate: bool) -> Relation {
@@ -723,4 +723,79 @@ fn should_ask_for_a_rearrange_on_r_only_while_the_keyboard_is_the_scenes() {
     crate::camera::return_keyboard(&mut app);
     press_r(&mut app);
     assert!(matches!(rx.try_recv(), Ok(LinkCommand::Rearrange)));
+}
+
+/// A snapshot holding the demo's storage and `files`.
+fn stored(files: Vec<(ProcessId, procscape_protocol::FileLinks)>) -> Snapshot {
+    Snapshot {
+        seq: 1,
+        captured_at_ms: 10,
+        paths: Vec::new(),
+        processes: vec![record(1, None, "systemd"), record(2, Some(1), "zsh")],
+        relations: Vec::new(),
+        ends: Vec::new(),
+        storage: crate::demo::storage_fixture(),
+        files,
+    }
+}
+
+#[test]
+fn should_send_storage_once_it_changes_and_drop_an_exited_processs_files() {
+    let root = crate::demo::ROOT;
+    let links = |n| procscape_protocol::FileLinks::from_counts([(root, n)], 0);
+    let mut mirror = Mirror::default();
+    mirror.adopt(stored(vec![(pid(2), links(3))]));
+    let Some(FeedEvent::Storage(scene)) = mirror.storage_changed() else {
+        panic!("the snapshot's storage is sent");
+    };
+    assert_eq!(scene.files[&pid(2)].files, [(root, 3)]);
+    assert_eq!(scene.at_ms, 10);
+    assert!(mirror.storage_changed().is_none(), "sent once");
+
+    let mut delta = Delta::empty(1, 20);
+    delta.files = vec![(pid(2), links(5))];
+    mirror.apply(delta);
+    let Some(FeedEvent::Storage(scene)) = mirror.storage_changed() else {
+        panic!("changed counts are sent");
+    };
+    assert_eq!(scene.files[&pid(2)].files, [(root, 5)]);
+
+    let mut delta = Delta::empty(2, 30);
+    delta.exited = vec![pid(2)];
+    mirror.apply(delta);
+    let Some(FeedEvent::Storage(scene)) = mirror.storage_changed() else {
+        panic!("an exit takes its counts");
+    };
+    assert!(scene.files.is_empty());
+    assert_eq!(
+        scene.at_ms, 10,
+        "no storage changed: the totals keep their time"
+    );
+}
+
+#[test]
+fn should_send_the_selected_processs_file_backed_cards_when_they_change() {
+    let mut mirror = Mirror::default();
+    let mut snapshot = stored(Vec::new());
+    snapshot.processes[1].maps = pages(&[1, 3]);
+    if let MapState::Regions(regions) = &mut snapshot.processes[1].maps {
+        for r in &mut regions.0 {
+            (r.dev, r.inode) = (crate::demo::ROOT, 7);
+        }
+    }
+    mirror.adopt(snapshot);
+    mirror.relayout();
+    let Some(FeedEvent::Mapped(Some((id, cards)))) = mirror.mapped_changed(Some(pid(2))) else {
+        panic!("the selection's cards are sent");
+    };
+    assert_eq!(id, pid(2));
+    assert!(!cards.is_empty() && cards.iter().all(|c| c.dev == crate::demo::ROOT));
+    assert!(
+        mirror.mapped_changed(Some(pid(2))).is_none(),
+        "unchanged: not sent again"
+    );
+    assert!(matches!(
+        mirror.mapped_changed(None),
+        Some(FeedEvent::Mapped(None))
+    ));
 }

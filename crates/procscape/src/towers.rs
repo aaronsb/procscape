@@ -36,6 +36,7 @@ use crate::{
     scene::FloorBounds,
     slabs::UpperFloors,
     slots::Stack,
+    storage::{MappedCard, MappedCards, StorageScene},
     terminals::SocketEnds,
     tower_parts::{Finish, Part, parts},
 };
@@ -83,6 +84,10 @@ pub enum FeedEvent {
     Relations(Vec<Relation>),
     /// Every process's ends that have something to say, whenever any changes.
     Ends(Vec<(ProcessId, Ends)>),
+    /// Storage and every process's file links, whenever any changes (ADR-203).
+    Storage(Box<StorageScene>),
+    /// The selected process's file-backed cards, whenever they change.
+    Mapped(Option<(ProcessId, Vec<MappedCard>)>),
 }
 
 /// The channel a feed writes into.
@@ -202,6 +207,8 @@ pub struct TowerPlugin;
 impl Plugin for TowerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Towers>()
+            .init_resource::<StorageScene>()
+            .init_resource::<MappedCards>()
             .add_message::<FullLayout>()
             .add_systems(Update, (apply_feed.in_set(FeedApplied), glide).chain());
     }
@@ -340,7 +347,7 @@ fn spawn_part(commands: &mut Commands, faceted: &Faceted, root: Entity, part: &P
         .id()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one arm per feed event
 fn apply_feed(
     mut commands: Commands,
     feed: Option<Res<Feed>>,
@@ -351,6 +358,7 @@ fn apply_feed(
     mut families: ResMut<Families>,
     mut relations: ResMut<Relations>,
     mut ends: ResMut<SocketEnds>,
+    (mut storage, mut mapped): (ResMut<StorageScene>, ResMut<MappedCards>),
     mut roots: Roots,
     mut boxes: Boxes,
     mut names: Query<&mut Name, With<Tower>>,
@@ -405,6 +413,14 @@ fn apply_feed(
             }
             Ok(FeedEvent::Ends(list)) => {
                 ends.set_if_neq(SocketEnds(list.into_iter().collect()));
+                continue;
+            }
+            Ok(FeedEvent::Storage(scene)) => {
+                storage.set_if_neq(*scene);
+                continue;
+            }
+            Ok(FeedEvent::Mapped(cards)) => {
+                mapped.set_if_neq(MappedCards(cards));
                 continue;
             }
             Err(TryRecvError::Empty | TryRecvError::Disconnected) => return,
@@ -609,7 +625,9 @@ pub(crate) mod tests {
                 .init_resource::<UpperFloors>()
                 .init_resource::<Families>()
                 .init_resource::<crate::buses::Relations>()
-                .init_resource::<SocketEnds>();
+                .init_resource::<SocketEnds>()
+                .init_resource::<StorageScene>()
+                .init_resource::<MappedCards>();
             Self { app, tx }
         }
 

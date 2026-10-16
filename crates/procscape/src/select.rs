@@ -33,6 +33,7 @@ use crate::{
     camera::{CameraControl, OrbitCamera, keyboard_free, not_flying},
     palette,
     routes::{BusKey, Kind},
+    storage::{DrawnStorage, SelectedStorage, StorageKey},
     terminals::{Class, DrawnTerminal, DrawnTerminals},
     towers::{Extent, FeedApplied, Tower},
 };
@@ -44,7 +45,9 @@ mod pick;
 use bus::HeldBuses;
 pub(crate) use bus::bus_between;
 pub use bus::{BusSelection, SelectedBus};
-use pick::{Standing, Target, beam_selection, click, pixel_reach, target_at, terminal_selection};
+use pick::{
+    Standing, Target, beam_selection, click, pixel_reach, storage_at, target_at, terminal_selection,
+};
 pub(crate) use pick::{enter, tower_box};
 
 /// How far the outline stands off the tower on every side.
@@ -89,13 +92,15 @@ pub enum Panel {
     Process,
     /// The selected bus ([`SelectedBus`]).
     Bus,
+    /// The selected disk or filesystem ([`SelectedStorage`]).
+    Storage,
 }
 
 impl Panel {
     /// Every slot, in the order their panels are placed and docked.
-    pub const ALL: [Self; 2] = [Self::Process, Self::Bus];
+    pub const ALL: [Self; 3] = [Self::Process, Self::Bus, Self::Storage];
     /// Every slot, in the order `Esc` closes them.
-    const ESCAPE: [Self; 2] = [Self::Bus, Self::Process];
+    const ESCAPE: [Self; 3] = [Self::Storage, Self::Bus, Self::Process];
 }
 
 /// A change to the selection.
@@ -119,6 +124,9 @@ pub enum SelectRequest {
     /// routed.
     #[cfg_attr(not(feature = "dev"), allow(dead_code))] // only the dev socket selects by PID
     Bus(u32, u32, Option<Kind>),
+    /// Select this disk or filesystem; nothing changes when it is not drawn.
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))] // only the dev socket selects by key
+    Storage(StorageKey),
     /// Select this bus where the selected bus is tied, as a trunk's list in the bus's panel
     /// does: the buses a trunk carries share its centreline there. Nothing changes when no
     /// bus is selected or this one is not routed.
@@ -149,6 +157,8 @@ impl Plugin for SelectPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Selected>()
             .init_resource::<SelectedBus>()
+            .init_resource::<SelectedStorage>()
+            .init_resource::<DrawnStorage>()
             .init_resource::<HeldBuses>()
             .init_resource::<DrawnTerminals>()
             .init_resource::<DrawnBeams>()
@@ -197,11 +207,12 @@ fn clear_on_escape(keys: Res<ButtonInput<KeyCode>>, mut requests: MessageWriter<
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one arm per request
 fn apply_requests(
     mut requests: MessageReader<SelectRequest>,
     mut selected: ResMut<Selected>,
     mut selected_bus: ResMut<SelectedBus>,
+    (mut selected_storage, storage): (ResMut<SelectedStorage>, Res<DrawnStorage>),
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
     towers: Query<(Entity, &Tower, &Extent, &GlobalTransform)>,
     terminals: Res<DrawnTerminals>,
@@ -226,7 +237,17 @@ fn apply_requests(
                     continue;
                 };
                 let per_px = pixel_reach(camera, view, at, ray);
-                match target_at(ray, per_px, &standing(), &terminals.0, &beams.0, &buses.0) {
+                let object = target_at(ray, per_px, &standing(), &terminals.0, &beams.0, &buses.0);
+                // From below the ground looking down, the storage stratum is nearest; from
+                // anywhere, it is what a click that meets nothing above lands on.
+                let below = view.translation().y < 0.0 && ray.direction.y < 0.0;
+                let stored = storage_at(ray, &storage.0.placed);
+                let target = match (object, stored) {
+                    (_, Some(key)) if below => Some(Target::Storage(key)),
+                    (None, Some(key)) => Some(Target::Storage(key)),
+                    (object, _) => object,
+                };
+                match target {
                     Some(Target::Bus(bus)) => {
                         *clicks = clicks.wrapping_add(1);
                         Some(Target::Bus(BusSelection {
@@ -276,12 +297,23 @@ fn apply_requests(
                     ..current
                 }))
             }
+            SelectRequest::Storage(key) => {
+                if storage.0.find(key).is_none() {
+                    continue;
+                }
+                Some(Target::Storage(key))
+            }
             SelectRequest::Close(panel) => {
-                close(panel, &mut selected, &mut selected_bus);
+                close(
+                    panel,
+                    &mut selected,
+                    &mut selected_bus,
+                    &mut selected_storage,
+                );
                 continue;
             }
             SelectRequest::Escape => {
-                escape(&mut selected, &mut selected_bus);
+                escape(&mut selected, &mut selected_bus, &mut selected_storage);
                 continue;
             }
             SelectRequest::Clear => None,
@@ -296,9 +328,17 @@ fn apply_requests(
                 held.set_if_neq(HeldBuses::of(Some(b), &buses));
                 selected_bus.set_if_neq(SelectedBus(Some(b)));
             }
+            Some(Target::Storage(key)) => {
+                selected_storage.set_if_neq(SelectedStorage(Some(key)));
+            }
             None => {
                 for panel in Panel::ALL {
-                    close(panel, &mut selected, &mut selected_bus);
+                    close(
+                        panel,
+                        &mut selected,
+                        &mut selected_bus,
+                        &mut selected_storage,
+                    );
                 }
             }
         }
@@ -329,24 +369,37 @@ fn part_selection(
 }
 
 /// Closes the first open panel in `Esc`'s order.
-fn escape(selected: &mut ResMut<Selected>, bus: &mut ResMut<SelectedBus>) {
+fn escape(
+    selected: &mut ResMut<Selected>,
+    bus: &mut ResMut<SelectedBus>,
+    storage: &mut ResMut<SelectedStorage>,
+) {
     let open = |panel: &Panel| match panel {
         Panel::Process => selected.0.is_some(),
         Panel::Bus => bus.0.is_some(),
+        Panel::Storage => storage.0.is_some(),
     };
     if let Some(panel) = Panel::ESCAPE.into_iter().find(open) {
-        close(panel, selected, bus);
+        close(panel, selected, bus, storage);
     }
 }
 
 /// Clears `panel`'s slot.
-fn close(panel: Panel, selected: &mut ResMut<Selected>, bus: &mut ResMut<SelectedBus>) {
+fn close(
+    panel: Panel,
+    selected: &mut ResMut<Selected>,
+    bus: &mut ResMut<SelectedBus>,
+    storage: &mut ResMut<SelectedStorage>,
+) {
     match panel {
         Panel::Process => {
             selected.set_if_neq(Selected(None));
         }
         Panel::Bus => {
             bus.set_if_neq(SelectedBus(None));
+        }
+        Panel::Storage => {
+            storage.set_if_neq(SelectedStorage(None));
         }
     }
 }

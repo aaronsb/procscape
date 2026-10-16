@@ -39,6 +39,10 @@ use crate::{
         Focus, Panel, SelectRequest, Selected, SelectedBus, Selection, SelectionSettled, enter,
         tower_box,
     },
+    storage::{
+        DiskRates, DrawnStorage, SelectedStorage, StorageKey, StorageScene,
+        panel::{self as storage_panel, StoragePanel},
+    },
     terminals::{Class, DrawnTerminal, DrawnTerminals},
     towers::{Extent, Tower},
 };
@@ -81,6 +85,11 @@ impl Plugin for InspectorPlugin {
             .init_resource::<Reserved>()
             .init_resource::<BusFilter>()
             .init_resource::<BusPanelCache>()
+            .init_resource::<StoragePanelCache>()
+            .init_resource::<StorageScene>()
+            .init_resource::<DiskRates>()
+            .init_resource::<DrawnStorage>()
+            .init_resource::<SelectedStorage>()
             .add_systems(
                 Update,
                 (
@@ -95,6 +104,16 @@ impl Plugin for InspectorPlugin {
                                 .or_else(tower_renamed),
                         )
                         .after(SelectionSettled),
+                    cache_storage_panel
+                        .run_if(
+                            resource_changed::<SelectedStorage>
+                                .or_else(resource_changed::<StorageScene>)
+                                .or_else(resource_changed::<DiskRates>)
+                                .or_else(resource_changed::<DrawnStorage>)
+                                .or_else(tower_renamed),
+                        )
+                        .after(SelectionSettled)
+                        .after(crate::storage::StorageDrawn),
                 ),
             )
             .add_systems(EguiPrimaryContextPass, show.in_set(InspectorPass));
@@ -130,6 +149,8 @@ pub enum Subject {
     Beam { count: u32 },
     /// The selected bus.
     Bus(BusKey),
+    /// The selected disk or filesystem.
+    Storage(StorageKey),
 }
 
 impl Subject {
@@ -141,6 +162,7 @@ impl Subject {
             Self::Terminal { .. } => 1,
             Self::Bus(_) => 2,
             Self::Beam { .. } => 3,
+            Self::Storage(_) => 4,
         }
     }
 }
@@ -295,7 +317,7 @@ fn title(subject: Subject, name: &str, pid: u32) -> String {
     match subject {
         Subject::Terminal { class, .. } => format!("{} · {name} · {pid}", class.label()),
         Subject::Beam { .. } => format!("off host · {name} · {pid}"),
-        Subject::Process | Subject::Bus(_) => format!("{name} · {pid}"),
+        Subject::Process | Subject::Bus(_) | Subject::Storage(_) => format!("{name} · {pid}"),
     }
 }
 
@@ -306,6 +328,7 @@ fn title(subject: Subject, name: &str, pid: u32) -> String {
 enum Tie {
     Object(Selection),
     Bus(u32),
+    Storage(StorageKey),
 }
 
 /// What the panel's body draws.
@@ -314,6 +337,8 @@ enum Body {
     Process(ProcessId, Option<Part>),
     /// The bus's panel, as [`BusPanelCache`] holds it.
     Bus,
+    /// The disk's or filesystem's panel, as [`StoragePanelCache`] holds it.
+    Storage,
 }
 
 /// The open panel: what it shows, its title, its body, and what it is tied to.
@@ -342,7 +367,7 @@ fn opened_process(
     let part = match shown.subject {
         Subject::Terminal { class, count } => Some(Part::Terminal(class, count)),
         Subject::Beam { count } => Some(Part::Beam(count)),
-        Subject::Process | Subject::Bus(_) => None,
+        Subject::Process | Subject::Bus(_) | Subject::Storage(_) => None,
     };
     Some(Opened {
         title: title(shown.subject, name.as_str(), selection.id.pid),
@@ -404,10 +429,47 @@ fn cache_bus_panel(
     });
 }
 
+/// The selected disk's or filesystem's panel, built when the selection, storage, a disk's
+/// rate or a tower's name changes: its contents and the panel it opens.
+#[derive(Resource, Default)]
+pub(crate) struct StoragePanelCache(Option<(StoragePanel, Inspected, StorageKey)>);
+
+/// Rebuilds the storage panel's cache from the selected disk or filesystem; empties it while
+/// none is selected or it is not drawn.
+fn cache_storage_panel(
+    selected: Res<SelectedStorage>,
+    scene: Res<StorageScene>,
+    rates: Res<DiskRates>,
+    drawn: Res<DrawnStorage>,
+    towers: Query<(&Tower, &Name)>,
+    mut cache: ResMut<StoragePanelCache>,
+) {
+    cache.0 = selected.0.and_then(|key| {
+        let placed = drawn.0.find(key)?;
+        let names: HashMap<ProcessId, &str> = towers
+            .iter()
+            .map(|(t, name)| (t.id, name.as_str()))
+            .collect();
+        let panel = storage_panel::panel(&scene, &rates, key, |id| {
+            names.get(&id).map(|n| (*n).to_owned())
+        })?;
+        let shown = Inspected {
+            subject: Subject::Storage(key),
+            anchor: placed.top(),
+            bounds: (placed.lo, placed.hi),
+            category: STORAGE_CATEGORY,
+        };
+        Some((panel, shown, key))
+    });
+}
+
+/// The storage category, which colours a storage object's hairline.
+const STORAGE_CATEGORY: usize = 1;
+
 /// The open panels, one for each slot that holds a selection, in [`Panel::ALL`]'s order.
 fn opened(
     selected: &Selected,
-    cache: &BusPanelCache,
+    (cache, stored): (&BusPanelCache, &StoragePanelCache),
     towers: &Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
     drawn: (&[DrawnTerminal], &[DrawnBeam]),
 ) -> Vec<(Panel, Opened)> {
@@ -421,6 +483,12 @@ fn opened(
                     title: title.clone(),
                     body: Body::Bus,
                     tie: *tie,
+                }),
+                Panel::Storage => stored.0.as_ref().map(|(panel, shown, key)| Opened {
+                    shown: *shown,
+                    title: panel.title.clone(),
+                    body: Body::Storage,
+                    tie: Tie::Storage(*key),
                 }),
             }?;
             Some((panel, opened))
@@ -442,10 +510,10 @@ fn clear_filter(
     *last = click;
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // places and draws every slot's panel
 fn show(
     mut contexts: EguiContexts,
-    (selected, cache): (Res<Selected>, Res<BusPanelCache>),
+    (selected, cache, stored): (Res<Selected>, Res<BusPanelCache>, Res<StoragePanelCache>),
     (mut docked, mut reserved, mut filter): (ResMut<Docked>, ResMut<Reserved>, ResMut<BusFilter>),
     link: Res<Link>,
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
@@ -455,7 +523,12 @@ fn show(
     mut held: Local<HashMap<Panel, (Tie, Side)>>,
 ) -> Result {
     reserved.0.clear();
-    let opened = opened(&selected, &cache, &towers, (&terminals.0, &beams.0));
+    let opened = opened(
+        &selected,
+        (&cache, &stored),
+        &towers,
+        (&terminals.0, &beams.0),
+    );
     held.retain(|panel, _| opened.iter().any(|(p, _)| p == panel));
     if opened.is_empty() {
         return Ok(());
@@ -521,6 +594,11 @@ fn show(
             Body::Bus => {
                 if let Some((panel, ..)) = &cache.0 {
                     carried = bus::contents(ui, panel, &mut filter.0);
+                }
+            }
+            Body::Storage => {
+                if let Some((panel, ..)) = &stored.0 {
+                    storage_panel::contents(ui, panel);
                 }
             }
         });

@@ -18,6 +18,7 @@ use crate::{
     beams::DrawnBeam,
     buses::lines::{self, BusLine},
     camera::FlyCamera,
+    storage::{StorageKey, layout::Placed},
     terminals::{Class, DrawnTerminal},
     towers::Extent,
 };
@@ -134,6 +135,8 @@ pub(super) enum Target {
     Object(Selection),
     /// A bus.
     Bus(BusSelection),
+    /// A disk or a filesystem on the storage stratum.
+    Storage(StorageKey),
 }
 
 /// What a click along `ray` selects: the tower, terminal end-piece, beam or bus it meets
@@ -190,6 +193,12 @@ pub(super) fn target_at(
         Hit::Terminal(id, class) => terminal_selection(towers, id, class).map(Target::Object),
         Hit::Beam(id) => beam_selection(towers, id).map(Target::Object),
     }
+}
+
+/// The disk or filesystem `ray` meets first on the storage stratum. A filesystem's plate
+/// stands on its disk, so it is met before the disk below it.
+pub(super) fn storage_at(ray: Ray3d, placed: &[Placed]) -> Option<StorageKey> {
+    pick(ray, placed.iter().map(|p| (p.key, p.lo, p.hi))).map(|(_, key)| key)
 }
 
 /// `id`'s selection with its terminal of `class` in focus, when its tower stands.

@@ -15,8 +15,8 @@
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
 //! | `fly <x> <y> <z> <yaw> <pitch>`, `fly on` or `fly off` | enters fly mode at that pose or from the current view (as `F` does), or returns to orbit; fly pitch is look elevation, negative looking down (the opposite sense to `orbit`'s) |
-//! | `look <pid> [<distance>]` | points the camera at that process's tower, from 40 away by default |
-//! | `select <pid> [listening\|unpaired\|unplaced\|beam]`, `select bus <pid> <pid> [unix\|pipe\|inet\|shared]` or `select none` | selects that process's tower, its terminal of that class or its beam, or the bus between two processes tied at the middle of its route, opening its panel beside any other (ADR-309); or clears every selection; an error when no tower has that pid, no such terminal or beam is drawn or no such bus is routed |
+//! | `look <pid> [<distance>]` or `look storage [<distance>]` | points the camera at that process's tower, from 40 away by default, or at the middle of the storage stratum, from 80 |
+//! | `select <pid> [listening\|unpaired\|unplaced\|beam]`, `select bus <pid> <pid> [unix\|pipe\|inet\|shared]`, `select disk <name>`, `select fs <mount point>` or `select none` | selects that process's tower, its terminal of that class or its beam, the bus between two processes tied at the middle of its route, the disk with that kernel or device-mapper name, or the filesystem mounted there, opening its panel beside any other (ADR-309); or clears every selection; an error when no tower has that pid, no such terminal, beam, disk or filesystem is drawn or no such bus is routed |
 //! | `click <x> <y>` | picks at that viewport point, in logical pixels, as a click there would, without a real click's egui and fly-mode checks |
 //! | `filter [<text>]` | narrows the bus panel's list to the buses whose text holds that text, ignoring case, or with none shows them all; a new bus selection clears it, so `wait` a frame after `select` or `click` first |
 //! | `rearrange` | asks the collector link for a fresh layout |
@@ -63,6 +63,7 @@ use crate::{
     peer::{Closer, DevGate},
     routes::Kind,
     select::{SelectRequest, Selected, SelectedBus, bus_between},
+    storage::{DrawnStorage, SelectedStorage, StorageKey, StorageScene},
     terminals::{Class, DrawnTerminals, TerminalStats},
     towers::Tower,
 };
@@ -427,6 +428,31 @@ fn parse_look(
     Ok(orbit)
 }
 
+/// Parses ` [<distance>]` after `look storage` onto `orbit`: aimed at the middle of the
+/// storage stratum from below the floor, as `B` aims it, from 80 away by default.
+fn look_storage(
+    args: &str,
+    drawn: &DrawnStorage,
+    current: OrbitCamera,
+) -> Result<OrbitCamera, String> {
+    let distance = match args.trim() {
+        "" => 80.0,
+        d => d
+            .parse::<f32>()
+            .ok()
+            .filter(|d| d.is_finite())
+            .ok_or_else(|| "usage: look storage [<distance>]".to_owned())?,
+    };
+    let bounds = drawn
+        .0
+        .bounds()
+        .ok_or_else(|| "no storage drawn".to_owned())?;
+    let mut orbit = crate::storage::looking_below(current, bounds);
+    orbit.distance = distance;
+    orbit.clamp_limits();
+    Ok(orbit)
+}
+
 /// The camera as JSON: its mode and, in orbit, the orbit; in fly mode, the pose.
 fn camera_json((o, t, fly): (&OrbitCamera, &Transform, Option<&FlyCamera>)) -> String {
     match fly {
@@ -648,16 +674,67 @@ fn capture(
 }
 
 /// What the requests read of what is drawn: the last routing pass, what drawing terminals
-/// cost, the terminals and beams as drawn, and every bus's centreline.
+/// cost, the terminals and beams as drawn, every bus's centreline, and the storage stratum.
 type Drawing<'w> = (
     Res<'w, RouteStats>,
     Res<'w, TerminalStats>,
     Res<'w, DrawnTerminals>,
     Res<'w, DrawnBeams>,
     Res<'w, BusLines>,
+    Res<'w, DrawnStorage>,
+    Res<'w, StorageScene>,
 );
 
-#[allow(clippy::too_many_arguments)]
+/// The disk or filesystem `select disk <name>` or `select fs <mount point>` names, while it
+/// is drawn; `what` is `disk` or `fs`.
+fn storage_named(
+    what: &str,
+    name: &str,
+    scene: &StorageScene,
+    drawn: &DrawnStorage,
+) -> Result<SelectRequest, String> {
+    let key = if what == "disk" {
+        scene
+            .storage
+            .devices
+            .iter()
+            .find(|d| d.name == name || d.dm_name.as_deref() == Some(name))
+            .map(|d| StorageKey::Disk(d.dev))
+    } else {
+        scene
+            .storage
+            .filesystems
+            .iter()
+            .find(|f| f.mounts.iter().any(|m| m == name))
+            .map(|f| StorageKey::Fs(f.dev))
+    };
+    key.filter(|&k| drawn.0.find(k).is_some())
+        .map(SelectRequest::Storage)
+        .ok_or_else(|| format!("no {what} {name} drawn"))
+}
+
+/// The storage selection and the stratum as JSON: what is selected, how many objects are
+/// drawn, and the middle of their boxes.
+fn storage_json(selected: SelectedStorage, drawn: &DrawnStorage) -> String {
+    let selected = match selected.0 {
+        Some(StorageKey::Disk(dev)) => format!(r#""disk {dev}""#),
+        Some(StorageKey::Fs(dev)) => format!(r#""fs {dev}""#),
+        None => "null".to_owned(),
+    };
+    let centre = drawn.0.bounds().map_or_else(
+        || "null".to_owned(),
+        |(lo, hi)| {
+            let c = (lo + hi) * 0.5;
+            format!("[{:.1},{:.1},{:.1}]", c.x, c.y, c.z)
+        },
+    );
+    format!(
+        r#"{{"selected":{selected},"objects":{},"centre":{centre}}}"#,
+        drawn.0.placed.len()
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one arm per request
 fn handle_requests(
     mut commands: Commands,
     requests: Res<Requests>,
@@ -672,9 +749,14 @@ fn handle_requests(
     mut exit: MessageWriter<AppExit>,
     mut fly: MessageWriter<FlyRequest>,
     mut select: MessageWriter<SelectRequest>,
-    (selected, selected_bus, mut filter): (Res<Selected>, Res<SelectedBus>, ResMut<BusFilter>),
+    (selected, selected_bus, mut filter, selected_storage): (
+        Res<Selected>,
+        Res<SelectedBus>,
+        ResMut<BusFilter>,
+        Res<SelectedStorage>,
+    ),
     mut buses: ResMut<BusStyle>,
-    (routing, terminals, drawn, beams, lines): Drawing,
+    (routing, terminals, drawn, beams, lines, stratum, scene): Drawing,
 ) {
     if requests.stop.load(Ordering::SeqCst) {
         waits.0.clear();
@@ -695,8 +777,9 @@ fn handle_requests(
                     .map_or_else(|_| "null".to_owned(), camera_json);
                 let (link, drawing) = (link_json(&link), drawing_json(&routing, &terminals));
                 let (selected, bus) = selection_json(&selected, &selected_bus, &filter);
+                let storage = storage_json(*selected_storage, &stratum);
                 Some(format!(
-                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},"bus":{bus},{drawing}}}"#,
+                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},"bus":{bus},"storage":{storage},{drawing}}}"#,
                     std::process::id(),
                     frame.0,
                     towers.iter().count(),
@@ -725,6 +808,8 @@ fn handle_requests(
                 Ok((_, _, Some(_))) => error_reply("flying; send `fly off` first"),
                 Ok((mut orbit, _, None)) => match if verb == "orbit" {
                     parse_orbit(args, *orbit)
+                } else if let Some(rest) = args.strip_prefix("storage") {
+                    look_storage(rest, &stratum, *orbit)
                 } else {
                     parse_look(args, &towers, *orbit)
                 } {
@@ -743,6 +828,16 @@ fn handle_requests(
                 }
                 Err(e) => error_reply(&e),
             }),
+            ("select", args) if args.starts_with("disk ") || args.starts_with("fs ") => {
+                let (what, name) = args.split_once(' ').unwrap_or_default();
+                Some(match storage_named(what, name.trim(), &scene, &stratum) {
+                    Ok(request) => {
+                        select.write(request);
+                        ok_reply()
+                    }
+                    Err(e) => error_reply(&e),
+                })
+            }
             ("select" | "click", args) => Some(
                 match parse_select(verb, args)
                     .and_then(|r| present(r, &towers, (&drawn, &beams), &lines))

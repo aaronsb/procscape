@@ -1126,3 +1126,50 @@ fn should_name_a_renamed_end_in_the_bus_panel() {
         "the panel names it anew"
     );
 }
+
+/// The storage stratum's placed objects, as the storage plugin lays them out.
+fn stratum(app: &mut App) {
+    let storage = crate::demo::storage_fixture();
+    let laid = crate::storage::layout::lay(&storage, Vec2::ZERO, -72.0);
+    app.world_mut().resource_mut::<DrawnStorage>().0 = laid;
+}
+
+#[test]
+fn should_select_a_drawn_disk_or_filesystem_in_its_own_slot_and_close_it_first() {
+    let mut app = app();
+    stratum(&mut app);
+    let root = StorageKey::Fs(crate::demo::ROOT);
+    app.world_mut().write_message(SelectRequest::Storage(root));
+    app.update();
+    assert_eq!(app.world().resource::<SelectedStorage>().0, Some(root));
+    app.world_mut()
+        .write_message(SelectRequest::Storage(StorageKey::Disk(77)));
+    app.update();
+    assert_eq!(
+        app.world().resource::<SelectedStorage>().0,
+        Some(root),
+        "a disk not drawn changes nothing"
+    );
+    app.world_mut().write_message(SelectRequest::Escape);
+    app.update();
+    assert_eq!(
+        app.world().resource::<SelectedStorage>().0,
+        None,
+        "Esc closes it first"
+    );
+}
+
+#[test]
+fn should_pick_a_filesystems_plate_before_the_disk_under_it() {
+    let storage = crate::demo::storage_fixture();
+    let laid = crate::storage::layout::lay(&storage, Vec2::ZERO, -72.0);
+    let root = laid.find(StorageKey::Fs(crate::demo::ROOT)).unwrap().top();
+    // Straight down onto the root filesystem's plate, from under the floor.
+    let ray = Ray3d::new(root + Vec3::Y * 20.0, Dir3::NEG_Y);
+    assert_eq!(
+        storage_at(ray, &laid.placed),
+        Some(StorageKey::Fs(crate::demo::ROOT))
+    );
+    let beside = Ray3d::new(Vec3::new(1e4, -50.0, 0.0), Dir3::NEG_Y);
+    assert_eq!(storage_at(beside, &laid.placed), None);
+}

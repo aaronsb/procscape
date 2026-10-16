@@ -25,6 +25,7 @@ mod scene;
 mod select;
 mod slabs;
 mod slots;
+mod storage;
 mod strata;
 mod sweep;
 mod terminals;
@@ -174,7 +175,7 @@ fn main() -> AppExit {
             camera::OrbitCameraPlugin,
             towers::TowerPlugin,
             slabs::SlabPlugin,
-            strata::StrataPlugin,
+            (strata::StrataPlugin, storage::StoragePlugin),
             buses::BusPlugin,
             terminals::TerminalPlugin,
             beams::BeamPlugin,
