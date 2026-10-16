@@ -43,12 +43,12 @@ impl Times {
             return 0;
         }
         // At most 100, so it fits.
-        u8::try_from((busy.saturating_mul(100) + total / 2) / total).unwrap_or(100)
+        u8::try_from(busy.saturating_mul(100).saturating_add(total / 2) / total).unwrap_or(100)
     }
 }
 
-/// Parses a CPU list as the kernel writes one (`0-3,8,10-11`); `None` when malformed or
-/// longer than [`MAX_CPUS`].
+/// Parses a CPU list as the kernel writes one (`0-3,8,10-11`), sorted and without repeats;
+/// `None` when malformed or longer than [`MAX_CPUS`].
 #[must_use]
 pub fn parse_list(text: &str) -> Option<Vec<u32>> {
     let mut cpus = Vec::new();
@@ -60,6 +60,9 @@ pub fn parse_list(text: &str) -> Option<Vec<u32>> {
         }
         cpus.extend(lo..=hi);
     }
+    // Everything that looks a CPU up searches by number.
+    cpus.sort_unstable();
+    cpus.dedup();
     Some(cpus)
 }
 
@@ -83,12 +86,25 @@ pub fn parse_stat(text: &[u8]) -> Vec<(u32, Times)> {
             Some((
                 number,
                 Times {
-                    busy: user + nice + system + irq + softirq + steal,
-                    idle: idle + iowait,
+                    busy: [user, nice, system, irq, softirq, steal]
+                        .into_iter()
+                        .fold(0, u64::saturating_add),
+                    idle: idle.saturating_add(iowait),
                 },
             ))
         })
         .collect()
+}
+
+/// `text` up to its last whole line when the read was cut short (`longer`), so a line cut
+/// mid-number is never parsed.
+fn whole_lines(text: &[u8], longer: bool) -> &[u8] {
+    if !longer {
+        return text;
+    }
+    text.iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(&[][..], |end| &text[..=end])
 }
 
 /// Reads a small sysfs file as text.
@@ -167,13 +183,11 @@ impl Cpus {
     /// how long the read and parse took in microseconds.
     pub fn sample(&mut self) -> (Vec<(u32, u8)>, f64) {
         let started = Instant::now();
-        let read = File::open("/proc/stat")
+        let lines = match File::open("/proc/stat")
             .and_then(|f| read_file(f, &mut self.buf, MAX_STAT_BYTES))
-            .is_ok();
-        let lines = if read {
-            parse_stat(&self.buf)
-        } else {
-            Vec::new()
+        {
+            Ok(longer) => parse_stat(whole_lines(&self.buf, longer)),
+            Err(_) => Vec::new(),
         };
         let moved = self.take(&lines);
         (moved, started.elapsed().as_secs_f64() * 1e6)
@@ -208,6 +222,13 @@ mod tests {
             Some(vec![0, 1, 2, 3, 8, 10, 11])
         );
         assert_eq!(parse_list("5"), Some(vec![5]));
+        assert_eq!(
+            parse_list("8,2-4,3"),
+            Some(vec![2, 3, 4, 8]),
+            "sorted, without repeats"
+        );
+        assert!(parse_list("0-8191").is_some());
+        assert_eq!(parse_list("0-8192"), None, "past MAX_CPUS");
         assert_eq!(parse_list(""), Some(vec![]));
         for bad in ["3-1", "a", "0-", "1,,x", "0-99999"] {
             assert_eq!(parse_list(bad), None, "{bad:?}");
@@ -242,6 +263,25 @@ mod tests {
                 ),
             ],
             "cpu2 is cut short, and nothing after the cpu lines is read"
+        );
+    }
+
+    #[test]
+    fn should_drop_a_line_cut_short_by_the_read_limit() {
+        let cut = b"cpu0 1 2 3 4 5 6 7 8\ncpu1 1 2 3 4 5 6 7 8";
+        assert_eq!(whole_lines(cut, true), b"cpu0 1 2 3 4 5 6 7 8\n");
+        assert_eq!(
+            whole_lines(cut, false),
+            cut,
+            "a whole read is kept as it is"
+        );
+        assert_eq!(whole_lines(b"cpu0 1 2", true), b"");
+        let huge = format!("cpu0 {} {} 0 0 0 0 0 0\n", u64::MAX, u64::MAX);
+        let lines = parse_stat(huge.as_bytes());
+        assert_eq!(
+            lines[0].1.busy,
+            u64::MAX,
+            "sums saturate rather than overflow"
         );
     }
 

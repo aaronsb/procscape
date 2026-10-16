@@ -16,8 +16,8 @@ use std::{
 };
 
 use procscape_protocol::{
-    Delta, FdState, MapChange, MapState, ProcessId, ProcessInfo, ProcessRecord, ProcessStats,
-    Regions, Snapshot,
+    Delta, FdState, Firmware, MapChange, MapState, ProcessId, ProcessInfo, ProcessRecord,
+    ProcessStats, Regions, Snapshot,
 };
 
 pub use self::relations::{Limits, Sources};
@@ -136,6 +136,8 @@ pub struct State {
     unread: HashSet<ProcessId>,
     /// The machine's CPUs, their topology read at the first live tick (ADR-305 §8).
     cpus: Option<Cpus>,
+    /// The host's firmware, read once at start and sent in every snapshot (ADR-305 §11).
+    firmware: Firmware,
     /// Figures from the last tick.
     pub report: TickReport,
 }
@@ -181,8 +183,15 @@ impl State {
             dropped: 0,
             unread: HashSet::new(),
             cpus: None,
+            firmware: Firmware::default(),
             report: TickReport::default(),
         }
+    }
+
+    /// Sends `firmware` in every snapshot.
+    pub fn firmware(mut self, firmware: Firmware) -> Self {
+        self.firmware = firmware;
+        self
     }
 
     /// Scans relations on every `k`-th tick, the first included (at least 1).
@@ -586,6 +595,7 @@ impl State {
                 .cpus
                 .as_ref()
                 .map_or_else(Vec::new, |c| c.all().to_vec()),
+            firmware: self.firmware.clone(),
         }
     }
 }

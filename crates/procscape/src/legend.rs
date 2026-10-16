@@ -1,6 +1,7 @@
 //! The legend (SPEC §6, §9, §15): category swatches, the memory role colors and marks, the
-//! bus kinds, the terminals (ADR-303), the strata (ADR-308) and the machine's cores and core
-//! lines (ADR-305 §8), in a small translucent panel at the bottom left.
+//! bus kinds, the terminals (ADR-303), the strata (ADR-308), the machine's cores and core lines
+//! (ADR-305 §8) and the firmware on bedrock (ADR-305 §11), in a small translucent panel at the
+//! bottom left.
 //!
 //! Off-host connections rise as beams (ADR-304 decision 6, which replaces ADR-303's edge
 //! gateway): the Terminals group's last row shows a beam's icon and counts them across the
@@ -255,6 +256,30 @@ pub(crate) fn machine_rows(ui: &mut egui::Ui) {
     });
 }
 
+/// Paints a piece of firmware's icon in `rect`: a tablet seen edge on, a flat steel bar, or
+/// the TPM's cube, a steel square.
+fn firmware_icon(painter: &egui::Painter, rect: egui::Rect, tpm: bool) {
+    let [r, g, b, _] = palette::STEEL.to_srgba().to_u8_array();
+    let shape = if tpm {
+        rect
+    } else {
+        egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 3.0))
+    };
+    painter.rect_filled(shape, 0.0, color32([r, g, b]));
+}
+
+/// The Firmware group's rows: a tablet and the TPM's cube.
+fn firmware_rows(ui: &mut egui::Ui) {
+    ui.label(egui::RichText::new("Firmware").strong().size(11.0));
+    for (tpm, name) in [(false, "firmware tablet"), (true, "TPM")] {
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            firmware_icon(ui.painter(), rect, tpm);
+            ui.label(egui::RichText::new(name).size(11.0));
+        });
+    }
+}
+
 /// One row showing a bus's direction marks as `ArchiMate` draws them (ADR-302): a filled
 /// arrowhead pointing right, or two pointing apart.
 fn arrow_row(ui: &mut egui::Ui, two_way: bool, name: &str) {
@@ -323,6 +348,7 @@ fn legend(ctx: &egui::Context, off_host: &str) {
                             crate::strata::legend_rows(ui);
                             ui.add_space(4.0);
                             machine_rows(ui);
+                            firmware_rows(ui);
                         });
                         ui.add_space(12.0);
                         ui.vertical(|ui| {

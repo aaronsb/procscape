@@ -1,13 +1,13 @@
 //! What a click lands on: a press that stays in place becomes a click, and the click's ray
-//! meets a tower, a terminal's end-piece, a beam, a bus or a core.
+//! meets a tower, a terminal's end-piece, a beam, a piece of firmware, a core or a bus.
 //!
 //! Picking tests the pointer's ray against each tower's box: its footprint by its widest box,
 //! from its floor to the top of its lid as drawn ([`Extent`]), wherever it stands now, so a
 //! tower on an upper floor or mid-glide picks where it is drawn; against each terminal's
 //! end-piece as drawn ([`DrawnTerminal::bounds`]); against each beam's riser and collar
-//! ([`DrawnBeam::riser`], [`DrawnBeam::collar`]); and against each bus's centreline as drawn
-//! ([`lines::hit`]); and against each core's pyramid ([`Pyramid::bounds`]), where the floor does
-//! not hide it. A box around the camera is skipped: the tower it belongs to is not drawn
+//! ([`DrawnBeam::riser`], [`DrawnBeam::collar`]); against each piece of firmware the floor does
+//! not hide ([`DrawnPiece::bounds`]); against each core's pyramid it does not hide
+//! ([`Pyramid::bounds`]); and against each bus's centreline as drawn ([`lines::hit`]). A box around the camera is skipped: the tower it belongs to is not drawn
 //! from inside. The ray passes through the translucent slabs of upper floors.
 
 use bevy::prelude::*;
@@ -20,6 +20,7 @@ use crate::{
     buses::lines::{self, BusLine},
     camera::FlyCamera,
     cores::Pyramid,
+    firmware::Piece,
     terminals::{Class, DrawnTerminal},
     towers::Extent,
 };
@@ -136,20 +137,28 @@ pub(super) enum Target {
     Object(Selection),
     /// A bus.
     Bus(BusSelection),
+    /// A piece of firmware.
+    Firmware(Piece),
     /// A core, by its CPU's number.
     Core(u32),
 }
 
-/// What a click along `ray` selects: the tower, terminal end-piece, beam, core or bus it
-/// meets first, a pixel reaching `per_px` at unit distance. A terminal or a beam selects its
-/// process, with itself in focus. `cores` are those the ray may meet: none where the floor
-/// hides them.
+/// A piece of firmware as picking reads it: what it is and its box, by its lowest and highest
+/// corners.
+pub(super) type Slab = (Piece, Vec3, Vec3);
+
+/// What a click along `ray` selects: the tower, terminal end-piece, beam, piece of firmware,
+/// core or bus it meets first, a pixel reaching `per_px` at unit distance. A terminal or a
+/// beam selects its process, with itself in focus. `firmware` and `cores` are those the ray
+/// may meet: none the floor hides.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn target_at(
     ray: Ray3d,
     per_px: f32,
     towers: &[Standing],
     terminals: &[DrawnTerminal],
     beams: &[DrawnBeam],
+    firmware: &[Slab],
     buses: &[BusLine],
     cores: &[Pyramid],
 ) -> Option<Target> {
@@ -158,6 +167,7 @@ pub(super) fn target_at(
         Tower(Entity, ProcessId),
         Terminal(ProcessId, Class),
         Beam(ProcessId),
+        Firmware(Piece),
         Core(u32),
     }
     let boxes = towers
@@ -174,6 +184,11 @@ pub(super) fn target_at(
             let ((lo, hi), (low, high)) = (b.riser(), b.collar());
             [(Hit::Beam(b.id), lo, hi), (Hit::Beam(b.id), low, high)]
         }))
+        .chain(
+            firmware
+                .iter()
+                .map(|&(piece, lo, hi)| (Hit::Firmware(piece), lo, hi)),
+        )
         .chain(cores.iter().map(|p| {
             let (lo, hi) = p.bounds();
             (Hit::Core(p.number), lo, hi)
@@ -200,6 +215,7 @@ pub(super) fn target_at(
         })),
         Hit::Terminal(id, class) => terminal_selection(towers, id, class).map(Target::Object),
         Hit::Beam(id) => beam_selection(towers, id).map(Target::Object),
+        Hit::Firmware(piece) => Some(Target::Firmware(piece)),
         Hit::Core(number) => Some(Target::Core(number)),
     }
 }

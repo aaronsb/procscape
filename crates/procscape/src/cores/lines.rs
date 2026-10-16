@@ -2,9 +2,11 @@
 //! process's riser spot straight down to the ground plane, then straight to the apex of the
 //! core its main thread last ran on.
 //!
-//! All of them are one retained gizmo, 1.5 px at any distance, built again only when a line
-//! comes, goes or changes core, when a tower with a line moves, when the cores are laid out
-//! again, or when the selection changes; nothing is rebuilt per frame.
+//! All of them are one retained gizmo, 1.5 px at any distance. It is built again when the cores
+//! the feed sends change (their lines, but also their busy shares and counts), when a tower
+//! with a line moves, when the cores are laid out again, or when the selection changes: at
+//! most once a tick, and in practice about once a tick on a live host, since load moves every
+//! tick. Never per frame, and each build is a few short line strips.
 
 use std::collections::HashMap;
 

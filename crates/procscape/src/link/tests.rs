@@ -49,6 +49,7 @@ fn should_place_a_new_parent_and_child_from_a_resync_without_moving_survivors() 
         relations: Vec::new(),
         ends: Vec::new(),
         cpus: Vec::new(),
+        firmware: procscape_protocol::Firmware::default(),
     });
     assert!(gone.is_empty());
     assert_eq!(specs.len(), 4);
@@ -193,6 +194,7 @@ fn should_drop_the_slots_of_processes_a_resync_no_longer_lists() {
         relations: Vec::new(),
         ends: Vec::new(),
         cpus: Vec::new(),
+        firmware: procscape_protocol::Firmware::default(),
     });
     let mut ids: Vec<ProcessId> = mirror.layouts.keys().copied().collect();
     ids.sort_unstable();
@@ -248,9 +250,9 @@ fn should_resend_families_and_restyle_their_members_only_after_membership_change
 }
 
 #[test]
-fn should_accept_protocol_5_and_refuse_4() {
-    assert!(check_version(5).is_ok());
-    assert!(check_version(4).is_err());
+fn should_accept_protocol_6_and_refuse_5() {
+    assert!(check_version(6).is_ok());
+    assert!(check_version(5).is_err());
 }
 
 fn relation(a: u32, b: u32, kind: RelationKind, count: u32, candidate: bool) -> Relation {
@@ -748,6 +750,7 @@ fn should_send_the_cores_with_running_and_selected_lines_only_when_they_change()
         relations: Vec::new(),
         ends: Vec::new(),
         cpus,
+        firmware: procscape_protocol::Firmware::default(),
     });
     let Some(FeedEvent::Cores(cores)) = mirror.cores_changed(None) else {
         panic!("the first cores are sent");

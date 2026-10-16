@@ -13,7 +13,8 @@
 //! through the same [`FeedEvent::Relations`] the demo sends, only when what routing sees
 //! changes: a relation's object count moves the details panel and nothing else, so it never
 //! reroutes the landscape. The ends go to the terminals ([`FeedEvent::Ends`]) when any change
-//! ([`relations`]).
+//! ([`relations`]). The firmware the collector read at its start comes with every snapshot
+//! and goes to the scene as it is ([`FeedEvent::Firmware`]).
 //!
 //! The machine's CPUs are mirrored from the snapshot and each delta's moved busy shares. After
 //! each frame the cores, with the core lines of the running processes and of the selected one
@@ -740,6 +741,7 @@ fn stream(
         let frame: ServerFrame = framing::read_frame(&mut reader, &mut buf, MAX_FRAME)?;
         let alive = match frame {
             ServerFrame::Snapshot(snapshot) if !laid_out => {
+                let firmware = FeedEvent::Firmware(snapshot.firmware);
                 mirror.seq = snapshot.seq;
                 mirror.paths = snapshot.paths;
                 mirror.processes = snapshot
@@ -751,12 +753,16 @@ fn stream(
                 mirror.take_relations(snapshot.relations, snapshot.ends);
                 laid_out = true;
                 synced = true;
-                send_all(feed, mirror.relayout())
+                send_all(feed, [firmware]) && send_all(feed, mirror.relayout())
             }
-            ServerFrame::Snapshot(snapshot) => {
+            ServerFrame::Snapshot(mut snapshot) => {
                 synced = true;
+                let firmware = FeedEvent::Firmware(std::mem::take(&mut snapshot.firmware));
                 let (specs, gone) = mirror.adopt(snapshot);
-                send_all(feed, [FeedEvent::Upsert(specs), FeedEvent::Remove(gone)])
+                send_all(
+                    feed,
+                    [firmware, FeedEvent::Upsert(specs), FeedEvent::Remove(gone)],
+                )
             }
             ServerFrame::Delta(delta) if synced && delta.base == mirror.seq => {
                 let applied = mirror.apply(delta);

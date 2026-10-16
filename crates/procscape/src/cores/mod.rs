@@ -13,8 +13,9 @@
 //! full strength for the selected process. A process draws one while its main thread is
 //! running (state R) or it is selected; `/proc/PID/stat` field 39 names the CPU the main thread
 //! last ran on, so a process whose main thread sleeps while its workers run draws none. The
-//! lines are one retained gizmo, rebuilt only when a line, its tower, the cores' layout or the
-//! selection changes; like ADR-304's other hairlines they are strings, not routed.
+//! lines are one retained gizmo, rebuilt at most once a tick (about every tick on a live host,
+//! since the cores' load moves) and never per frame; like ADR-304's other hairlines they are
+//! strings, not routed.
 //!
 //! Selecting a core opens its own panel (ADR-307, ADR-311): its CPU number, its siblings and
 //! package, its busy share, and the processes last run on it.

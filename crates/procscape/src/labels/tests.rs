@@ -189,6 +189,22 @@ fn should_draw_the_selected_label_in_full_first_at_any_distance() {
 }
 
 #[test]
+fn should_label_firmware_as_a_tower_and_the_selected_piece_anywhere_after_the_tower() {
+    assert_eq!(firmware_label(60.0, false), tower_label(60.0, false, false));
+    assert_eq!(firmware_label(1_000.0, false), None, "faded out");
+    assert_eq!(
+        firmware_label(1_000.0, true),
+        Some((
+            Depth {
+                tier: Tier::SelectedTerminals,
+                distance: 1_000.0
+            },
+            1.0
+        ))
+    );
+}
+
+#[test]
 fn should_place_by_tier_before_distance() {
     // Four overlapping labels: the far selected tower's wins, then its terminal's, then
     // the landscape's, then another terminal's, however near.

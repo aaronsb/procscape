@@ -19,9 +19,9 @@ use std::{
     sync::{Mutex, mpsc::Receiver},
 };
 
-use bevy::{ecs::system::SystemParam, mesh::MeshTag, prelude::*};
+use bevy::{mesh::MeshTag, prelude::*};
 use procscape_layout::{FLOOR_HEIGHT, Family, Spot, UpperFloor};
-use procscape_protocol::{Ends, ProcessId};
+use procscape_protocol::{Ends, Firmware, ProcessId};
 
 use crate::{
     buses::Relations,
@@ -29,6 +29,7 @@ use crate::{
     cards::Card,
     cores::Cores,
     faceted::{Faceted, FacetedMaterial},
+    firmware::FirmwareInfo,
     hulls::Families,
     routes::Relation,
     scene::FloorBounds,
@@ -81,6 +82,8 @@ pub enum FeedEvent {
     Relations(Vec<Relation>),
     /// Every process's ends that have something to say, whenever any changes.
     Ends(Vec<(ProcessId, Ends)>),
+    /// The host's firmware, with every snapshot (ADR-305 §11).
+    Firmware(Firmware),
     /// The machine's cores and the core lines, whenever any changes (ADR-305 §8).
     Cores(Cores),
 }
@@ -341,18 +344,21 @@ fn spawn_part(commands: &mut Commands, faceted: &Faceted, root: Entity, part: &P
         .id()
 }
 
-/// What a feed sets besides the towers: each a resource the frame takes whole.
-#[derive(SystemParam)]
+/// The scene's layers that a feed event replaces whole: the upper floors, the families, the
+/// relations, the ends, the firmware and the cores.
+#[derive(bevy::ecs::system::SystemParam)]
 struct Layers<'w> {
     floors: ResMut<'w, UpperFloors>,
     families: ResMut<'w, Families>,
     relations: ResMut<'w, Relations>,
     ends: ResMut<'w, SocketEnds>,
+    firmware: ResMut<'w, FirmwareInfo>,
     cores: ResMut<'w, Cores>,
 }
 
 impl Layers<'_> {
-    /// Takes `event` when it sets a layer; gives back an event about the towers.
+    /// Replaces the layer `event` carries, changed only when it differs; gives back an event
+    /// about the towers themselves.
     fn take(&mut self, event: FeedEvent) -> Option<FeedEvent> {
         match event {
             FeedEvent::Floors(upper) => {
@@ -367,12 +373,13 @@ impl Layers<'_> {
             FeedEvent::Ends(list) => {
                 self.ends.set_if_neq(SocketEnds(list.into_iter().collect()));
             }
+            FeedEvent::Firmware(read) => {
+                self.firmware.set_if_neq(FirmwareInfo(Some(read)));
+            }
             FeedEvent::Cores(next) => {
                 self.cores.set_if_neq(next);
             }
-            towers @ (FeedEvent::Reset(_) | FeedEvent::Upsert(_) | FeedEvent::Remove(_)) => {
-                return Some(towers);
-            }
+            towers => return Some(towers),
         }
         None
     }
@@ -397,8 +404,11 @@ fn apply_feed(
     let Ok(rx) = feed.0.lock() else { return };
     for _ in 0..EVENTS_PER_FRAME {
         let Ok(event) = rx.try_recv() else { return };
-        let (specs, glide) = match layers.take(event) {
-            Some(FeedEvent::Reset(specs)) => {
+        let Some(event) = layers.take(event) else {
+            continue;
+        };
+        let (specs, glide) = match event {
+            FeedEvent::Reset(specs) => {
                 layouts.write(FullLayout::of(specs.iter().map(|s| s.at)));
                 let keep: HashSet<ProcessId> = specs.iter().map(|s| s.id).collect();
                 towers.placed.retain(|id, placed| {
@@ -413,13 +423,13 @@ fn apply_feed(
                     bounds.set_if_neq(laid_out);
                     if !towers.fitted {
                         towers.fitted = true;
-                        fit(&mut cameras, laid_out);
+                        cameras.iter_mut().for_each(|mut o| o.fit(&laid_out));
                     }
                 }
                 (specs, true)
             }
-            Some(FeedEvent::Upsert(specs)) => (specs, false),
-            Some(FeedEvent::Remove(ids)) => {
+            FeedEvent::Upsert(specs) => (specs, false),
+            FeedEvent::Remove(ids) => {
                 for id in ids {
                     if let Some(placed) = towers.placed.remove(&id) {
                         commands.entity(placed.root).despawn();
@@ -427,7 +437,7 @@ fn apply_feed(
                 }
                 continue;
             }
-            // A layer, taken whole.
+            // [`Layers::take`] has applied every other event.
             _ => continue,
         };
         for spec in &specs {
@@ -491,17 +501,6 @@ fn extent(specs: &[TowerSpec]) -> FloorBounds {
         |(lo, hi), p| (lo.min(p), hi.max(p)),
     );
     FloorBounds { lo, hi }
-}
-
-/// Points the camera at the middle of the floor plan from far enough to see all of it.
-fn fit(cameras: &mut Query<&mut OrbitCamera>, bounds: FloorBounds) {
-    let Ok(mut orbit) = cameras.single_mut() else {
-        return;
-    };
-    let centre = (bounds.lo + bounds.hi) * 0.5;
-    orbit.target = Vec3::new(centre.x, 0.0, centre.y);
-    orbit.distance = (bounds.hi - bounds.lo).length() * 0.75;
-    orbit.clamp_limits();
 }
 
 /// Eases gliding towers to their spots.
@@ -630,7 +629,8 @@ pub(crate) mod tests {
                 .init_resource::<UpperFloors>()
                 .init_resource::<Families>()
                 .init_resource::<crate::buses::Relations>()
-                .init_resource::<SocketEnds>();
+                .init_resource::<SocketEnds>()
+                .init_resource::<FirmwareInfo>();
             Self { app, tx }
         }
 

@@ -21,7 +21,7 @@ use bevy::{
     prelude::*,
 };
 use bevy_egui::egui;
-use procscape_layout::{Horizon, Stratum};
+use procscape_layout::{Horizon, OBJECT_BAND, Stratum};
 
 use crate::{
     palette::{self, STEEL},
@@ -39,16 +39,24 @@ pub const NOT_DRAWN: &str = "not yet drawn";
 /// Text size of the note under the legend's Strata rows.
 const NOTE_FONT: f32 = 10.0;
 
-/// What of a stratum's objects the viewer does not draw yet: none of the ground's, and of the
-/// machine's everything but the cores (ADR-305 §8). Each object family that is built takes
+/// What of a stratum's objects the viewer does not draw yet: none of the ground's or bedrock's
+/// (its firmware, ADR-305 §11), and of the machine's everything but the cores (ADR-305 §8). Each object family that is built takes
 /// its objects off this list (ADR-308).
 #[must_use]
 fn not_drawn(stratum: Stratum) -> Option<&'static str> {
     match stratum {
-        Stratum::Ground => None,
+        Stratum::Ground | Stratum::Bedrock => None,
         Stratum::Machine => Some("memory, device nodes"),
         _ => Some(stratum.holds()),
     }
+}
+
+/// Whether a family lays its own slab under its objects in this stratum, replacing the empty
+/// plate (ADR-308): the machine's, under the cores (ADR-305 §8). Bedrock's firmware stands on
+/// its plate.
+#[must_use]
+fn slabbed(stratum: Stratum) -> bool {
+    stratum == Stratum::Machine
 }
 
 /// Whether the viewer draws any of a stratum's objects yet.
@@ -113,6 +121,18 @@ impl Labels {
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct HeldHorizon(pub Horizon);
 
+/// The box the whole landscape stands in, as its lowest and highest corners: the floor's
+/// extent across, and from bedrock's slab up to a band of objects on the sky deck.
+#[must_use]
+pub fn landscape(bounds: &FloorBounds, held: Horizon) -> (Vec3, Vec3) {
+    let (centre, half) = bounds.floor();
+    let (lo, hi) = (centre - half, centre + half);
+    (
+        Vec3::new(lo.x, Stratum::Bedrock.level(held.floor()), lo.y),
+        Vec3::new(hi.x, Stratum::Sky.level(held.floor()) + OBJECT_BAND, hi.y),
+    )
+}
+
 /// Marks one piece of the frame: the stratum whose level it stands at, and whether it is
 /// that level's outline rather than its plate.
 #[derive(Component, Clone, Copy)]
@@ -150,7 +170,7 @@ fn outline_mesh() -> Mesh {
 }
 
 /// An outline for the horizon and each stratum below the ground, and a plate under each of
-/// the latter whose objects are not drawn yet. They are sized and placed by [`fit_frame`].
+/// the latter that no family's slab has replaced. They are sized and placed by [`fit_frame`].
 fn spawn_frame(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -186,7 +206,7 @@ fn spawn_frame(
                 NotShadowReceiver,
             ));
         }
-        if below && !drawn(stratum) {
+        if below && !slabbed(stratum) {
             commands.spawn((
                 FramePart {
                     stratum,
@@ -339,7 +359,7 @@ mod tests {
         light::{NotShadowCaster, NotShadowReceiver},
         render::render_resource::Face,
     };
-    use procscape_layout::{OBJECT_BAND, Point, Spot};
+    use procscape_layout::{Point, Spot};
 
     fn spot(floor: u32) -> Spot {
         Spot {
@@ -364,7 +384,7 @@ mod tests {
                 "ground · processes",
                 "machine · cores, memory, device nodes · memory, device nodes not yet drawn",
                 "storage · disks, filesystems · not yet drawn",
-                "bedrock · firmware, EFI variables, TPM · not yet drawn",
+                "bedrock · firmware, EFI variables, TPM",
             ]
         );
     }

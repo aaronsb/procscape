@@ -54,7 +54,7 @@ fn should_anchor_a_tower_at_its_lid_and_a_terminal_at_its_end_pieces_top() {
             subject: Subject::Process,
             anchor: Vec3::new(10.0, 26.0, 4.0),
             bounds: (Vec3::new(9.0, 18.0, 3.0), Vec3::new(11.0, 26.0, 5.0)),
-            category: 5,
+            category: Some(5),
         }
     );
     assert_eq!(
@@ -73,7 +73,7 @@ fn should_anchor_a_tower_at_its_lid_and_a_terminal_at_its_end_pieces_top() {
             },
             anchor: Vec3::new(0.0, 1.0, 2.5),
             bounds: (Vec3::new(-0.5, 0.0, 2.0), Vec3::new(11.0, 26.0, 5.0)),
-            category: 3,
+            category: Some(3),
         },
         "the terminal's panel opens, its hairline on the end-piece's top"
     );
@@ -121,7 +121,7 @@ fn should_anchor_a_beam_at_the_foot_of_its_riser() {
     );
     assert_eq!(shown.subject, Subject::Beam { count: 37 });
     assert_eq!(shown.anchor, Vec3::new(10.0, 22.0, 9.65));
-    assert_eq!(shown.category, 3);
+    assert_eq!(shown.category, Some(3));
     // It keeps off the tower, the stub, the riser and the collar.
     assert!(shown.bounds.0.abs_diff_eq(Vec3::new(9.0, 18.0, 3.0), 1e-4));
     assert!(
