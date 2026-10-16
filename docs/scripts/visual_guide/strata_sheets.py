@@ -11,7 +11,7 @@ from .draw import band, draw_tower
 from .kit import REF, card_point
 from .adr_sheets import ball as listening_ball, dashed_box
 from .solids import (
-    SPOT_DX, SPOT_X0, SPOT_Z, beam_path, beam_width, riser_spot, BEDROCK, MACHINE, OBJECT_BAND, STEEL, STORAGE, Elev, ball, bracket, callout40, cloud, cup, deck,
+    SPOT_DX, SPOT_X0, SPOT_Z, beam_path, beam_width, riser_spot, BEDROCK, MACHINE, OBJECT_BAND, STEEL, STORAGE, Elev, ball, bracket, callout40, cloud, collar, cup, deck,
     frame as square_frame, ground_top, hairline, horizon, octahedron, panel, plate, pyramid, stratum_slab,
     vertex,
 )
@@ -158,7 +158,7 @@ def v_sky(v):
 def v_horizon(v):
     v.polyline([(-12, 0, -3), (4, 0, -3)], lit(GRID, 1.8), 1.0, ' stroke-dasharray="5 4"')
     band(v, [(-6, -6, 0), (-6, 0.1, 0)], bus_colour("shell & dev"), "dots", trunk_width(3), lanes=3, rounded=False)
-    square_frame(v, -6, 0, 0, 1.2, 0.25, STEEL)
+    collar(v, -6, 0, 0, STEEL)
     square_frame(v, 6, 0, -2, 4.8, 0.3, STEEL)
 
 
@@ -261,7 +261,7 @@ def sky_row(svg, y):
                ' stroke-dasharray="5 4"')
     colour = bus_colour("shell & dev")
     band(v, [(0, -5, 2), (0, 0.2, 2)], colour, "dots", trunk_width(3), lanes=3, rounded=False)
-    square_frame(v, 0, 0, 2, 1.2, 0.25, STEEL)
+    collar(v, 0, 0, 2, STEEL)
     origin = (-2.4, -4.8)
     cells = [(0, 0), (1, 0), (1, 1)]
     cloud(v, cells, rise, origin=origin)

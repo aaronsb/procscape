@@ -218,6 +218,18 @@ STRATUM_EDGE = 12.0  # procscape/src/labels.rs:STRATUM_EDGE_PX
 STRATA_DIM = "#666666"  # procscape/src/strata.rs:fn legend_rows/from_gray(grey)
 STRATA_NOTE_FONT = 10.0  # procscape/src/strata.rs:NOTE_FONT
 
+# ------------------------------------------------------------ beams (ADR-305 §4)
+
+# Riser spots, fixed in the cell's coordinates: two rows of twelve along x, floor k taking spot k.
+SPOT_Z = 5.65  # procscape/src/beams/shape.rs:SPOT_Z
+SPOT_ROW = 0.3  # procscape/src/beams/shape.rs:SPOT_ROW
+SPOT_X0 = -4.4  # procscape/src/beams/shape.rs:SPOT_X0
+SPOT_DX = 0.8  # procscape/src/beams/shape.rs:SPOT_DX
+# A beam's collar: a square frame lying in the horizon's plane.
+COLLAR = 1.2  # procscape/src/beams/shape.rs:COLLAR
+COLLAR_BAR = 0.25  # procscape/src/beams/shape.rs:COLLAR_BAR
+COLLAR_THICK = 0.15  # procscape/src/beams/shape.rs:COLLAR_THICK
+
 # ------------------------------------------------------------ the inspector (ADR-309)
 
 INSPECT_GAP = 40.0  # procscape/src/inspector/place.rs:GAP_PX

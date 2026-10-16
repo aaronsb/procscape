@@ -9,6 +9,7 @@ from .values import (
 from .colour import card_colour, lit, shaded
 from .svg import num, text_width
 from .values import CAT, CARD_GAP, CARD_GAP_SHARE, FOOTPRINT, SOLID_HEIGHT, SOLID_WIDTH
+from .values import COLLAR, COLLAR_BAR, COLLAR_THICK, SPOT_DX, SPOT_ROW, SPOT_X0, SPOT_Z
 from .adr_sheets import STEEL
 # The strata (ADR-304 decision 3), for F = the highest floor index.
 P = 18.0
@@ -17,9 +18,8 @@ OBJECT_BAND = 16.0
 SUB = GRID_CELL / 4  # a cloud square's ruling
 
 
-# Riser spots (ADR-304 decision 6): fixed in the cell's coordinates, beyond the widest
-# selection box (3.6) and ADR-303's terminals (to 5.4), two rows of twelve along x.
-SPOT_Z, SPOT_ROW, SPOT_X0, SPOT_DX = 5.65, 0.3, -4.4, 0.8
+# Riser spots (ADR-304 decision 6) are fixed in the cell's coordinates, beyond the widest
+# selection box (3.6) and ADR-303's terminals (to 5.4), two rows of twelve along x (values.py).
 BEAM_MAX = 0.6
 SLOT_X = 1.2  # the beam's slot at the +x end of a tower's terminal row, on the sheets
 
@@ -149,6 +149,11 @@ def cup(v, x, y, z, k, colour):
            lit(colour, Z_LIGHT), edge, 0.9)
     v.poly([(x - t, y + h, z - t), (x + t, y + h, z - t), (x + t, y + h, z + t), (x - t, y + h, z + t)],
            "#05121c", edge, 0.9)
+
+
+def collar(v, x, y, z, colour):
+    """A beam's collar around (x, z), lying on the plane at `y` (beams/shape.rs)."""
+    frame(v, x, y, z, COLLAR, COLLAR_BAR, colour, COLLAR_THICK)
 
 
 def frame(v, x, y, z, size, bar, colour, thick=0.15):
