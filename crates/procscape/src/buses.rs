@@ -6,7 +6,7 @@
 //! centreline as drawn ([`lines`]), for picking a bus and for its inspector.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     hash::{BuildHasher, Hash, Hasher, RandomState},
     time::Instant,
 };
@@ -284,23 +284,12 @@ pub fn mesh(data: MeshData) -> Mesh {
     .with_inserted_indices(Indices::U32(data.indices))
 }
 
-/// Whether any of the `changed` towers is an end of one of `relations`: only then can a
-/// tower's change move a route.
-fn touches(relations: &[Relation], mut changed: impl Iterator<Item = ProcessId>) -> bool {
-    let Some(first) = changed.next() else {
-        return false;
-    };
-    let ends: HashSet<ProcessId> = relations.iter().flat_map(|r| [r.a, r.b]).collect();
-    std::iter::once(first)
-        .chain(changed)
-        .any(|id| ends.contains(&id))
-}
-
-/// Reroutes everything when the relations, the style, or a tower at the end of a relation
-/// change. Routing is a global pass over every relation (ADR-301 consequences, #48, #91), so
-/// it runs on the async compute pool: this system snapshots what the pass reads, skips it
-/// when nothing it reads has changed, and puts the meshes in place when it lands. A tower
-/// that no bus reaches, such as a short-lived process starting, never triggers a pass.
+/// Reroutes everything when the relations, the style, or any tower change: every tower's
+/// box is an obstacle to every other's buses (ADR-314 §4), so a tower no bus reaches can
+/// still move a route. Routing is a global pass over every relation (ADR-301 consequences,
+/// #48, #91), so it runs on the async compute pool: this system snapshots what the pass
+/// reads, skips it when nothing it reads has changed, and puts the meshes in place when it
+/// lands. A tower changes only when it moves or resizes, so a quiet scene triggers nothing.
 #[allow(clippy::too_many_arguments)]
 fn follow(
     mut commands: Commands,
@@ -309,16 +298,16 @@ fn follow(
     relations: Res<Relations>,
     style: Res<BusStyle>,
     towers: Query<&Tower>,
-    changed: Query<&Tower, Changed<Tower>>,
+    changed: Query<(), Changed<Tower>>,
+    mut gone: RemovedComponents<Tower>,
     existing: Query<Entity, With<Bus>>,
     mut job: ResMut<RoutingJob>,
     (mut routed, mut lines, mut stats): (ResMut<Routed>, ResMut<BusLines>, ResMut<RouteStats>),
 ) {
     let started = Instant::now();
-    if relations.is_changed()
-        || style.is_changed()
-        || touches(&relations.0, changed.iter().map(|t| t.id))
-    {
+    // Read every removal, so none is left to count in a later frame.
+    let removed = gone.read().count() > 0;
+    if relations.is_changed() || style.is_changed() || removed || !changed.is_empty() {
         job.dirty = job.dirty.or(Some(started));
     }
     if job.task.is_none()

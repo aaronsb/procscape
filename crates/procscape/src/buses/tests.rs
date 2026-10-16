@@ -111,27 +111,6 @@ fn should_sweep_a_reversed_strand_into_the_same_band() {
     }
 }
 
-#[test]
-fn should_reroute_only_for_a_tower_a_bus_reaches() {
-    let id = |pid| procscape_protocol::ProcessId {
-        pid,
-        start_ticks: u64::from(pid),
-    };
-    let relations = [Relation {
-        a: id(1),
-        b: id(2),
-        kind: Kind::Unix,
-        candidate: false,
-    }];
-    assert!(touches(&relations, [id(7), id(2)].into_iter()));
-    assert!(
-        !touches(&relations, [id(7), id(8)].into_iter()),
-        "no bus reaches them"
-    );
-    assert!(!touches(&relations, std::iter::empty()));
-    assert!(!touches(&[], [id(1)].into_iter()));
-}
-
 /// Three towers in a row, the first two joined by a unix socket, after their first frame;
 /// and how many routing passes have run.
 fn joined() -> (Frames, u64) {
@@ -242,14 +221,23 @@ fn should_route_once_more_when_a_tower_at_the_end_of_a_bus_moves() {
 }
 
 #[test]
-fn should_not_route_when_a_tower_no_bus_reaches_moves() {
+fn should_route_again_when_a_tower_no_bus_reaches_moves() {
+    // Its box is an obstacle to every other tower's buses (ADR-314 §4).
     let (mut frames, before) = joined();
     frames.run(vec![FeedEvent::Upsert(vec![tower_of(
         pid(3),
         2,
         spot(40.0),
     )])]);
-    assert_eq!(passes(&frames), before);
+    assert_eq!(passes(&frames), before + 1);
+}
+
+#[test]
+fn should_route_again_when_a_tower_no_bus_reaches_goes() {
+    let (mut frames, before) = joined();
+    frames.run(vec![FeedEvent::Remove(vec![pid(3)])]);
+    frames.run(Vec::new());
+    assert_eq!(passes(&frames), before + 1);
 }
 
 #[test]
