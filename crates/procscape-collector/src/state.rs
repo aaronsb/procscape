@@ -22,6 +22,7 @@ use procscape_protocol::{
 
 pub use self::relations::{Limits, Sources};
 use crate::{
+    cpus::Cpus,
     fds::{Budget, Descriptors, FdRead},
     maps::{MapsError, PathTable, conceal, parse_maps},
     procfs::{self, Buffers, Identity, MapsRead, Observed, Reader, Scan},
@@ -88,6 +89,8 @@ pub struct TickReport {
     pub maps_parsed: usize,
     /// The relations scan, on a tick that ran one.
     pub scan: Option<ScanReport>,
+    /// Wall time spent reading and parsing `/proc/stat`, microseconds.
+    pub cpus_us: f64,
 }
 
 /// The path table is compacted once it holds more entries than this and twice as many
@@ -131,6 +134,8 @@ pub struct State {
     /// those started or become the user's own on a scan tick, and those whose stored
     /// descriptors were dropped.
     unread: HashSet<ProcessId>,
+    /// The machine's CPUs, their topology read at the first live tick (ADR-305 §8).
+    cpus: Option<Cpus>,
     /// Figures from the last tick.
     pub report: TickReport,
 }
@@ -175,6 +180,7 @@ impl State {
             caps: Caps::default(),
             dropped: 0,
             unread: HashSet::new(),
+            cpus: None,
             report: TickReport::default(),
         }
     }
@@ -267,7 +273,11 @@ impl State {
             only_own: self.conceal.then_some(self.reader),
         };
         let observed = self.read_all(scanning.then_some(&scan));
-        self.advance(observed, scanning, scan::ms(started), Sources::live)
+        let mut delta = self.advance(observed, scanning, scan::ms(started), Sources::live);
+        let (moved, micros) = self.cpus.get_or_insert_with(Cpus::read).sample();
+        delta.cpu_busy = moved;
+        self.report.cpus_us = micros;
+        delta
     }
 
     /// Folds one tick's reads into the state and returns the delta. On a `scanning` tick
@@ -334,6 +344,7 @@ impl State {
             processes: self.entries.len(),
             maps_parsed,
             scan: report,
+            cpus_us: 0.0,
         };
         delta
     }
@@ -571,6 +582,10 @@ impl State {
             processes,
             relations: self.table.relations(),
             ends: self.table.ends(),
+            cpus: self
+                .cpus
+                .as_ref()
+                .map_or_else(Vec::new, |c| c.all().to_vec()),
         }
     }
 }

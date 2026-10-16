@@ -2,8 +2,11 @@
 //! collector: `kthreadd` with its kernel workers, and `systemd` with services, a desktop
 //! session, a browser and a few shells. Each user process gets a synthetic memory map shaped
 //! like a real one, synthetic relations, and synthetic ends in every terminal class, so buses
-//! and terminals show without a collector. It is laid out and fed like live data, and a
-//! thread answers selections with each process's details as the link would.
+//! and terminals show without a collector. The machine has the reference host's 32 CPUs, 16
+//! cores of two SMT siblings in one package, each with a fixed busy share, and each process a
+//! CPU it last ran on, so the cores and the running processes' core lines show too. It is laid
+//! out and fed like live data, and a thread answers selections with each process's details,
+//! and its core line, as the link would.
 
 use std::{
     collections::HashMap,
@@ -14,13 +17,14 @@ use std::{
 use bevy::log::error;
 use procscape_layout::{Node, Placement};
 use procscape_protocol::{
-    Ends, MapState, PathId, Perms, ProcessId, ProcessInfo, ProcessRecord, ProcessStats, Region,
-    Regions,
+    Cpu, Ends, MapState, PathId, Perms, ProcessId, ProcessInfo, ProcessRecord, ProcessStats,
+    Region, Regions,
 };
 
 use crate::{
     cards::{self, Card},
     category,
+    cores::Cores,
     details::{Details, DetailsSlot, Sockets},
     link::LinkCommand,
     palette,
@@ -31,6 +35,10 @@ use crate::{
 
 /// The demo's user ids: the desktop session runs as [`SESSION_UID`], the rest as root.
 const SESSION_UID: u32 = 1000;
+/// The demo's cores, each with two SMT siblings, as on the reference host.
+const CORES: u32 = 16;
+/// One process in this many has its main thread running.
+const RUNNING_ONE_IN: u64 = 40;
 
 /// Deterministic hash for demo content (the `SplitMix64` finalizer).
 fn hash(mut x: u64) -> u64 {
@@ -314,6 +322,24 @@ fn weight(name: &str) -> u64 {
     }
 }
 
+/// The demo's CPUs: [`CORES`] cores of two siblings in one package, numbered as Linux numbers
+/// them (CPU n and n + 16 share a core), each busy a fixed share between 2% and 95%.
+pub(crate) fn cpus() -> Vec<Cpu> {
+    (0..2 * CORES)
+        .map(|number| {
+            let h = hash(u64::from(number) ^ 0xc0de);
+            // Skewed toward idle, as a desktop is.
+            let busy = 2 + (h % 94) * (h >> 8 & 0xff) / 255;
+            Cpu {
+                number,
+                core: number % CORES,
+                package: 0,
+                busy: u8::try_from(busy).unwrap_or(95),
+            }
+        })
+        .collect()
+}
+
 /// What the collector would report for a demo process with this map.
 fn record(node: &Node, session: bool, regions: Option<Vec<Region>>) -> ProcessRecord {
     let h = hash(u64::from(node.id.pid) ^ 0x5eed);
@@ -343,11 +369,16 @@ fn record(node: &Node, session: bool, regions: Option<Vec<Region>>) -> ProcessRe
             euid: uid,
         },
         stats: ProcessStats {
-            state: if h.is_multiple_of(7) { b'R' } else { b'S' },
+            state: if h.is_multiple_of(RUNNING_ONE_IN) {
+                b'R'
+            } else {
+                b'S'
+            },
             threads: 1 + u32::try_from(h % 24).unwrap_or(0),
             rss_bytes: resident & !4095,
             minor_faults: h % 200_000,
             major_faults: (h >> 20) % 300,
+            processor: u32::try_from((h >> 32) % u64::from(2 * CORES)).unwrap_or(0),
         },
         maps: regions.map_or(MapState::Empty, |r| MapState::Regions(Regions(r))),
     }
@@ -453,8 +484,9 @@ pub(crate) fn relations(nodes: &[Node]) -> Vec<Relation> {
     out
 }
 
-/// Sends one reset holding the whole demo machine, then answers selections on `commands`
-/// with details into `slot` until every sender of `commands` is gone.
+/// Sends one reset holding the whole demo machine and its cores, then answers selections on
+/// `commands` with details into `slot`, and the cores with the selection's core line, until
+/// every sender of `commands` is gone.
 pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCommand>) {
     let nodes = machine();
     let placement = Placement::full(&nodes);
@@ -512,12 +544,23 @@ pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCo
         .zip(maps)
         .map(|(n, m)| (n.id, record(n, n.id.pid >= session, m)))
         .collect();
+    let cpus = cpus();
+    let cores = move |records: &HashMap<ProcessId, ProcessRecord>, selected| {
+        Cores::of(
+            &cpus,
+            records.iter().map(|(&id, r)| (id, &r.stats)),
+            selected,
+        )
+    };
+    let _ = tx.send(FeedEvent::Cores(cores(&records, None)));
+    let tx = tx.clone();
     let users = HashMap::from([(0, "root".to_owned()), (SESSION_UID, "demo".to_owned())]);
     let answering = thread::Builder::new()
         .name("demo-details".into())
         .spawn(move || {
             for command in commands {
                 if let LinkCommand::Select(id) = command {
+                    let _ = tx.send(FeedEvent::Cores(cores(&records, id)));
                     slot.publish(id.and_then(|id| records.get(&id)).map(|r| {
                         let id = r.info.id;
                         let mut details = Details::new(r, path, &users);

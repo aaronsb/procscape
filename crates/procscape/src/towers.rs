@@ -16,13 +16,10 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{
-        Mutex,
-        mpsc::{Receiver, TryRecvError},
-    },
+    sync::{Mutex, mpsc::Receiver},
 };
 
-use bevy::{mesh::MeshTag, prelude::*};
+use bevy::{ecs::system::SystemParam, mesh::MeshTag, prelude::*};
 use procscape_layout::{FLOOR_HEIGHT, Family, Spot, UpperFloor};
 use procscape_protocol::{Ends, ProcessId};
 
@@ -30,6 +27,7 @@ use crate::{
     buses::Relations,
     camera::OrbitCamera,
     cards::Card,
+    cores::Cores,
     faceted::{Faceted, FacetedMaterial},
     hulls::Families,
     routes::Relation,
@@ -83,6 +81,8 @@ pub enum FeedEvent {
     Relations(Vec<Relation>),
     /// Every process's ends that have something to say, whenever any changes.
     Ends(Vec<(ProcessId, Ends)>),
+    /// The machine's cores and the core lines, whenever any changes (ADR-305 §8).
+    Cores(Cores),
 }
 
 /// The channel a feed writes into.
@@ -202,6 +202,7 @@ pub struct TowerPlugin;
 impl Plugin for TowerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Towers>()
+            .init_resource::<Cores>()
             .add_message::<FullLayout>()
             .add_systems(Update, (apply_feed.in_set(FeedApplied), glide).chain());
     }
@@ -340,6 +341,43 @@ fn spawn_part(commands: &mut Commands, faceted: &Faceted, root: Entity, part: &P
         .id()
 }
 
+/// What a feed sets besides the towers: each a resource the frame takes whole.
+#[derive(SystemParam)]
+struct Layers<'w> {
+    floors: ResMut<'w, UpperFloors>,
+    families: ResMut<'w, Families>,
+    relations: ResMut<'w, Relations>,
+    ends: ResMut<'w, SocketEnds>,
+    cores: ResMut<'w, Cores>,
+}
+
+impl Layers<'_> {
+    /// Takes `event` when it sets a layer; gives back an event about the towers.
+    fn take(&mut self, event: FeedEvent) -> Option<FeedEvent> {
+        match event {
+            FeedEvent::Floors(upper) => {
+                self.floors.set_if_neq(UpperFloors(upper));
+            }
+            FeedEvent::Families(list) => {
+                self.families.set_if_neq(Families(list));
+            }
+            FeedEvent::Relations(list) => {
+                self.relations.set_if_neq(Relations(list));
+            }
+            FeedEvent::Ends(list) => {
+                self.ends.set_if_neq(SocketEnds(list.into_iter().collect()));
+            }
+            FeedEvent::Cores(next) => {
+                self.cores.set_if_neq(next);
+            }
+            towers @ (FeedEvent::Reset(_) | FeedEvent::Upsert(_) | FeedEvent::Remove(_)) => {
+                return Some(towers);
+            }
+        }
+        None
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_feed(
     mut commands: Commands,
@@ -347,10 +385,7 @@ fn apply_feed(
     faceted: Res<Faceted>,
     mut towers: ResMut<Towers>,
     mut bounds: ResMut<FloorBounds>,
-    mut floors: ResMut<UpperFloors>,
-    mut families: ResMut<Families>,
-    mut relations: ResMut<Relations>,
-    mut ends: ResMut<SocketEnds>,
+    mut layers: Layers,
     mut roots: Roots,
     mut boxes: Boxes,
     mut names: Query<&mut Name, With<Tower>>,
@@ -361,8 +396,9 @@ fn apply_feed(
     let Some(feed) = feed else { return };
     let Ok(rx) = feed.0.lock() else { return };
     for _ in 0..EVENTS_PER_FRAME {
-        let (specs, glide) = match rx.try_recv() {
-            Ok(FeedEvent::Reset(specs)) => {
+        let Ok(event) = rx.try_recv() else { return };
+        let (specs, glide) = match layers.take(event) {
+            Some(FeedEvent::Reset(specs)) => {
                 layouts.write(FullLayout::of(specs.iter().map(|s| s.at)));
                 let keep: HashSet<ProcessId> = specs.iter().map(|s| s.id).collect();
                 towers.placed.retain(|id, placed| {
@@ -382,8 +418,8 @@ fn apply_feed(
                 }
                 (specs, true)
             }
-            Ok(FeedEvent::Upsert(specs)) => (specs, false),
-            Ok(FeedEvent::Remove(ids)) => {
+            Some(FeedEvent::Upsert(specs)) => (specs, false),
+            Some(FeedEvent::Remove(ids)) => {
                 for id in ids {
                     if let Some(placed) = towers.placed.remove(&id) {
                         commands.entity(placed.root).despawn();
@@ -391,23 +427,8 @@ fn apply_feed(
                 }
                 continue;
             }
-            Ok(FeedEvent::Floors(upper)) => {
-                floors.set_if_neq(UpperFloors(upper));
-                continue;
-            }
-            Ok(FeedEvent::Families(list)) => {
-                families.set_if_neq(Families(list));
-                continue;
-            }
-            Ok(FeedEvent::Relations(list)) => {
-                relations.set_if_neq(Relations(list));
-                continue;
-            }
-            Ok(FeedEvent::Ends(list)) => {
-                ends.set_if_neq(SocketEnds(list.into_iter().collect()));
-                continue;
-            }
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => return,
+            // A layer, taken whole.
+            _ => continue,
         };
         for spec in &specs {
             parts(spec, &mut wanted);

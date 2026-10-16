@@ -7,7 +7,9 @@
 //! drawn as a faint double-sided fill and an outline, so it shows from below in fly mode
 //! and through the gap past the floor's edge from above, while the floor stays opaque.
 //! Each stratum is labelled with its name and what it holds; one whose objects the viewer
-//! does not draw yet says so, and nothing stands in for them.
+//! does not draw yet says so, and nothing stands in for them. Once a family's objects stand in
+//! a stratum, its slab under them ([`crate::cores`]) replaces the empty plate, and the outline
+//! still marks the level.
 //!
 //! The horizon and the deck follow [`Horizon`]: set at each [`FullLayout`] the feed
 //! announces, moved only when a newcomer comes within reach of the horizon.
@@ -37,21 +39,41 @@ pub const NOT_DRAWN: &str = "not yet drawn";
 /// Text size of the note under the legend's Strata rows.
 const NOTE_FONT: f32 = 10.0;
 
-/// Whether the viewer draws a stratum's objects yet. Only the ground's are drawn; each
-/// object family that is built turns its stratum on (ADR-308).
+/// What of a stratum's objects the viewer does not draw yet: none of the ground's, and of the
+/// machine's everything but the cores (ADR-305 §8). Each object family that is built takes
+/// its objects off this list (ADR-308).
+#[must_use]
+fn not_drawn(stratum: Stratum) -> Option<&'static str> {
+    match stratum {
+        Stratum::Ground => None,
+        Stratum::Machine => Some("memory, device nodes"),
+        _ => Some(stratum.holds()),
+    }
+}
+
+/// Whether the viewer draws any of a stratum's objects yet.
 #[must_use]
 pub fn drawn(stratum: Stratum) -> bool {
-    stratum == Stratum::Ground
+    not_drawn(stratum) != Some(stratum.holds())
 }
 
 /// A stratum's label, on one line so the strata's labels stack close: its name, what it
-/// holds, and that nothing is drawn there yet when that is so.
+/// holds, and what of that is not drawn there yet.
 #[must_use]
 fn label(stratum: Stratum) -> String {
     let mut text = format!("{} · {}", stratum.name(), stratum.holds());
-    if !drawn(stratum) {
-        text.push_str(" · ");
-        text.push_str(NOT_DRAWN);
+    match not_drawn(stratum) {
+        None => {}
+        Some(all) if all == stratum.holds() => {
+            text.push_str(" · ");
+            text.push_str(NOT_DRAWN);
+        }
+        Some(rest) => {
+            text.push_str(" · ");
+            text.push_str(rest);
+            text.push(' ');
+            text.push_str(NOT_DRAWN);
+        }
     }
     text
 }
@@ -127,8 +149,8 @@ fn outline_mesh() -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, corners.to_vec())
 }
 
-/// An outline for the horizon and each stratum below the ground, and a plate under each
-/// of the latter. They are sized and placed by [`fit_frame`].
+/// An outline for the horizon and each stratum below the ground, and a plate under each of
+/// the latter whose objects are not drawn yet. They are sized and placed by [`fit_frame`].
 fn spawn_frame(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -164,7 +186,7 @@ fn spawn_frame(
                 NotShadowReceiver,
             ));
         }
-        if below {
+        if below && !drawn(stratum) {
             commands.spawn((
                 FramePart {
                     stratum,
@@ -231,13 +253,25 @@ fn corners(centre: Vec2, half: Vec2) -> [Vec2; 4] {
 /// Whether the floor hides `at` from `eye`: seen from above, a point below the ground is
 /// hidden when the line to it crosses the floor. From below the floor hides nothing, since
 /// only its grid is drawn from that side.
-fn hidden_by_floor(eye: Vec3, at: Vec3, centre: Vec2, half: Vec2) -> bool {
+pub(crate) fn hidden_by_floor(eye: Vec3, at: Vec3, centre: Vec2, half: Vec2) -> bool {
     if eye.y <= 0.0 || at.y >= 0.0 {
         return false;
     }
     let crossing = eye + (at - eye) * (eye.y / (eye.y - at.y));
     let offset = (crossing.xz() - centre).abs();
     offset.x < half.x && offset.y < half.y
+}
+
+/// Whether `ray`, from above the ground, crosses the floor on its way below it: the floor
+/// then hides from it whatever stands below.
+#[must_use]
+pub(crate) fn ray_crosses_floor(ray: Ray3d, bounds: &FloorBounds) -> bool {
+    if ray.origin.y <= 0.0 || ray.direction.y >= 0.0 {
+        return false;
+    }
+    let (centre, half) = bounds.floor();
+    let below = ray.get_point(ray.origin.y / -ray.direction.y + 1.0);
+    hidden_by_floor(ray.origin, below, centre, half)
 }
 
 /// Where a stratum's label stands: of its level's four corners over the floor's extent,
@@ -328,7 +362,7 @@ mod tests {
                 "sky · remote endpoints · not yet drawn",
                 "horizon · network interfaces · not yet drawn",
                 "ground · processes",
-                "machine · cores, memory, device nodes · not yet drawn",
+                "machine · cores, memory, device nodes · memory, device nodes not yet drawn",
                 "storage · disks, filesystems · not yet drawn",
                 "bedrock · firmware, EFI variables, TPM · not yet drawn",
             ]
@@ -393,7 +427,6 @@ mod tests {
             [
                 (Stratum::Horizon, true, outline, 72.0 + lift),
                 (Stratum::Machine, true, outline, -36.0 + lift),
-                (Stratum::Machine, false, plate, -36.0),
                 (Stratum::Storage, true, outline, -72.0 + lift),
                 (Stratum::Storage, false, plate, -72.0),
                 (Stratum::Bedrock, true, outline, -108.0 + lift),
@@ -490,6 +523,35 @@ mod tests {
         // Behind the camera, or below the floor seen from above: none.
         assert_eq!(label_anchor(54.0, floor, eye, &|_| None, all), None);
         assert_eq!(label_anchor(-36.0, floor, eye, &project, all), None);
+    }
+
+    #[test]
+    fn should_tell_a_ray_that_crosses_the_floor_from_one_that_passes_its_edge() {
+        let bounds = FloorBounds {
+            lo: Vec2::new(-30.0, -30.0),
+            hi: Vec2::new(30.0, 30.0),
+        };
+        let ray = |from: Vec3, to: Vec3| Ray3d::new(from, Dir3::new(to - from).unwrap());
+        let above = Vec3::new(0.0, 100.0, 0.0);
+        assert!(ray_crosses_floor(
+            ray(above, Vec3::new(0.0, -36.0, 0.0)),
+            &bounds
+        ));
+        let (centre, half) = bounds.floor();
+        let past = Vec3::new(centre.x + half.x + 50.0, -36.0, 0.0);
+        let beside = Vec3::new(centre.x + half.x + 50.0, 100.0, 0.0);
+        assert!(
+            !ray_crosses_floor(ray(beside, past), &bounds),
+            "past the floor's edge"
+        );
+        assert!(
+            !ray_crosses_floor(ray(Vec3::new(0.0, -10.0, 0.0), Vec3::NEG_Y * 36.0), &bounds),
+            "from below"
+        );
+        assert!(
+            !ray_crosses_floor(ray(above, above + Vec3::X), &bounds),
+            "level"
+        );
     }
 
     #[test]
