@@ -3,7 +3,7 @@
 <pattern id="p-vertical-a9bbc0-0_3" width="0.3" height="0.3" patternUnits="userSpaceOnUse"><line x1="0" y1="0" x2="0" y2="0.3" stroke="#a9bbc0" stroke-width="0.096"/><line x1="0.3" y1="0" x2="0.3" y2="0.3" stroke="#a9bbc0" stroke-width="0.096"/></pattern>
 <pattern id="p-vertical-7b898c-0_3" width="0.3" height="0.3" patternUnits="userSpaceOnUse"><line x1="0" y1="0" x2="0" y2="0.3" stroke="#7b898c" stroke-width="0.096"/><line x1="0.3" y1="0" x2="0.3" y2="0.3" stroke="#7b898c" stroke-width="0.096"/></pattern>
 <pattern id="p-dots-a8b9a8-0_538" width="0.538" height="0.538" patternUnits="userSpaceOnUse"><circle cx="0" cy="0" r="0.1183" fill="#a8b9a8"/><circle cx="0" cy="0.538" r="0.1183" fill="#a8b9a8"/><circle cx="0.538" cy="0" r="0.1183" fill="#a8b9a8"/><circle cx="0.538" cy="0.538" r="0.1183" fill="#a8b9a8"/></pattern>
-<pattern id="p-dots-7a877a-0_538" width="0.538" height="0.538" patternUnits="userSpaceOnUse"><circle cx="0" cy="0" r="0.1183" fill="#7a877a"/><circle cx="0" cy="0.538" r="0.1183" fill="#7a877a"/><circle cx="0.538" cy="0" r="0.1183" fill="#7a877a"/><circle cx="0.538" cy="0.538" r="0.1183" fill="#7a877a"/></pattern>
+<pattern id="p-dots-91a091-0_538" width="0.538" height="0.538" patternUnits="userSpaceOnUse"><circle cx="0" cy="0" r="0.1183" fill="#91a091"/><circle cx="0" cy="0.538" r="0.1183" fill="#91a091"/><circle cx="0.538" cy="0" r="0.1183" fill="#91a091"/><circle cx="0.538" cy="0.538" r="0.1183" fill="#91a091"/></pattern>
 </defs>
 <rect width="1440" height="1570" fill="#03090e"/>
 <text x="24" y="36" font-size="22" fill="#d8dee6" font-weight="bold">ADR-307 concept sheet: one inspector for every object</text>
@@ -464,18 +464,20 @@
 <path d="M451.4,489.1L451.4,485.2 M471.5,500.7L471.5,496.8 M451.4,489.1L471.5,500.7 M471.5,496.8L451.4,485.2" stroke="#528c99"/>
 </g>
 <text x="471.5" y="467.1" font-size="12.0" fill="#8be9fd" text-anchor="middle">konsole</text>
-<polygon points="368.8,489.9 337.6,508 337.6,513.9 373.9,492.9" fill="#467e49"/>
-<polygon points="0.269,0 0.269,3.277 -0.269,3.815 -0.269,0" transform="matrix(-9.526 -5.5 -9.526 5.5 371.39 491.41)" fill="url(#p-dots-a8b9a8-0_538)" opacity="0.97"/>
-<polygon points="337.6,508 286.8,478.6 281.7,481.6 337.6,513.9" fill="#467e49"/>
-<polygon points="0.269,3.815 0.269,9.146 -0.269,9.146 -0.269,3.277" transform="matrix(9.526 -5.5 -9.526 -5.5 337.61 510.91) translate(0 -3.546)" fill="url(#p-dots-a8b9a8-0_538)" opacity="0.97"/>
-<polygon points="286.8,478.6 286.8,280.6 281.7,283.6 281.7,481.6" fill="#315b33"/>
-<polygon points="0.269,9.146 0.269,27.146 -0.269,27.146 -0.269,9.146" transform="matrix(9.526 -5.5 0 -11 284.26 480.11) translate(0 -9.146)" fill="url(#p-dots-7a877a-0_538)" opacity="0.97"/>
-<polyline points="372.2,491.9 337.6,511.9 283.4,480.6 283.4,282.6" fill="none" stroke="#2e5630" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="370.5,490.9 337.6,509.9 285.1,479.6 285.1,281.6" fill="none" stroke="#2e5630" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="368.8,489.9 337.6,508 286.8,478.6 286.8,280.6" fill="none" stroke="#2e5630" stroke-width="0.9" stroke-linejoin="round"/>
-<polyline points="373.9,492.9 337.6,513.9 281.7,481.6 281.7,283.6" fill="none" stroke="#2e5630" stroke-width="0.9" stroke-linejoin="round"/>
+<polygon points="368.8,489.9 344.3,504.1 344.3,510 373.9,492.9" fill="#467e49"/>
+<polygon points="0.269,0 0.269,2.577 -0.269,3.115 -0.269,0" transform="matrix(-9.526 -5.5 -9.526 5.5 371.39 491.41)" fill="url(#p-dots-a8b9a8-0_538)" opacity="0.97"/>
+<polygon points="344.3,504.1 290.9,473.3 290.9,479.2 344.3,510" fill="#467e49"/>
+<polygon points="0.269,3.115 0.269,8.715 -0.269,8.177 -0.269,2.577" transform="matrix(9.526 -5.5 -9.526 -5.5 344.28 507.06) translate(0 -2.846)" fill="url(#p-dots-a8b9a8-0_538)" opacity="0.97"/>
+<polygon points="290.9,473.3 281.7,478.6 286.8,481.6 290.9,479.2" fill="#467e49"/>
+<polygon points="0.269,8.177 0.269,9.146 -0.269,9.146 -0.269,8.715" transform="matrix(-9.526 -5.5 -9.526 5.5 290.93 476.26) translate(0 -8.446)" fill="url(#p-dots-a8b9a8-0_538)" opacity="0.97"/>
+<polygon points="281.7,478.6 281.7,280.6 286.8,283.6 286.8,481.6" fill="#3b6c3e"/>
+<polygon points="0.269,9.146 0.269,27.146 -0.269,27.146 -0.269,9.146" transform="matrix(-9.526 -5.5 0 -11 284.26 480.11) translate(0 -9.146)" fill="url(#p-dots-91a091-0_538)" opacity="0.97"/>
+<polyline points="372.2,491.9 344.3,508.1 290.9,477.3 285.1,480.6 285.1,282.6" fill="none" stroke="#2e5630" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="370.5,490.9 344.3,506.1 290.9,475.3 283.4,479.6 283.4,281.6" fill="none" stroke="#2e5630" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="368.8,489.9 344.3,504.1 290.9,473.3 281.7,478.6 281.7,280.6" fill="none" stroke="#2e5630" stroke-width="0.9" stroke-linejoin="round"/>
+<polyline points="373.9,492.9 344.3,510 290.9,479.2 286.8,481.6 286.8,283.6" fill="none" stroke="#2e5630" stroke-width="0.9" stroke-linejoin="round"/>
 <line x1="368.8" y1="489.9" x2="373.9" y2="492.9" stroke="#2e5630" stroke-width="0.9"/>
-<line x1="286.8" y1="280.6" x2="281.7" y2="283.6" stroke="#2e5630" stroke-width="0.9"/>
+<line x1="281.7" y1="280.6" x2="286.8" y2="283.6" stroke="#2e5630" stroke-width="0.9"/>
 <polygon points="359,216.9 404.8,243.3 359,269.7 313.3,243.3" fill="#9aa6b2" fill-opacity="0.06"/>
 <path d="M370.5,223.5L324.7,249.9 M347.6,223.5L393.3,249.9 M381.9,230.1L336.2,256.5 M336.2,230.1L381.9,256.5 M393.3,236.7L347.6,263.1 M324.7,236.7L370.5,263.1" fill="none" stroke="#707982" stroke-width="0.5"/>
 <polygon points="313.3,243.3 359,269.7 313.3,296.1 267.6,269.7" fill="#9aa6b2" fill-opacity="0.06"/>

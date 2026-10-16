@@ -9,7 +9,7 @@ from .values import (
 from .colour import card_colour, lit, shaded
 from .svg import num, text_width
 from .values import CAT, CARD_GAP, CARD_GAP_SHARE, FOOTPRINT, SOLID_HEIGHT, SOLID_WIDTH
-from .values import COLLAR, COLLAR_BAR, COLLAR_THICK, SPOT_DX, SPOT_ROW, SPOT_X0, SPOT_Z
+from .values import COLLAR, COLLAR_BAR, COLLAR_THICK, JOG, SPOT_DX, SPOT_ROW, SPOT_X0, SPOT_Z
 from .adr_sheets import STEEL
 # The strata (ADR-304 decision 3), for F = the highest floor index.
 P = 18.0
@@ -30,17 +30,20 @@ def riser_spot(cx, cz, floor=0):
 
 
 def beam_width(n):
-    """A beam's width: ADR-301's trunk width for `n` lanes, at most 0.6."""
+    """A beam's width in the form ADR-202's endpoints give it: ADR-301's trunk width for `n`
+    lanes, at most 0.6. The viewer's single band before that steps by ADR-303's doubling rule
+    instead (beams/shape.rs `width`), reaching 0.6 at 16 sockets rather than 4 lanes."""
     from .model import trunk_width
     return min(BEAM_MAX, trunk_width(n))
 
 
 def beam_path(t, top, floor=0, y0=0.0):
-    """A beam's centreline: out of the +z face at mid-height in its slot, level over the
-    terminal row to its spot's depth, along x to the spot, and up to `top`."""
+    """A beam's centreline (beams/shape.rs `centreline`): out of the +z face at mid-height in
+    its slot, level over the terminal row, along x a JOG short of its spot's depth, along +z
+    into the spot, and up to `top`, so the riser's wide face looks toward +z."""
     sx, sz = riser_spot(t.x, t.z, floor)
     x, y = t.x + SLOT_X, y0 + t.port_y
-    return [(x, y, t.z + t.half), (x, y, sz), (sx, y, sz), (sx, top, sz)]
+    return [(x, y, t.z + t.half), (x, y, sz - JOG), (sx, y, sz - JOG), (sx, y, sz), (sx, top, sz)]
 
 
 def horizon(f):
