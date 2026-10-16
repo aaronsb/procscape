@@ -44,6 +44,57 @@ fn should_see_this_process_and_then_report_only_changes() {
     assert!(mapped, "this process's map is read within a few ticks");
 }
 
+/// ADR-203's observable, `exec 3< FILE` in a shell, as this process: files opened raise its
+/// count on their filesystem at the next scan, and closing them lowers it.
+#[test]
+fn should_count_this_processs_open_files_on_their_filesystem_at_each_scan() {
+    let dir = std::env::temp_dir().join(format!("procscape-links-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut state = State::new(2, false).scan_every(1);
+    let me = std::process::id();
+    let count = |state: &State| {
+        let mnt = rustix::fs::statx(
+            rustix::fs::CWD,
+            &dir,
+            rustix::fs::AtFlags::empty(),
+            rustix::fs::StatxFlags::MNT_ID,
+        )
+        .unwrap()
+        .stx_mnt_id;
+        let dev = state.mount_table().get(mnt).map(|m| m.dev);
+        let snapshot = state.snapshot();
+        assert!(
+            dev.is_none_or(|dev| snapshot.storage.filesystems.iter().any(|f| f.dev == dev)),
+            "a filesystem counted on is sent"
+        );
+        snapshot
+            .files
+            .iter()
+            .find(|(id, _)| id.pid == me)
+            .and_then(|(_, l)| l.files.iter().find(|f| Some(f.0) == dev))
+            .map_or(0, |f| f.1)
+    };
+    // Other tests open and close files in this process meanwhile, on this filesystem too;
+    // within a few tries the five held across one scan show, and leave with the next.
+    let seen = (0..5).any(|_| {
+        state.tick();
+        let opened: Vec<std::fs::File> = (0..5)
+            .map(|i| std::fs::File::create(dir.join(format!("f{i}"))).unwrap())
+            .collect();
+        state.tick();
+        let during = count(&state);
+        drop(opened);
+        state.tick();
+        let after = count(&state);
+        during >= 5 && after + 5 <= during
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        seen,
+        "opening five files raised the count by five, and closing lowered it"
+    );
+}
+
 #[test]
 fn should_snapshot_every_known_process_with_parents_resolved() {
     let mut state = State::new(2, false);

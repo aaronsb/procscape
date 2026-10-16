@@ -10,6 +10,10 @@
 //! holds; those that are not FIFOs are then passed over. A path is never kept. A FIFO's
 //! `fdinfo` gives its access mode, which says whether the end reads or writes.
 //!
+//! The same `statx` asks for the descriptor's mount id (`STATX_MNT_ID`), at no measured
+//! cost, and a regular file is counted against its mount (ADR-203 decision 6): the mount
+//! names its filesystem exactly, where `st_dev` names a btrfs subvolume instead.
+//!
 //! Following every link by `stat` waited on the filesystem: on this host one process's
 //! descriptors on an sftp FUSE mount took up to 4.9 s each. `AT_STATX_DONT_SYNC` avoids that
 //! for FUSE, but an NFS, CIFS or 9p mount that revalidates anyway can still block the
@@ -62,6 +66,10 @@ pub struct Descriptors {
     pub cut: bool,
     /// Inode of the process's network namespace, or `None` when it could not be read.
     pub netns: Option<u64>,
+    /// Regular files open, counted by mount id, sorted by mount id (ADR-203).
+    pub files: Vec<(u64, u32)>,
+    /// Regular files whose mount id the kernel did not report.
+    pub files_unplaced: u32,
 }
 
 impl Descriptors {
@@ -98,6 +106,8 @@ pub struct FdCounts {
     pub fdinfo: usize,
     /// Sockets refused for an inode past `u32::MAX`, which the unix dump cannot name.
     pub refused: usize,
+    /// Regular files counted by mount (ADR-203).
+    pub files: usize,
     /// Time spent, nanoseconds.
     pub nanos: u64,
 }
@@ -194,6 +204,19 @@ fn merge_fifos(mut fifos: Vec<FifoEnd>) -> Vec<FifoEnd> {
     fifos
 }
 
+/// Mount ids, one per regular file, counted: sorted by mount id.
+fn count_by_mount(mut mounts: Vec<u64>) -> Vec<(u64, u32)> {
+    mounts.sort_unstable();
+    let mut counted: Vec<(u64, u32)> = Vec::new();
+    for id in mounts {
+        match counted.last_mut() {
+            Some((last, n)) if *last == id => *n = n.saturating_add(1),
+            _ => counted.push((id, 1)),
+        }
+    }
+    counted
+}
+
 /// The inode of `pid`'s network namespace.
 pub fn read_netns(pid: u32) -> Option<u64> {
     std::fs::metadata(format!("/proc/{pid}/ns/net"))
@@ -271,6 +294,8 @@ fn read_table(pid: u32, per_process: usize, budget: &Budget, counts: &mut FdCoun
     }
     let mut sockets = Vec::new();
     let mut fifos = Vec::new();
+    let mut files: Vec<u64> = Vec::new();
+    let mut files_unplaced = 0u32;
     let fdinfo = std::cell::OnceCell::new();
     let mut text = Vec::new();
     let mut link = Vec::new();
@@ -293,18 +318,29 @@ fn read_table(pid: u32, per_process: usize, budget: &Budget, counts: &mut FdCoun
             Link::Pipe(inode) => Some((ANON_PIPE_DEV, inode)),
             Link::Path => {
                 counts.followed += 1;
-                rustix::fs::statx(
+                let st = rustix::fs::statx(
                     &dir,
                     name.as_c_str(),
                     AtFlags::STATX_DONT_SYNC,
-                    StatxFlags::TYPE | StatxFlags::INO,
+                    StatxFlags::TYPE | StatxFlags::INO | StatxFlags::MNT_ID,
                 )
-                .ok()
-                .filter(|st| FileType::from_raw_mode(st.stx_mode.into()) == FileType::Fifo)
-                .map(|st| {
-                    let dev = u64::from(st.stx_dev_major) << 32 | u64::from(st.stx_dev_minor);
-                    (dev, st.stx_ino)
-                })
+                .ok();
+                match st.map(|st| (FileType::from_raw_mode(st.stx_mode.into()), st)) {
+                    Some((FileType::Fifo, st)) => {
+                        let dev = u64::from(st.stx_dev_major) << 32 | u64::from(st.stx_dev_minor);
+                        Some((dev, st.stx_ino))
+                    }
+                    Some((FileType::RegularFile, st)) => {
+                        counts.files += 1;
+                        if StatxFlags::from_bits_retain(st.stx_mask).contains(StatxFlags::MNT_ID) {
+                            files.push(st.stx_mnt_id);
+                        } else {
+                            files_unplaced += 1;
+                        }
+                        None
+                    }
+                    _ => None,
+                }
             }
             Link::Other => None,
         };
@@ -327,6 +363,8 @@ fn read_table(pid: u32, per_process: usize, budget: &Budget, counts: &mut FdCoun
         fifos: merge_fifos(fifos),
         cut,
         netns: read_netns(pid),
+        files: count_by_mount(files),
+        files_unplaced,
     })
 }
 
@@ -431,6 +469,42 @@ mod tests {
         assert!(!d.sockets.contains(&1), "the forged name is no socket");
         drop(file);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn should_count_this_processs_regular_files_by_their_mount() {
+        let dir = std::env::temp_dir().join(format!("procscape-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let budget = Budget::new(usize::MAX);
+        let opened: Vec<File> = (0..3)
+            .map(|i| File::create(dir.join(format!("f{i}"))).unwrap())
+            .collect();
+        let mnt = rustix::fs::statx(rustix::fs::CWD, &dir, AtFlags::empty(), StatxFlags::MNT_ID)
+            .unwrap()
+            .stx_mnt_id;
+        let (FdRead::Read(after), counts) =
+            read_descriptors(std::process::id(), false, MAX_FDS_PER_PROCESS, &budget)
+        else {
+            panic!("readable");
+        };
+        // Other tests open files in this process at the same time, in other directories.
+        assert!(after.files.iter().any(|&(id, n)| id == mnt && n >= 3));
+        assert!(counts.files >= 3);
+        assert!(
+            after.files.windows(2).all(|w| w[0].0 < w[1].0),
+            "sorted, distinct"
+        );
+        drop(opened);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn should_count_mount_ids_once_each() {
+        assert_eq!(
+            count_by_mount(vec![7, 3, 7, 7, 1]),
+            [(1, 1), (3, 1), (7, 3)]
+        );
+        assert!(count_by_mount(Vec::new()).is_empty());
     }
 
     #[test]

@@ -28,6 +28,7 @@ use crate::{
     relation_table::{self, Table},
     relations::{Caps, SharedMap, shared_maps},
     scan::{self, ScanReport},
+    storage::{FileCounts, StorageReport, StorageState, UsagePolicy},
 };
 
 /// One known process.
@@ -131,6 +132,8 @@ pub struct State {
     /// those started or become the user's own on a scan tick, and those whose stored
     /// descriptors were dropped.
     unread: HashSet<ProcessId>,
+    /// Disks, filesystems, swap and each process's file links (ADR-203).
+    storage: StorageState,
     /// Figures from the last tick.
     pub report: TickReport,
 }
@@ -155,6 +158,15 @@ impl State {
     /// An empty state that reads `/proc` with `threads` reader threads, concealing other
     /// users' maps and relations when `conceal` is set.
     pub fn new(threads: usize, conceal: bool) -> Self {
+        let reader = Reader::current();
+        let privileged = crate::privilege::detect();
+        // Privileged, the user whose own FUSE mounts have their own budget is the one the
+        // run serves.
+        let own_uid = if privileged {
+            crate::launch::invoking_user().map_or(reader.uid, |u| u.uid)
+        } else {
+            reader.uid
+        };
         Self {
             entries: HashMap::new(),
             paths: PathTable::default(),
@@ -162,7 +174,7 @@ impl State {
             compacted: false,
             hasher: RandomState::new(),
             conceal,
-            reader: Reader::current(),
+            reader,
             seq: 0,
             threads: threads.max(1),
             page_size: rustix::param::page_size() as u64,
@@ -175,6 +187,7 @@ impl State {
             caps: Caps::default(),
             dropped: 0,
             unread: HashSet::new(),
+            storage: StorageState::new(own_uid, UsagePolicy::for_run(conceal, privileged)),
             report: TickReport::default(),
         }
     }
@@ -267,7 +280,35 @@ impl State {
             only_own: self.conceal.then_some(self.reader),
         };
         let observed = self.read_all(scanning.then_some(&scan));
-        self.advance(observed, scanning, scan::ms(started), Sources::live)
+        let mut delta = self.advance(observed, scanning, scan::ms(started), Sources::live);
+        self.storage_tick(scanning, &mut delta);
+        delta
+    }
+
+    /// Adds this tick's storage to `delta`: each disk's I/O totals every tick, and on a
+    /// scan tick the devices, filesystems, swap areas and each process's file links. Under
+    /// --conceal only the user's own processes carry file links (ADR-203 decision 9).
+    fn storage_tick(&mut self, scanning: bool, delta: &mut Delta) {
+        delta.storage = self.storage.tick(scanning);
+        let conceal = self.conceal;
+        let processes = self.entries.iter().map(|(id, e)| {
+            let counts = e.descriptors.as_ref().map(|d| FileCounts {
+                by_mount: &d.files,
+                unplaced: d.files_unplaced,
+            });
+            (*id, counts, !conceal || e.own)
+        });
+        delta.files = self.storage.files(processes, scanning);
+    }
+
+    /// What the last tick's storage reads cost and found.
+    pub fn storage_report(&self) -> &StorageReport {
+        &self.storage.report
+    }
+
+    /// The collector's mount table as last read, for `--dump`.
+    pub fn mount_table(&self) -> &crate::storage::mountinfo::MountTable {
+        self.storage.table()
     }
 
     /// Folds one tick's reads into the state and returns the delta. On a `scanning` tick
@@ -564,6 +605,7 @@ impl State {
             })
             .collect();
         processes.sort_unstable_by_key(|p| p.info.id);
+        let (storage, files) = self.storage.snapshot();
         Snapshot {
             seq: self.seq,
             captured_at_ms: now_ms(),
@@ -571,8 +613,8 @@ impl State {
             processes,
             relations: self.table.relations(),
             ends: self.table.ends(),
-            storage: procscape_protocol::Storage::default(),
-            files: Vec::new(),
+            storage,
+            files,
         }
     }
 }
