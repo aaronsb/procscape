@@ -13,6 +13,7 @@ mod details;
 #[cfg(feature = "dev")]
 mod dev;
 mod faceted;
+mod firmware;
 mod hulls;
 mod inspector;
 mod labels;
@@ -175,7 +176,7 @@ fn main() -> AppExit {
             camera::OrbitCameraPlugin,
             towers::TowerPlugin,
             slabs::SlabPlugin,
-            strata::StrataPlugin,
+            (strata::StrataPlugin, firmware::FirmwarePlugin),
             buses::BusPlugin,
             terminals::TerminalPlugin,
             beams::BeamPlugin,

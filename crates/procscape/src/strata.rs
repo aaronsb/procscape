@@ -37,11 +37,11 @@ pub const NOT_DRAWN: &str = "not yet drawn";
 /// Text size of the note under the legend's Strata rows.
 const NOTE_FONT: f32 = 10.0;
 
-/// Whether the viewer draws a stratum's objects yet. Only the ground's are drawn; each
-/// object family that is built turns its stratum on (ADR-308).
+/// Whether the viewer draws a stratum's objects yet: the ground's, and bedrock's firmware
+/// (ADR-305 §11). Each object family that is built turns its stratum on (ADR-308).
 #[must_use]
 pub fn drawn(stratum: Stratum) -> bool {
-    stratum == Stratum::Ground
+    matches!(stratum, Stratum::Ground | Stratum::Bedrock)
 }
 
 /// A stratum's label, on one line so the strata's labels stack close: its name, what it
@@ -231,7 +231,7 @@ fn corners(centre: Vec2, half: Vec2) -> [Vec2; 4] {
 /// Whether the floor hides `at` from `eye`: seen from above, a point below the ground is
 /// hidden when the line to it crosses the floor. From below the floor hides nothing, since
 /// only its grid is drawn from that side.
-fn hidden_by_floor(eye: Vec3, at: Vec3, centre: Vec2, half: Vec2) -> bool {
+pub(crate) fn hidden_by_floor(eye: Vec3, at: Vec3, centre: Vec2, half: Vec2) -> bool {
     if eye.y <= 0.0 || at.y >= 0.0 {
         return false;
     }
@@ -330,7 +330,7 @@ mod tests {
                 "ground · processes",
                 "machine · cores, memory, device nodes · not yet drawn",
                 "storage · disks, filesystems · not yet drawn",
-                "bedrock · firmware, EFI variables, TPM · not yet drawn",
+                "bedrock · firmware, EFI variables, TPM",
             ]
         );
     }
