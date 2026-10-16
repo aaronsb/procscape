@@ -11,6 +11,7 @@
 //! |---|---|
 //! | `ping` | `{"ok":true}` |
 //! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the last routing pass (relations given, routed, milliseconds, passes run), and what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds) |
+//! | `timings` or `timings reset` | the frame intervals since the viewer started or the last reset: frames, mean, median, 99th percentile and longest in milliseconds, how many took over 33 and over 100 ms, and the eight longest with their frame numbers; `reset` empties the record |
 //! | `wait <frames>` | sent once that many more frames have run |
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
@@ -116,6 +117,8 @@ impl Plugin for DevControlPlugin {
             stop,
         })
         .init_resource::<PendingWaits>()
+        .init_resource::<FrameTimes>()
+        .add_systems(First, clock_frame)
         .add_systems(
             Update,
             (handle_requests, release_waits).chain().before(apply_orbit),
@@ -150,6 +153,56 @@ impl Requests {
         } else {
             queued
         }
+    }
+}
+
+/// Each frame's interval since the one before it, by frame number, for `timings`: the time
+/// from one frame's start to the next's, so whatever held the main thread is in it.
+#[derive(Resource, Default)]
+struct FrameTimes {
+    last: Option<Instant>,
+    intervals: Vec<(u32, f32)>,
+}
+
+impl FrameTimes {
+    /// The record as one reply line.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn json(&self) -> String {
+        let mut ms: Vec<f32> = self.intervals.iter().map(|&(_, ms)| ms).collect();
+        ms.sort_by(f32::total_cmp);
+        let at = |q: f32| {
+            ms.get((ms.len().saturating_sub(1) as f32 * q).round() as usize)
+                .copied()
+                .unwrap_or(0.0)
+        };
+        let mean = ms.iter().sum::<f32>() / ms.len().max(1) as f32;
+        let mut worst = self.intervals.clone();
+        worst.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let worst: Vec<String> = worst
+            .iter()
+            .take(8)
+            .map(|(frame, ms)| format!("[{frame},{ms:.1}]"))
+            .collect();
+        format!(
+            r#"{{"ok":true,"frames":{},"mean":{mean:.2},"p50":{:.2},"p99":{:.2},"max":{:.1},"over33":{},"over100":{},"worst":[{}]}}"#,
+            ms.len(),
+            at(0.5),
+            at(0.99),
+            at(1.0),
+            ms.iter().filter(|&&m| m > 33.0).count(),
+            ms.iter().filter(|&&m| m > 100.0).count(),
+            worst.join(","),
+        )
+    }
+}
+
+/// Records how long it has been since the last frame started.
+fn clock_frame(mut times: ResMut<FrameTimes>, frame: Res<FrameCount>) {
+    let now = Instant::now();
+    if let Some(last) = times.last.replace(now) {
+        times
+            .intervals
+            .push((frame.0, (now - last).as_secs_f32() * 1000.0));
     }
 }
 
@@ -673,7 +726,7 @@ fn handle_requests(
     mut fly: MessageWriter<FlyRequest>,
     mut select: MessageWriter<SelectRequest>,
     (selected, selected_bus, mut filter): (Res<Selected>, Res<SelectedBus>, ResMut<BusFilter>),
-    mut buses: ResMut<BusStyle>,
+    (mut buses, mut times): (ResMut<BusStyle>, ResMut<FrameTimes>),
     (routing, terminals, drawn, beams, lines): Drawing,
 ) {
     if requests.stop.load(Ordering::SeqCst) {
@@ -685,6 +738,11 @@ fn handle_requests(
         let response = match (verb, args) {
             ("ping", "") => Some(ok_reply()),
             ("trunks", n) => Some(set_trunks(n, &mut buses)),
+            ("timings", "") => Some(times.json()),
+            ("timings", "reset") => {
+                times.intervals.clear();
+                Some(ok_reply())
+            }
             ("state", "") => {
                 let fps = diagnostics
                     .get(&FrameTimeDiagnosticsPlugin::FPS)
