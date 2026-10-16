@@ -264,13 +264,15 @@ fn device_name(storage: &procscape_protocol::Storage, dev: u32) -> String {
         .devices
         .iter()
         .find_map(|d| {
+            // A device-mapper name may come from a removable disk's header (udisks2's
+            // `luks-<UUID>`), and a kernel name from a driver: print both escaped.
             if d.dev == dev {
-                return Some(d.display_name().to_owned());
+                return Some(d.display_name().escape_debug().to_string());
             }
             d.partitions
                 .iter()
                 .find(|p| p.dev == dev)
-                .map(|p| p.name.clone())
+                .map(|p| p.name.escape_debug().to_string())
         })
         .or_else(|| {
             storage
