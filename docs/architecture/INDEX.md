@@ -28,6 +28,7 @@ _Reading /proc, state, deltas, the collector's limits_
 | [ADR-200](./collector/ADR-200-relations-pair-sockets-pipes-and-shared-memory-by-kernel-object-and-travel-as-process-pairs.md) | Relations pair sockets, pipes and shared memory by kernel object and travel as process pairs | accepted |
 | [ADR-201](./collector/ADR-201-the-relations-scan-classifies-descriptors-by-link-text-pairs-only-what-is-unambiguous-and-bounds-every-step.md) | The relations scan classifies descriptors by link text, pairs only what is unambiguous, and bounds every step | proposed |
 | [ADR-202](./collector/ADR-202-relations-reach-remote-endpoints-and-held-device-nodes.md) | Relations reach remote endpoints and held device nodes | accepted |
+| [ADR-203](./collector/ADR-203-the-collector-sends-disks-filesystems-and-swap-and-counts-each-process-s-open-files-per-filesystem.md) | The collector sends disks, filesystems and swap, and counts each process's open files per filesystem | proposed |
 
 ## Viewer
 _Layout, rendering, interaction_
@@ -49,6 +50,7 @@ _Layout, rendering, interaction_
 | [ADR-312](./viewer/ADR-312-camera-moves-name-a-desired-pose-for-one-pursuer-and-an-inspection-walk-moves-the-selection-along-relations.md) | Camera moves name a desired pose for one pursuer, and an inspection walk moves the selection along relations | accepted |
 | [ADR-313](./viewer/ADR-313-every-drawn-object-has-a-stable-identity-and-one-that-disappears-is-ghosted-then-revived-or-dropped.md) | Every drawn object has a stable identity, and one that disappears is ghosted, then revived or dropped | accepted |
 | [ADR-314](./viewer/ADR-314-buses-follow-desire-paths-hump-where-crossings-are-few-and-take-flight-levels-where-they-are-dense-change-height-on-a-lattice-of-grades-keep-out-of-other-towers-boxes-and-route-on-their-own-clock.md) | Buses follow desire paths, hump where crossings are few and take flight levels where they are dense, change height on a lattice of grades, keep out of other towers' boxes, and route on their own clock | accepted |
+| [ADR-315](./viewer/ADR-315-connections-off-the-host-are-drawn-as-steel-lines-in-the-sky-s-language-not-as-buses.md) | Connections off the host are drawn as steel lines in the sky's language, not as buses | proposed |
 | [ADR-316](./viewer/ADR-316-the-landscape-stands-under-a-sky-lit-along-the-horizon-dark-unless-the-reader-chooses-twilight-or-light.md) | The landscape stands under a sky lit along the horizon, dark unless the reader chooses twilight or light | proposed |
 
 ## Security
