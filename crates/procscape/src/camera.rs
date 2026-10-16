@@ -7,18 +7,26 @@
 //! level or upward, comes back tilted down to the orbit's lowest pitch. A layout's first
 //! camera fit that arrives while flying is replaced by the orbit taken on landing.
 //!
+//! The far plane follows the camera and the landscape, so however far out the camera goes,
+//! no part of the landscape is culled, from the sky deck down to bedrock.
+//!
 //! No light follows the camera: the sun and the fill stand fixed in the world (SPEC §13), so
 //! shading and shadows hold still while the view orbits, pans or flies.
 
 use bevy::{
+    camera::visibility::VisibilitySystems,
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     prelude::*,
+    transform::TransformSystems,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowFocused},
 };
 
 use bevy_egui::input::EguiWantsInput;
 
-use crate::{ViewTarget, scene};
+use crate::{
+    ViewTarget, scene,
+    strata::{self, HeldHorizon},
+};
 
 /// Orbit state; the camera transform is derived from it each frame.
 #[derive(Component, Debug, Clone, Copy)]
@@ -55,6 +63,47 @@ impl OrbitCamera {
         let eye = self.target + rotation * Vec3::Z * self.distance;
         Transform::from_translation(eye).looking_at(self.target, Vec3::Y)
     }
+
+    /// Points the camera at the middle of the floor plan from far enough to see all of it.
+    pub fn fit(&mut self, bounds: &scene::FloorBounds) {
+        let centre = (bounds.lo + bounds.hi) * 0.5;
+        self.target = Vec3::new(centre.x, 0.0, centre.y);
+        self.distance = (bounds.hi - bounds.lo).length() * 0.75;
+        self.clamp_limits();
+    }
+}
+
+/// How far past the landscape's farthest point the far plane stands, as a share of that
+/// distance: room for rounding in the frustum's planes.
+const FAR_SLACK: f32 = 1.05;
+
+/// The far plane for a camera at `eye`: past the farthest point of the landscape box
+/// `(lo, hi)`, its corner farthest from the eye. A point's depth along the view is never more
+/// than its distance, so nothing in the box lies beyond the plane whichever way the camera looks.
+fn far_plane(eye: Vec3, (lo, hi): (Vec3, Vec3)) -> f32 {
+    (eye - lo).abs().max((eye - hi).abs()).length() * FAR_SLACK
+}
+
+/// Keeps the far plane past the whole landscape, sky deck to bedrock, wherever a fit, zoom,
+/// pan, flight or dev request has taken the camera, so frustum culling never drops any of it.
+/// Bevy draws a perspective with an infinite reversed-z projection, so `far` bounds culling
+/// alone and costs no depth precision; the near plane stays where it is. Runs after the
+/// camera's transform is final for the frame and before Bevy builds the frustum from it.
+fn follow_landscape(
+    bounds: Res<scene::FloorBounds>,
+    held: Res<HeldHorizon>,
+    mut cameras: Query<(&GlobalTransform, &mut Projection), With<OrbitCamera>>,
+) {
+    let landscape = strata::landscape(&bounds, held.0);
+    for (at, mut projection) in &mut cameras {
+        let far = far_plane(at.translation(), landscape);
+        if let Projection::Perspective(p) = projection.as_ref()
+            && p.far.to_bits() != far.to_bits()
+            && let Projection::Perspective(p) = projection.as_mut()
+        {
+            p.far = far;
+        }
+    }
 }
 
 /// Spawns the main camera and drives it from mouse input.
@@ -63,7 +112,14 @@ pub struct OrbitCameraPlugin;
 impl Plugin for OrbitCameraPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<FlyRequest>()
+            .init_resource::<HeldHorizon>()
             .add_systems(Startup, spawn_camera)
+            .add_systems(
+                PostUpdate,
+                follow_landscape
+                    .after(TransformSystems::Propagate)
+                    .before(VisibilitySystems::UpdateFrusta),
+            )
             .add_systems(
                 Update,
                 (

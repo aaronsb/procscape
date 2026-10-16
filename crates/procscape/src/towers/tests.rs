@@ -106,7 +106,8 @@ impl Frames {
             .init_resource::<UpperFloors>()
             .init_resource::<Families>()
             .init_resource::<crate::buses::Relations>()
-            .init_resource::<SocketEnds>();
+            .init_resource::<SocketEnds>()
+            .init_resource::<FirmwareInfo>();
         Self { app, tx }
     }
 
@@ -513,4 +514,63 @@ fn should_raise_a_queued_tower_at_its_newest_update_only() {
         frames.run(Vec::new());
     };
     assert_eq!(vec![first], described(&[numbered(60, 7)]));
+}
+
+#[test]
+fn should_never_raise_a_queued_tower_the_feed_removes_before_it_stands() {
+    let mut frames = Frames::new();
+    // Its removal queued frames of work behind its spawn.
+    let more: Vec<TowerSpec> = (101..=160).map(|n| numbered(n, 20)).collect();
+    frames.run(vec![
+        FeedEvent::Upsert(many()),
+        FeedEvent::Upsert(vec![numbered(99, 3)]),
+        FeedEvent::Upsert(more.clone()),
+        FeedEvent::Remove(vec![pid(99)]),
+    ]);
+    loop {
+        let raised = drawn(&mut frames.app);
+        assert!(raised.iter().all(|(id, ..)| *id != pid(99)), "99 stood");
+        if frames.app.world().resource::<Backlog>().is_empty() {
+            break;
+        }
+        frames.run(Vec::new());
+    }
+    assert_eq!(drawn(&mut frames.app), described(&[many(), more].concat()));
+}
+
+#[test]
+fn should_spread_a_restyle_of_many_small_towers_over_frames() {
+    // Towers without a readable map: two boxes each, a solid block and its lid.
+    let small = |n: u32, shade: f32| TowerSpec {
+        shade,
+        ..numbered(n, 0)
+    };
+    let count = 5_000;
+    assert_eq!(boxes_of(&small(1, 0.0)), 2);
+    assert!(2 * count as usize > BOXES_PER_FRAME * RESTYLES_PER_BOX);
+    let mut frames = Frames::new();
+    frames.run(vec![FeedEvent::Upsert(
+        (1..=count).map(|n| small(n, 0.0)).collect(),
+    )]);
+    settle(&mut frames);
+    let mut wanted = Vec::new();
+    parts(&small(1, 0.1), &mut wanted);
+    let lit: Vec<u32> = wanted.iter().map(|p| p.tag).collect();
+    let restyled = |app: &mut App| {
+        app.world_mut()
+            .query_filtered::<&MeshTag, With<TowerPart>>()
+            .iter(app.world())
+            .filter(|tag| lit.contains(&***tag))
+            .count()
+    };
+    frames.run(vec![FeedEvent::Upsert(
+        (1..=count).map(|n| small(n, 0.1)).collect(),
+    )]);
+    let first = restyled(&mut frames.app);
+    assert!(
+        first > 0 && first < 2 * count as usize,
+        "{first} in one frame"
+    );
+    assert!(settle(&mut frames) > 0);
+    assert_eq!(restyled(&mut frames.app), 2 * count as usize);
 }

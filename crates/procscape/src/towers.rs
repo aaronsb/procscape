@@ -24,13 +24,15 @@ use std::{
 
 use bevy::{mesh::MeshTag, prelude::*};
 use procscape_layout::{FLOOR_HEIGHT, Family, Spot, UpperFloor};
-use procscape_protocol::{Ends, ProcessId};
+use procscape_protocol::{Ends, Firmware, ProcessId};
 
 use crate::{
     buses::Relations,
     camera::OrbitCamera,
     cards::Card,
+    cores::Cores,
     faceted::{Faceted, FacetedMaterial},
+    firmware::FirmwareInfo,
     hulls::Families,
     routes::Relation,
     scene::FloorBounds,
@@ -88,6 +90,10 @@ pub enum FeedEvent {
     Relations(Vec<Relation>),
     /// Every process's ends that have something to say, whenever any changes.
     Ends(Vec<(ProcessId, Ends)>),
+    /// The host's firmware, with every snapshot (ADR-305 §11).
+    Firmware(Firmware),
+    /// The machine's cores and the core lines, whenever any changes (ADR-305 §8).
+    Cores(Cores),
 }
 
 /// The channel a feed writes into.
@@ -193,6 +199,8 @@ enum Step {
     Tower { spec: TowerSpec, glide: bool },
     /// Remove one tower.
     Remove(ProcessId),
+    /// An update the tower's removal withdrew before it was applied: nothing to do.
+    Withdrawn,
     /// A full layout's towers all stand: the frame's batch ends, so the glides it started
     /// exist before any later update re-targets them.
     Settled,
@@ -251,6 +259,10 @@ impl Backlog {
             }
             FeedEvent::Remove(ids) => {
                 for id in ids {
+                    // A tower the feed has already removed is never raised, nor restyled.
+                    if let Some(step) = self.queued_tower(id) {
+                        *step = Step::Withdrawn;
+                    }
                     self.queued.remove(&id);
                     self.steps.push_back(Step::Remove(id));
                 }
@@ -262,18 +274,22 @@ impl Backlog {
     /// Queues a tower's update, or puts it in place of the one still queued for it.
     #[allow(clippy::cast_possible_wrap)]
     fn tower(&mut self, spec: TowerSpec, glide: bool) {
-        if let Some(&number) = self.queued.get(&spec.id)
-            && let Some(Step::Tower { spec: queued, .. }) = usize::try_from(number - self.first)
-                .ok()
-                .and_then(|i| self.steps.get_mut(i))
-            && queued.id == spec.id
-        {
+        if let Some(Step::Tower { spec: queued, .. }) = self.queued_tower(spec.id) {
             *queued = spec;
             return;
         }
         self.queued
             .insert(spec.id, self.first + self.steps.len() as i64);
         self.steps.push_back(Step::Tower { spec, glide });
+    }
+
+    /// The tower's update still queued, if any.
+    fn queued_tower(&mut self, id: ProcessId) -> Option<&mut Step> {
+        let number = *self.queued.get(&id)?;
+        let step = self
+            .steps
+            .get_mut(usize::try_from(number - self.first).ok()?)?;
+        matches!(step, Step::Tower { spec, .. } if spec.id == id).then_some(step)
     }
 
     /// Takes the first step.
@@ -288,10 +304,12 @@ impl Backlog {
         Some(step)
     }
 
-    /// Puts a step in front of every other.
-    fn push_front(&mut self, step: Step) {
-        self.first -= 1;
-        self.steps.push_front(step);
+    /// Puts the removal of each of these towers in front of every other step.
+    fn remove_first(&mut self, ids: impl IntoIterator<Item = ProcessId>) {
+        for id in ids {
+            self.first -= 1;
+            self.steps.push_front(Step::Remove(id));
+        }
     }
 }
 
@@ -323,6 +341,7 @@ impl Plugin for TowerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Towers>()
             .init_resource::<Backlog>()
+            .init_resource::<Cores>()
             .add_message::<FullLayout>()
             .add_systems(Update, (apply_feed.in_set(FeedApplied), glide).chain());
     }
@@ -485,13 +504,46 @@ fn spawn_tower(
     Placed { root, parts }
 }
 
-/// The resources the feed's layers set.
-type Layers<'w> = (
-    ResMut<'w, UpperFloors>,
-    ResMut<'w, Families>,
-    ResMut<'w, Relations>,
-    ResMut<'w, SocketEnds>,
-);
+/// The scene's layers that a feed event replaces whole: the upper floors, the families, the
+/// relations, the ends, the firmware and the cores.
+#[derive(bevy::ecs::system::SystemParam)]
+struct Layers<'w> {
+    floors: ResMut<'w, UpperFloors>,
+    families: ResMut<'w, Families>,
+    relations: ResMut<'w, Relations>,
+    ends: ResMut<'w, SocketEnds>,
+    firmware: ResMut<'w, FirmwareInfo>,
+    cores: ResMut<'w, Cores>,
+}
+
+impl Layers<'_> {
+    /// Replaces the layer `event` carries, changed only when it differs; gives back an event
+    /// about the towers themselves.
+    fn take(&mut self, event: FeedEvent) -> Option<FeedEvent> {
+        match event {
+            FeedEvent::Floors(upper) => {
+                self.floors.set_if_neq(UpperFloors(upper));
+            }
+            FeedEvent::Families(list) => {
+                self.families.set_if_neq(Families(list));
+            }
+            FeedEvent::Relations(list) => {
+                self.relations.set_if_neq(Relations(list));
+            }
+            FeedEvent::Ends(list) => {
+                self.ends.set_if_neq(SocketEnds(list.into_iter().collect()));
+            }
+            FeedEvent::Firmware(read) => {
+                self.firmware.set_if_neq(FirmwareInfo(Some(read)));
+            }
+            FeedEvent::Cores(next) => {
+                self.cores.set_if_neq(next);
+            }
+            towers => return Some(towers),
+        }
+        None
+    }
+}
 
 /// Takes what the feed sent into the backlog, then applies its steps in order until the
 /// frame has spent [`BOXES_PER_FRAME`] or a full layout's towers all stand.
@@ -503,7 +555,7 @@ fn apply_feed(
     mut towers: ResMut<Towers>,
     mut backlog: ResMut<Backlog>,
     mut bounds: ResMut<FloorBounds>,
-    (mut floors, mut families, mut relations, mut ends): Layers,
+    mut layers: Layers,
     mut roots: Roots,
     mut boxes: Boxes,
     mut names: Query<&mut Name, With<Tower>>,
@@ -518,8 +570,9 @@ fn apply_feed(
             backlog.push(event);
         }
     }
-    let mut spent = 0;
-    while spent < BOXES_PER_FRAME
+    // Boxes spawned or despawned, and boxes restyled, which count together once divided.
+    let (mut spent, mut restyled) = (0, 0);
+    while spent + restyled / RESTYLES_PER_BOX < BOXES_PER_FRAME
         && let Some(step) = backlog.pop()
     {
         match step {
@@ -530,20 +583,13 @@ fn apply_feed(
             } => {
                 layouts.write(laid_out);
                 // The towers it leaves out go first, each a step under the budget.
-                let gone: Vec<ProcessId> = towers
-                    .placed
-                    .keys()
-                    .filter(|id| !keep.contains(id))
-                    .copied()
-                    .collect();
-                for id in gone {
-                    backlog.push_front(Step::Remove(id));
-                }
+                let placed = towers.placed.keys().copied();
+                backlog.remove_first(placed.filter(|id| !keep.contains(id)));
                 if let Some(extent) = extent {
                     bounds.set_if_neq(extent);
                     if !towers.fitted {
                         towers.fitted = true;
-                        fit(&mut cameras, extent);
+                        cameras.iter_mut().for_each(|mut o| o.fit(&extent));
                     }
                 }
             }
@@ -570,7 +616,8 @@ fn apply_feed(
                     }
                     let before = placed.parts.len();
                     restyle(&mut commands, &mut boxes, &faceted, placed, &wanted);
-                    spent += before.abs_diff(wanted.len()) + wanted.len() / RESTYLES_PER_BOX;
+                    spent += before.abs_diff(wanted.len());
+                    restyled += wanted.len();
                 } else {
                     let placed = spawn_tower(&mut commands, &faceted, &spec, &wanted);
                     towers.placed.insert(spec.id, placed);
@@ -590,21 +637,12 @@ fn apply_feed(
                     spent += placed.parts.len() + 1;
                 }
             }
+            Step::Withdrawn => {}
             Step::Settled => return,
-            Step::Layer(FeedEvent::Floors(upper)) => {
-                floors.set_if_neq(UpperFloors(upper));
-            }
-            Step::Layer(FeedEvent::Families(list)) => {
-                families.set_if_neq(Families(list));
-            }
-            Step::Layer(FeedEvent::Relations(list)) => {
-                relations.set_if_neq(Relations(list));
-            }
-            Step::Layer(FeedEvent::Ends(list)) => {
-                ends.set_if_neq(SocketEnds(list.into_iter().collect()));
-            }
-            Step::Layer(FeedEvent::Reset(_) | FeedEvent::Upsert(_) | FeedEvent::Remove(_)) => {
-                unreachable!("towers queue as steps of their own")
+            Step::Layer(layer) => {
+                if layers.take(layer).is_some() {
+                    unreachable!("towers queue as steps of their own");
+                }
             }
         }
     }
@@ -617,17 +655,6 @@ fn extent(specs: &[TowerSpec]) -> FloorBounds {
         |(lo, hi), p| (lo.min(p), hi.max(p)),
     );
     FloorBounds { lo, hi }
-}
-
-/// Points the camera at the middle of the floor plan from far enough to see all of it.
-fn fit(cameras: &mut Query<&mut OrbitCamera>, bounds: FloorBounds) {
-    let Ok(mut orbit) = cameras.single_mut() else {
-        return;
-    };
-    let centre = (bounds.lo + bounds.hi) * 0.5;
-    orbit.target = Vec3::new(centre.x, 0.0, centre.y);
-    orbit.distance = (bounds.hi - bounds.lo).length() * 0.75;
-    orbit.clamp_limits();
 }
 
 /// Eases gliding towers to their spots.

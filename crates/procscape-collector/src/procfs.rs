@@ -63,6 +63,7 @@ pub fn parse_stat(pid: u32, text: &[u8]) -> Option<Stat> {
             rss_bytes: 0,
             minor_faults: num(10)?,
             major_faults: num(12)?,
+            processor: u32::try_from(num(39)?).ok()?,
         },
         rss_pages: num(24)?,
         kernel_thread: num(9)? & PF_KTHREAD != 0,
@@ -405,6 +406,7 @@ mod tests {
             (6011, 3)
         );
         assert_eq!(stat.rss_pages, 1234);
+        assert_eq!(stat.stats.processor, 5, "field 39, the CPU it last ran on");
         assert!(!stat.kernel_thread);
         assert_eq!(stat.exec, [0; 5], "hidden fields read as zero");
     }

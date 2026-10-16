@@ -48,6 +48,8 @@ fn should_place_a_new_parent_and_child_from_a_resync_without_moving_survivors() 
         ],
         relations: Vec::new(),
         ends: Vec::new(),
+        cpus: Vec::new(),
+        firmware: procscape_protocol::Firmware::default(),
     });
     assert!(gone.is_empty());
     assert_eq!(specs.len(), 4);
@@ -191,6 +193,8 @@ fn should_drop_the_slots_of_processes_a_resync_no_longer_lists() {
         processes: vec![kept],
         relations: Vec::new(),
         ends: Vec::new(),
+        cpus: Vec::new(),
+        firmware: procscape_protocol::Firmware::default(),
     });
     let mut ids: Vec<ProcessId> = mirror.layouts.keys().copied().collect();
     ids.sort_unstable();
@@ -246,9 +250,9 @@ fn should_resend_families_and_restyle_their_members_only_after_membership_change
 }
 
 #[test]
-fn should_accept_protocol_4_and_refuse_3() {
-    assert!(check_version(4).is_ok());
-    assert!(check_version(3).is_err());
+fn should_accept_protocol_6_and_refuse_5() {
+    assert!(check_version(6).is_ok());
+    assert!(check_version(5).is_err());
 }
 
 fn relation(a: u32, b: u32, kind: RelationKind, count: u32, candidate: bool) -> Relation {
@@ -719,4 +723,57 @@ fn should_ask_for_a_rearrange_on_r_only_while_the_keyboard_is_the_scenes() {
     crate::camera::return_keyboard(&mut app);
     press_r(&mut app);
     assert!(matches!(rx.try_recv(), Ok(LinkCommand::Rearrange)));
+}
+
+#[test]
+fn should_send_the_cores_with_running_and_selected_lines_only_when_they_change() {
+    use procscape_protocol::Cpu;
+    let cpus: Vec<Cpu> = (0..4)
+        .map(|number| Cpu {
+            number,
+            core: number % 2,
+            package: 0,
+            busy: 0,
+        })
+        .collect();
+    let mut running = record(2, None, "cc1");
+    running.stats.state = b'R';
+    running.stats.processor = 3;
+    let mut sleeping = record(3, None, "zsh");
+    sleeping.stats.processor = 1;
+    let mut mirror = Mirror::default();
+    mirror.adopt(Snapshot {
+        seq: 1,
+        captured_at_ms: 0,
+        paths: Vec::new(),
+        processes: vec![running, sleeping],
+        relations: Vec::new(),
+        ends: Vec::new(),
+        cpus,
+        firmware: procscape_protocol::Firmware::default(),
+    });
+    let Some(FeedEvent::Cores(cores)) = mirror.cores_changed(None) else {
+        panic!("the first cores are sent");
+    };
+    let lines: Vec<(u32, u32)> = cores.lines.iter().map(|l| (l.id.pid, l.cpu)).collect();
+    assert_eq!(lines, [(2, 3)], "only the running process draws a line");
+    assert!(
+        mirror.cores_changed(None).is_none(),
+        "nothing changed, nothing sent"
+    );
+
+    let Some(FeedEvent::Cores(cores)) = mirror.cores_changed(Some(pid(3))) else {
+        panic!("a selection adds its line");
+    };
+    let lines: Vec<(u32, u32)> = cores.lines.iter().map(|l| (l.id.pid, l.cpu)).collect();
+    assert_eq!(lines, [(2, 3), (3, 1)]);
+
+    let mut delta = Delta::empty(1, 0);
+    delta.cpu_busy = vec![(2, 64), (9, 99)];
+    assert!(mirror.apply(delta).fits);
+    let Some(FeedEvent::Cores(cores)) = mirror.cores_changed(Some(pid(3))) else {
+        panic!("a busy share moved");
+    };
+    let busy: Vec<u8> = cores.cpus.iter().map(|c| c.cpu.busy).collect();
+    assert_eq!(busy, [0, 0, 64, 0], "an unknown CPU's share is ignored");
 }

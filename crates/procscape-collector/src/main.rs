@@ -6,7 +6,9 @@
 //! user over the socket. Privileged, it serves only its restricted peer: the viewer it starts
 //! with `--viewer`, or one viewer admitted by a code the operator asks for.
 
+mod cpus;
 mod fds;
+mod firmware;
 mod gate;
 mod launch;
 mod maps;
@@ -102,11 +104,21 @@ fn mib(bytes: usize) -> f64 {
 }
 
 fn dump(cli: &Cli, interval: Duration, scan_every: u32) -> io::Result<()> {
-    let mut state = State::new(cli.threads, cli.conceal).scan_every(scan_every);
+    let (firmware, cost) = firmware::read();
+    let mut state = State::new(cli.threads, cli.conceal)
+        .scan_every(scan_every)
+        .firmware(firmware);
     let started = Instant::now();
     state.tick();
     let first_ms = started.elapsed().as_secs_f64() * 1e3;
     let snapshot = state.snapshot();
+    let without = procscape_protocol::Snapshot {
+        firmware: procscape_protocol::Firmware::default(),
+        ..snapshot.clone()
+    };
+    let firmware_bytes = encoded_len(&ServerFrame::Snapshot(snapshot.clone()))?
+        - encoded_len(&ServerFrame::Snapshot(without))?;
+    print_firmware(&snapshot.firmware, cost, firmware_bytes);
 
     let mut regions = 0;
     let (mut kernel, mut unreadable) = (0, 0);
@@ -140,6 +152,7 @@ fn dump(cli: &Cli, interval: Duration, scan_every: u32) -> io::Result<()> {
         .map(|(r, n)| format!("{} {n}", r.label()))
         .collect();
     println!("  roles: {}", role_counts.join(" · "));
+    print_cpus(&snapshot.cpus, state.report.cpus_us);
     if let Some(scan) = &state.report.scan {
         println!("{scan}");
         print_wire_cost(&snapshot)?;
@@ -168,14 +181,63 @@ fn dump(cli: &Cli, interval: Duration, scan_every: u32) -> io::Result<()> {
         }
     );
     println!(
-        "  read {:.0} ms · apply {:.1} ms · {} maps parsed",
-        r.read_ms, r.apply_ms, r.maps_parsed
+        "  read {:.0} ms · apply {:.1} ms · {} maps parsed · /proc/stat {:.0} µs, {} CPUs' busy share moved",
+        r.read_ms,
+        r.apply_ms,
+        r.maps_parsed,
+        r.cpus_us,
+        delta.cpu_busy.len()
     );
 
     if let Some(pid) = cli.pid {
         dump_process(&state, pid);
     }
     Ok(())
+}
+
+/// Prints the CPUs' topology and what reading their busy shares cost (ADR-305 §8).
+fn print_cpus(cpus: &[procscape_protocol::Cpu], micros: f64) {
+    let cores: std::collections::BTreeSet<(u32, u32)> =
+        cpus.iter().map(|c| (c.package, c.core)).collect();
+    let packages: std::collections::BTreeSet<u32> = cpus.iter().map(|c| c.package).collect();
+    println!(
+        "  cpus: {} online on {} cores in {} packages · /proc/stat read and parsed in {micros:.0} µs",
+        cpus.len(),
+        cores.len(),
+        packages.len()
+    );
+}
+
+/// Prints the firmware read at start (ADR-305 §11) and what reading it cost; `bytes` is what
+/// it adds to every snapshot.
+fn print_firmware(fw: &procscape_protocol::Firmware, cost: firmware::ReadCost, bytes: usize) {
+    println!(
+        "firmware: read once in {:.0} µs, {} reads · {bytes} B in every snapshot",
+        cost.elapsed.as_secs_f64() * 1e6,
+        cost.reads
+    );
+    // Firmware strings come from the firmware: print them escaped.
+    match &fw.system {
+        Some(s) => println!(
+            "  system: {:?} {:?} {:?}, board {:?}",
+            s.vendor, s.version, s.date, s.board
+        ),
+        None => println!("  system: no DMI table"),
+    }
+    let efi = match fw.efi {
+        procscape_protocol::Efi::Absent => "not booted through EFI".to_owned(),
+        procscape_protocol::Efi::Unlisted => "efivarfs not listed".to_owned(),
+        procscape_protocol::Efi::Variables(n) => format!("{n} variables"),
+    };
+    let tpm = fw
+        .tpm
+        .map_or_else(|| "none".to_owned(), |v| format!("version {v}"));
+    println!("  EFI: {efi} · TPM: {tpm} · microcode: {:?}", fw.microcode);
+    for (kind, devices) in [("GPU", &fw.gpus), ("NVMe", &fw.disks)] {
+        for d in devices {
+            println!("  {kind} {}: {:?}", d.name, d.version);
+        }
+    }
 }
 
 /// Prints how many bytes the relations and ends add to a snapshot.
@@ -339,10 +401,14 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Once, after the viewer is started: the firmware cannot change while the host runs.
+    let (firmware, _) = firmware::read();
     let served = server::run(
         peers,
         interval,
-        State::new(cli.threads, cli.conceal).scan_every(scan_every),
+        State::new(cli.threads, cli.conceal)
+            .scan_every(scan_every)
+            .firmware(firmware),
         (cli.conceal, privileged),
         cli.verbose,
     );
