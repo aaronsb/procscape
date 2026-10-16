@@ -1,12 +1,13 @@
-//! Flight levels (#76, prototype): a spacing array of cruise heights above each floor's tray
-//! plane. Every route cruises at one level for its whole floor journey, and routes whose
-//! paths would cross or overlap are given different levels, so no crossing needs a hump.
+//! Flight levels (#76, ADR-314 §2): a spacing array of cruise heights above a busy floor's
+//! tray plane. Every route cruises at one level on every busy floor it runs on, and routes
+//! whose paths there would cross or overlap are given different levels, so no crossing
+//! there needs a hump. A quiet floor's runs stay on its tray plane.
 //! Assigning levels colours the routes' conflict graph, much as lanes colour a tray's
 //! stretches in one dimension. A trunk, and buses of one group running side by side along a
 //! desire path, share a level. A route changes height only at its ports, where it leaves
 //! its port's height for its level on a ramp at the #73 grades.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use bevy::math::Vec3;
 use procscape_layout::FLOOR_HEIGHT;
@@ -35,17 +36,17 @@ const RAMP_CLEAR: f32 = 0.2;
 
 /// Each strand's level, how many levels a floor needed at most, and how many sets of routes
 /// found no free level under [`MAX_LEVELS`].
-pub(super) struct Levels {
+pub(super) struct Assigned {
     pub(super) of: Vec<u32>,
     pub(super) used: u32,
     pub(super) over: usize,
 }
 
 /// The floor whose tray plane `y` lies on, if it lies on one.
-fn tray_floor(y: f32) -> Option<i64> {
+fn tray_floor(y: f32) -> Option<u32> {
     let f = (y - LIFT) / FLOOR_HEIGHT;
-    #[allow(clippy::cast_possible_truncation)]
-    ((f - f.round()).abs() * FLOOR_HEIGHT < EPS && f > -0.5).then(|| f.round() as i64)
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    ((f - f.round()).abs() * FLOOR_HEIGHT < EPS && f > -0.5).then(|| f.round() as u32)
 }
 
 /// Whether intervals `a` and `b` overlap by more than [`TOUCH`].
@@ -107,12 +108,12 @@ impl Sets {
 /// path), which share a level when they can.
 type Mates = Vec<(usize, usize, f32, bool)>;
 
-fn pairs(strands: &[Strand]) -> (Vec<(usize, usize)>, Mates) {
-    let floor_runs: Vec<(Run, i64)> = runs(strands)
+fn pairs(strands: &[Strand], busy: &BTreeSet<u32>) -> (Vec<(usize, usize)>, Mates) {
+    let floor_runs: Vec<(Run, u32)> = runs(strands)
         .into_iter()
-        .filter_map(|r| tray_floor(r.y).map(|f| (r, f)))
+        .filter_map(|r| tray_floor(r.y).filter(|f| busy.contains(f)).map(|f| (r, f)))
         .collect();
-    let mut by: HashMap<(i64, bool), Vec<usize>> = HashMap::new();
+    let mut by: HashMap<(u32, bool), Vec<usize>> = HashMap::new();
     for (k, (r, f)) in floor_runs.iter().enumerate() {
         by.entry((*f, r.along_x)).or_default().push(k);
     }
@@ -169,12 +170,13 @@ fn pairs(strands: &[Strand]) -> (Vec<(usize, usize)>, Mates) {
     (conflicts, mates)
 }
 
-/// Gives every strand a level: trunk mates and side-by-side buses of one group share one
-/// where nothing forbids it, and conflicting sets take different levels, longest first, each
-/// the lowest free.
-pub(super) fn assign(strands: &[Strand]) -> Levels {
+/// Gives every strand a level from its runs on the `busy` floors: trunk mates and
+/// side-by-side buses of one group share one where nothing forbids it, and conflicting sets
+/// take different levels, longest first, each the lowest free. A strand with no run on a
+/// busy floor meets nothing there and takes level 0.
+pub(super) fn assign(strands: &[Strand], busy: &BTreeSet<u32>) -> Assigned {
     let n = strands.len();
-    let (conflicts, mut mates) = pairs(strands);
+    let (conflicts, mut mates) = pairs(strands, busy);
     let mut sets = Sets {
         parent: (0..n).collect(),
         conflicts: vec![Vec::new(); n],
@@ -250,16 +252,16 @@ pub(super) fn assign(strands: &[Strand]) -> Levels {
     }
     let of: Vec<u32> = (0..n).map(|i| level_of[&sets.find(i)]).collect();
     let used = of.iter().copied().max().map_or(0, |m| m + 1);
-    Levels { of, used, over }
+    Assigned { of, used, over }
 }
 
-/// Raises every point of `strand` that lies on a floor's tray plane to its level; a drop
-/// from a port at that very height vanishes.
-pub(super) fn lift(strand: &mut Strand, level: u32) {
+/// Raises every point of `strand` that lies on a busy floor's tray plane to its level; a
+/// drop from a port at that very height vanishes.
+pub(super) fn lift(strand: &mut Strand, level: u32, busy: &BTreeSet<u32>) {
     #[allow(clippy::cast_precision_loss)]
     let rise = level as f32 * LEVEL_PITCH;
     for p in &mut strand.points {
-        if tray_floor(p.y).is_some() {
+        if tray_floor(p.y).is_some_and(|f| busy.contains(&f)) {
             p.y += rise;
         }
     }
@@ -365,12 +367,13 @@ fn first_crossing(
 }
 
 /// Replaces the climb out of the first port of strand `s` (a vertical drop to its level,
-/// then a run along x) with a ramp at the gentlest grade on the lattice that fits the part
-/// of the run nothing crosses, centred on it; a remainder the steepest grade cannot take
-/// stays vertical at the face.
-fn ramp_start(strands: &mut [Strand], near: &ByDepth, s: usize) {
+/// then a run along x) on a `busy` floor with a ramp at the gentlest grade on the lattice
+/// that fits the part of the run nothing crosses, centred on it; a remainder the steepest
+/// grade cannot take stays vertical at the face. A quiet floor's drop stays vertical, as
+/// ADR-301 draws it.
+fn ramp_start(strands: &mut [Strand], near: &ByDepth, s: usize, busy: &BTreeSet<u32>) {
     let p = &strands[s].points;
-    if p.len() < 5 {
+    if p.len() < 5 || !busy.contains(&super::floor_of(p[2].y)) {
         return;
     }
     let (top, foot, corner) = (p[1], p[2], p[3]);
@@ -427,16 +430,16 @@ fn ramp_start(strands: &mut [Strand], near: &ByDepth, s: usize) {
     strand.counts = counts;
 }
 
-/// Gives every strand's port climbs the #73 ramps, from either end alike: the far end is the
-/// near end of the strand reversed.
-pub(super) fn ramp_ports(strands: &mut [Strand]) {
+/// Gives every strand's port climbs on the `busy` floors the #73 ramps, from either end
+/// alike: the far end is the near end of the strand reversed.
+pub(super) fn ramp_ports(strands: &mut [Strand], busy: &BTreeSet<u32>) {
     let near = ByDepth::new(strands);
     for s in 0..strands.len() {
-        ramp_start(strands, &near, s);
+        ramp_start(strands, &near, s, busy);
         let strand = &mut strands[s];
         strand.points.reverse();
         strand.counts.reverse();
-        ramp_start(strands, &near, s);
+        ramp_start(strands, &near, s, busy);
         let strand = &mut strands[s];
         strand.points.reverse();
         strand.counts.reverse();

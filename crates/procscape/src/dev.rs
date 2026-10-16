@@ -22,7 +22,7 @@
 //! | `rearrange` | asks the collector link for a fresh layout |
 //! | `trunks <n>` or `trunks off` | sets the bus trunk threshold, or turns trunks off |
 //! | `bundling on` or `bundling off` | routes long buses along desire paths, or every bus in the fixed shape |
-//! | `levels on` or `levels off` | cruises buses at flight levels, or keeps them on the tray plane humping where they cross |
+//! | `levels off`, `levels auto` or `levels on` | keeps buses on the tray plane humping where they cross, cruises them at flight levels only on busy floors (the default), or on every floor |
 //! | `background on` or `background off` | routes off the main thread, or on it with the frame waiting, to compare frame times |
 //! | `routes <absolute path>` | writes what routing is given (every tower's endpoint and every relation) as text, for measuring routing offline |
 //! | `quit` | exits the viewer |
@@ -69,7 +69,7 @@ use crate::{
     inspector::BusFilter,
     link::{Link, LinkCommand, LinkStatus},
     peer::{Closer, DevGate},
-    routes::{Endpoint, Kind, Relation},
+    routes::{self, Endpoint, Kind, Relation},
     select::{SelectRequest, Selected, SelectedBus, bus_between},
     terminals::{Class, DrawnTerminals, TerminalStats},
     towers::Tower,
@@ -352,8 +352,8 @@ fn json_string(s: &str) -> String {
 }
 
 /// Sets how buses are drawn: the trunk threshold from `trunks <n>` or `trunks off`, or
-/// desire paths from `bundling on` or `bundling off`, or flight levels from `levels on` or
-/// `levels off`.
+/// desire paths from `bundling on` or `bundling off`, or flight levels from `levels off`,
+/// `levels auto` or `levels on`.
 fn set_style(verb: &str, args: &str, buses: &mut BusStyle) -> String {
     let style = &mut buses.0;
     match (verb, args) {
@@ -361,11 +361,14 @@ fn set_style(verb: &str, args: &str, buses: &mut BusStyle) -> String {
             style.bundling = args == "on";
             ok_reply()
         }
-        ("levels", "on" | "off") => {
-            style.levels = args == "on";
-            ok_reply()
-        }
-        ("bundling" | "levels", _) => error_reply(&format!("usage: {verb} on | off")),
+        ("levels", _) => match routes::Levels::ALL.into_iter().find(|l| l.label() == args) {
+            Some(levels) => {
+                style.levels = levels;
+                ok_reply()
+            }
+            None => error_reply("usage: levels off | auto | on"),
+        },
+        ("bundling", _) => error_reply("usage: bundling on | off"),
         _ => match parse_trunks(args) {
             Ok(at) => {
                 style.trunk_at = at;

@@ -11,13 +11,14 @@
 //! so the shader can rule it into lanes. A bus leaves a trunk where its way parts, and the
 //! trunk narrows behind it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use bevy::math::Vec3;
 use procscape_layout::{CELL, FLOOR_HEIGHT};
 use procscape_protocol::ProcessId;
 
 mod bundle;
+mod busy;
 mod hops;
 mod lanes;
 mod levels;
@@ -28,6 +29,7 @@ mod ports;
 mod trunks;
 mod turns;
 
+pub use busy::Traffic;
 use hops::hump;
 use lanes::{Lanes, Line, MERGE_ROUNDS, Stretch, assign, colliding, span};
 use ports::place_ports;
@@ -170,14 +172,61 @@ pub struct Routing {
     /// How many sets of routes (a trunk counts once) found no free level under the cap and
     /// share one with routes they meet, humping where they cross.
     pub over_levels: usize,
+    /// With `levels auto`, each floor's crossings as humps would draw them, and whether it
+    /// took levels; empty otherwise.
+    pub floors: Vec<Traffic>,
+}
+
+impl Routing {
+    /// The floors whose buses took flight levels with `levels auto`, for the next pass's
+    /// hysteresis.
+    #[must_use]
+    pub fn busy(&self) -> BTreeSet<u32> {
+        self.floors
+            .iter()
+            .filter(|t| t.busy)
+            .map(|t| t.floor)
+            .collect()
+    }
+}
+
+/// Where buses cross (ADR-314 §2): humping on the tray plane, or passing at flight levels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Levels {
+    /// Every floor quiet: buses run on the tray plane and hump where they cross.
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))] // only the dev socket forces a mode
+    Off,
+    /// Levels only on busy floors, where crossings are dense or humps would washboard;
+    /// quiet floors hump.
+    #[default]
+    Auto,
+    /// Every floor busy: buses cruise at flight levels, and hump only past the cap.
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))] // only the dev socket forces a mode
+    On,
+}
+
+#[cfg_attr(not(feature = "dev"), allow(dead_code))] // the dev socket names the modes
+impl Levels {
+    /// Every mode, off to on.
+    pub const ALL: [Self; 3] = [Self::Off, Self::Auto, Self::On];
+
+    /// Its name at the dev socket.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Auto => "auto",
+            Self::On => "on",
+        }
+    }
 }
 
 /// Whether long buses route over the tray graph along desire paths by default
 /// (see the `bundle` module); `bundling off` at the dev socket compares the fixed shape.
 pub const BUNDLING: bool = true;
-/// Whether buses cruise at flight levels by default (see the `levels` module) rather than
-/// humping where they cross; `levels off` at the dev socket compares the humps.
-pub const LEVELS: bool = true;
+/// Where buses cross by default: flight levels on busy floors only, humps elsewhere;
+/// `levels off` and `levels on` at the dev socket force every floor one way.
+pub const LEVELS: Levels = Levels::Auto;
 
 /// How a routing pass lays buses out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,8 +235,8 @@ pub struct Style {
     pub trunk_at: usize,
     /// Whether long buses take desire paths over the tray graph.
     pub bundling: bool,
-    /// Whether buses cruise at flight levels instead of humping where they cross.
-    pub levels: bool,
+    /// Which floors' buses cruise at flight levels instead of humping where they cross.
+    pub levels: Levels,
 }
 
 impl Default for Style {
@@ -282,13 +331,12 @@ struct Plan<'a> {
 
 impl<'a> Plan<'a> {
     /// Orients each relation from its lower identity, which leaves by its +x face, places
-    /// the ports, picks each route's trays (desire paths for long ones when `bundling`), and
-    /// assigns every tray's lanes.
+    /// the ports, and picks each route's trays (desire paths for long ones when `bundling`);
+    /// [`Plan::settle`] then assigns every tray's lanes.
     fn new(
         towers: &'a HashMap<ProcessId, Endpoint>,
         relations: &[Relation],
         trunk_at: usize,
-        rounds: usize,
         bundling: bool,
     ) -> Self {
         let routes: Vec<Route> = relations
@@ -320,7 +368,7 @@ impl<'a> Plan<'a> {
             .collect();
         let mut paths = fixed;
         let bundled = bundle::desire_paths(towers, &routes, &ports, &mut paths, bundling);
-        let mut plan = Self {
+        Self {
             towers,
             ports,
             routes,
@@ -328,24 +376,35 @@ impl<'a> Plan<'a> {
             bundled,
             lanes: HashMap::new(),
             snapped: HashMap::new(),
-        };
-        plan.settle(trunk_at, rounds);
-        plan
+        }
     }
 
-    /// Lays out every tray's lanes, merging trays that would run into each other, except
-    /// where the merged tray would come within a tower's grown box.
-    fn settle(&mut self, trunk_at: usize, rounds: usize) {
+    /// Lays out every tray's lanes from the routes' own trays, merging trays that would run
+    /// into each other in up to `rounds` rounds, except on a `busy` floor, where their buses
+    /// take different levels instead, and where the merged tray would come within a tower's
+    /// grown box.
+    fn settle(&mut self, trunk_at: usize, rounds: usize, busy: &BTreeSet<u32>) {
+        self.snapped.clear();
         for _ in 0..rounds {
             self.lay_out(trunk_at);
             let trays = self.trays();
-            let merges = colliding(&trays, &self.lanes);
+            let mut merges = colliding(&trays, &self.lanes);
+            merges.retain(|(a, _)| !busy.contains(&a.floor));
             if self.merge(&merges, &trays) == 0 {
                 return;
             }
         }
         // Out of rounds: lay out the last merge's trays as they stand.
         self.lay_out(trunk_at);
+    }
+
+    /// Every route's centreline on its floors' tray planes, with each segment's count, and
+    /// the trays' rails.
+    fn laid(&self) -> (Vec<Strand>, Vec<Rail>) {
+        let mut strands: Vec<Strand> = (0..self.routes.len()).map(|i| self.strand(i)).collect();
+        let rails = self.rails(&strands);
+        count_shared(&mut strands);
+        (strands, rails)
     }
 
     /// Assigns every tray's lanes from the routes' current trays.
@@ -709,6 +768,13 @@ fn floor_y(floor: u32) -> f32 {
     f * FLOOR_HEIGHT
 }
 
+/// The floor a height lies on: its tray plane, the levels above it, and up to the next.
+fn floor_of(y: f32) -> u32 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let f = (y / FLOOR_HEIGHT).floor().max(0.0) as u32;
+    f
+}
+
 /// The band width of a segment carrying `count` buses.
 #[must_use]
 pub fn width_of(count: u32) -> f32 {
@@ -725,45 +791,76 @@ pub fn height_of(count: u32) -> f32 {
     if count > 1 { TRUNK_HEIGHT } else { BAND_HEIGHT }
 }
 
-/// Routes every relation whose two endpoints are known, as `style` says: groups of
-/// `trunk_at` or more sharing a port or a stretch of tray run as trunks; with `bundling`,
-/// long buses take desire paths over the tray graph, and otherwise every bus takes the fixed
-/// shape; with `levels`, buses cruise at flight levels and never hump, and otherwise they
-/// run on the tray plane and hump where they cross.
+/// Routes every relation whose two endpoints are known, as `style` says, with no floor
+/// busy before: see [`route_after`].
+#[cfg(test)]
 #[must_use]
 pub fn route(
     towers: &HashMap<ProcessId, Endpoint>,
     relations: &[Relation],
     style: Style,
 ) -> Routing {
-    // Parallel trays that would run into each other merge on the tray plane; with levels
-    // their buses conflict and take different levels instead, and stay on their own gap
-    // lines, where no tower stands.
-    let rounds = if style.levels { 0 } else { MERGE_ROUNDS };
-    let plan = Plan::new(
-        towers,
-        relations,
-        style.trunk_at.max(2),
-        rounds,
-        style.bundling,
-    );
-    let mut strands: Vec<Strand> = (0..plan.routes.len()).map(|i| plan.strand(i)).collect();
-    let rails = plan.rails(&strands);
-    count_shared(&mut strands);
-    let levels = style.levels.then(|| levels::assign(&strands));
+    route_after(towers, relations, style, &BTreeSet::new())
+}
+
+/// Routes every relation whose two endpoints are known, as `style` says: groups of
+/// `trunk_at` or more sharing a port or a stretch of tray run as trunks; with `bundling`,
+/// long buses take desire paths over the tray graph, and otherwise every bus takes the fixed
+/// shape. Buses on a busy floor cruise at flight levels, and elsewhere they run on the tray
+/// plane and hump where they cross: `levels` makes every floor busy (`On`), none (`Off`), or
+/// those whose crossings are dense (`Auto`), where `was_busy` holds the floors the last pass
+/// found busy, so a floor between the thresholds keeps its mode (ADR-314 §2).
+#[must_use]
+pub fn route_after(
+    towers: &HashMap<ProcessId, Endpoint>,
+    relations: &[Relation],
+    style: Style,
+    was_busy: &BTreeSet<u32>,
+) -> Routing {
+    let trunk_at = style.trunk_at.max(2);
+    let mut plan = Plan::new(towers, relations, trunk_at, style.bundling);
+    let quiet = BTreeSet::new();
+    // Parallel trays that would run into each other merge on a quiet floor's tray plane; on
+    // a busy floor their buses conflict and take different levels instead, and stay on their
+    // own gap lines, where no tower stands.
+    let (busy, floors, (mut strands, rails)) = match style.levels {
+        Levels::Off => {
+            plan.settle(trunk_at, MERGE_ROUNDS, &quiet);
+            (quiet, Vec::new(), plan.laid())
+        }
+        Levels::On => {
+            let all: BTreeSet<u32> = towers.values().map(|t| t.floor).collect();
+            plan.settle(trunk_at, MERGE_ROUNDS, &all);
+            (all, Vec::new(), plan.laid())
+        }
+        Levels::Auto => {
+            // Every floor laid quiet first, to count the crossings humps would draw there.
+            plan.settle(trunk_at, MERGE_ROUNDS, &quiet);
+            let laid = plan.laid();
+            let floors = busy::measure(&laid.0, &laid.1, was_busy);
+            let busy: BTreeSet<u32> = floors.iter().filter(|t| t.busy).map(|t| t.floor).collect();
+            let laid = if busy.is_empty() {
+                laid
+            } else {
+                plan.settle(trunk_at, MERGE_ROUNDS, &busy);
+                plan.laid()
+            };
+            (busy, floors, laid)
+        }
+    };
+    let levels = (!busy.is_empty()).then(|| levels::assign(&strands, &busy));
     if let Some(levels) = &levels {
         for (strand, &level) in strands.iter_mut().zip(&levels.of) {
-            levels::lift(strand, level);
+            levels::lift(strand, level, &busy);
         }
-    }
-    if levels.is_some() {
-        levels::ramp_ports(&mut strands);
+        levels::ramp_ports(&mut strands, &busy);
     }
     // Radii first, so hops know how far a nearby bend swings; again after, as hops add
-    // points (but no corners on the floor). With levels, only buses on one level still
-    // cross (trunk mates that part and cross), so only they hump.
+    // points (but no corners on the floor). On a busy floor only buses on one level still
+    // cross (trunk mates that part and cross, or sets past the cap), so only they hump, on
+    // the lattice.
     nest(&mut strands);
-    let crossings = hump(&mut strands, levels.is_some());
+    let crossings = hump(&mut strands, |floor| busy.contains(&floor));
     nest(&mut strands);
     Routing {
         strands,
@@ -772,6 +869,7 @@ pub fn route(
         crossings,
         levels: levels.as_ref().map_or(0, |l| l.used),
         over_levels: levels.as_ref().map_or(0, |l| l.over),
+        floors,
     }
 }
 
@@ -803,6 +901,18 @@ mod tests {
             kind: Kind::Unix,
             candidate: false,
         }
+    }
+
+    /// The plan of `relations` with trays merged in up to `rounds` rounds, every floor quiet.
+    fn planned<'a>(
+        towers: &'a HashMap<ProcessId, Endpoint>,
+        relations: &[Relation],
+        rounds: usize,
+        bundling: bool,
+    ) -> Plan<'a> {
+        let mut plan = Plan::new(towers, relations, TRUNK_AT, bundling);
+        plan.settle(TRUNK_AT, rounds, &BTreeSet::new());
+        plan
     }
 
     /// Every point finite, and no segment doubling straight back on the one before.
@@ -894,7 +1004,7 @@ mod tests {
                 relations.push(unix(k + 1, far));
             }
         }
-        let plan = Plan::new(&towers, &relations, TRUNK_AT, 1, false);
+        let plan = planned(&towers, &relations, 1, false);
         let strands: Vec<Strand> = (0..plan.routes.len()).map(|i| plan.strand(i)).collect();
         assert_eq!(strands.len(), relations.len());
         let routing = route(
@@ -916,7 +1026,7 @@ mod tests {
             (id(2), tower(28.8, 39.0)),
             (id(3), tower(0.0, 20.0)),
         ]);
-        let mut plan = Plan::new(&towers, &[unix(1, 2)], TRUNK_AT, 0, false);
+        let mut plan = planned(&towers, &[unix(1, 2)], 0, false);
         // Two rows either side of tower 3, whose mean line runs through its box.
         let (a, b) = (Line::new(0, true, 17.0), Line::new(0, true, 23.0));
         let over = |lo, hi| {
@@ -945,7 +1055,7 @@ mod tests {
                 relations.push(unix(k + 1, far));
             }
         }
-        let plan = Plan::new(&towers, &relations, TRUNK_AT, MERGE_ROUNDS, false);
+        let plan = planned(&towers, &relations, MERGE_ROUNDS, false);
         let rows: Vec<f32> = (0..plan.routes.len())
             .map(|i| plan.lines(i)[1].coord())
             .collect();
@@ -1004,8 +1114,8 @@ mod tests {
     #[test]
     fn should_run_long_parallel_buses_along_one_shared_stretch() {
         let (towers, relations) = clusters(5);
-        let fixed = Plan::new(&towers, &relations, TRUNK_AT, MERGE_ROUNDS, false);
-        let bundled = Plan::new(&towers, &relations, TRUNK_AT, MERGE_ROUNDS, true);
+        let fixed = planned(&towers, &relations, MERGE_ROUNDS, false);
+        let bundled = planned(&towers, &relations, MERGE_ROUNDS, true);
         assert_eq!(bundled.bundled, relations.len(), "every bus is long enough");
         let (before, after) = (shared_length(&fixed), shared_length(&bundled));
         assert!(
@@ -1057,7 +1167,7 @@ mod tests {
         let (towers, mut relations) = clusters(6);
         // Traffic the other way too, so routes are drawn to stretches off their way.
         relations.extend((0..6).map(|k| unix(k + 101, 6 - k)));
-        let plan = Plan::new(&towers, &relations, TRUNK_AT, MERGE_ROUNDS, true);
+        let plan = planned(&towers, &relations, MERGE_ROUNDS, true);
         assert!(plan.bundled > 0);
         for i in 0..plan.routes.len() {
             let (za, zb) = (plan.ports[&(i, 0)].0, plan.ports[&(i, 1)].0);

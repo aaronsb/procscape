@@ -6,7 +6,7 @@
 //! centreline as drawn ([`lines`]), for picking a bus and for its inspector.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     time::Instant,
 };
 
@@ -96,16 +96,17 @@ impl RoutingJob {
     }
 }
 
-/// A hash of everything a routing pass reads: the style, each tower's place and box, and
-/// each relation's ends and kind.
+/// A hash of everything a routing pass reads: the style, each tower's place and box, each
+/// relation's ends and kind, and the floors the drawn routing found busy.
 fn inputs_hash(
     ends: &HashMap<ProcessId, Endpoint>,
     relations: &[Relation],
     style: routes::Style,
+    was_busy: &BTreeSet<u32>,
 ) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (style.trunk_at, style.bundling, style.levels).hash(&mut h);
+    (style.trunk_at, style.bundling, style.levels, was_busy).hash(&mut h);
     let mut ids: Vec<&ProcessId> = ends.keys().collect();
     ids.sort();
     for id in ids {
@@ -123,13 +124,15 @@ fn inputs_hash(
 }
 
 /// One routing pass, off the main thread: route, sweep every band, and build the lines.
+/// `was_busy` holds the floors the drawn routing found busy, for `levels auto`'s hysteresis.
 fn pass(
     ends: &HashMap<ProcessId, Endpoint>,
     relations: &[Relation],
     style: routes::Style,
+    was_busy: &BTreeSet<u32>,
 ) -> Finished {
     let started = Instant::now();
-    let routing = routes::route(ends, relations, style);
+    let routing = routes::route_after(ends, relations, style, was_busy);
     let mut groups: HashMap<(Group, bool), MeshData> = HashMap::new();
     for strand in &routing.strands {
         sweep_strand(
@@ -310,14 +313,17 @@ fn follow(
     if job.task.is_none() && job.dirty {
         job.dirty = false;
         let ends = endpoints(towers.iter());
-        let hash = inputs_hash(&ends, &relations.0, style.0);
+        let was_busy = routed.0.busy();
+        let hash = inputs_hash(&ends, &relations.0, style.0, &was_busy);
         if job.last == Some(hash) {
             stats.skipped += 1;
         } else {
             job.last = Some(hash);
             let (rels, style) = (relations.0.clone(), style.0);
-            job.task =
-                Some(AsyncComputeTaskPool::get().spawn(async move { pass(&ends, &rels, style) }));
+            job.task = Some(
+                AsyncComputeTaskPool::get()
+                    .spawn(async move { pass(&ends, &rels, style, &was_busy) }),
+            );
         }
     }
     let inline = job.inline;

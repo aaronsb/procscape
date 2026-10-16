@@ -158,6 +158,30 @@ fn should_parse_select_and_click_and_refuse_the_rest() {
     }
 }
 
+#[test]
+fn should_set_levels_off_auto_or_on_and_refuse_the_rest() {
+    use crate::{buses::BusStyle, routes::Levels};
+    let mut style = BusStyle::default();
+    assert_eq!(style.0.levels, Levels::Auto, "auto by default");
+    for (args, want) in [
+        ("off", Levels::Off),
+        ("on", Levels::On),
+        ("auto", Levels::Auto),
+    ] {
+        assert_eq!(
+            super::set_style("levels", args, &mut style),
+            r#"{"ok":true}"#
+        );
+        assert_eq!(style.0.levels, want);
+    }
+    assert!(super::set_style("levels", "yes", &mut style).starts_with(r#"{"ok":false"#));
+    assert_eq!(
+        style.0.levels,
+        Levels::Auto,
+        "a refused value changes nothing"
+    );
+}
+
 mod closing {
     //! ADR-402: the dev socket is closed whole before a privileged link.
 

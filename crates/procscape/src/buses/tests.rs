@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::{
-    demo, sweep,
+    demo,
+    routes::Levels,
+    sweep,
     towers::{
         FeedEvent,
         tests::{Frames, pid, spot, tower_of},
@@ -246,12 +248,13 @@ fn should_tint_pattern_ink_as_the_shader_does() {
     assert!(shader.contains(&line), "faceted.wesl lacks {line:?}");
 }
 
-/// Every trunk threshold of `trunk_at`, with and without desire paths and flight levels.
+/// Every trunk threshold of `trunk_at`, with and without desire paths, and with flight
+/// levels off, on busy floors only, and on every floor.
 fn sweeps(trunk_at: &[usize]) -> Vec<routes::Style> {
     let mut out = Vec::new();
     for &trunk_at in trunk_at {
         for bundling in [false, true] {
-            for levels in [false, true] {
+            for levels in Levels::ALL {
                 out.push(routes::Style {
                     trunk_at,
                     bundling,
@@ -507,7 +510,7 @@ fn should_keep_every_band_face_up_where_it_doubles_back_at_a_port() {
         &relations,
         routes::Style {
             bundling: false,
-            levels: false,
+            levels: Levels::Off,
             ..routes::Style::default()
         },
     );
@@ -678,16 +681,33 @@ fn measure(
     pairs.dedup_by_key(|p| (p.0, p.1));
     let climbing = pairs.iter().filter(|p| p.2).count();
     let boxed = box_hits(&routing, ends, relations).len();
+    // With levels auto, each floor's mode and crossings per unit of tray.
+    let floors: Vec<String> = routing
+        .floors
+        .iter()
+        .filter(|t| t.crossings > 0)
+        .map(|t| {
+            format!(
+                "{}{} {:.2} peak {}{}",
+                t.floor,
+                if t.busy { " busy" } else { "" },
+                t.density(),
+                t.peak,
+                if t.washboard() { " washboard" } else { "" }
+            )
+        })
+        .collect();
     format!(
-        "| {} | {} | {} | {} | {length:.0} | {trays} | {ink:.0} | {} | {} ({} over the cap) | {} ({climbing} at a riser) | {boxed} | {fastest:.1} |",
+        "| {} | {} | {} | {} | {length:.0} | {trays} | {ink:.0} | {} | {} ({} over the cap) | {} ({climbing} at a riser) | {boxed} | {fastest:.1} | {} |",
         if style.bundling { "on" } else { "off" },
-        if style.levels { "on" } else { "off" },
+        style.levels.label(),
         routing.strands.len(),
         routing.bundled,
         routing.crossings,
         routing.levels,
         routing.over_levels,
         pairs.len(),
+        floors.join(", "),
     )
 }
 
@@ -713,11 +733,11 @@ fn should_print_routing_measures() {
             relations.len()
         );
         eprintln!(
-            "| bundling | levels | strands | bundled | length | trays | tray length | humps | levels used | overlapping pairs | box hits | ms |"
+            "| bundling | levels | strands | bundled | length | trays | tray length | humps | levels used | overlapping pairs | box hits | ms | floors with crossings (auto) |"
         );
-        eprintln!("|---|---|---|---|---|---|---|---|---|---|---|---|");
+        eprintln!("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
         for bundling in [false, true] {
-            for levels in [false, true] {
+            for levels in Levels::ALL {
                 let style = routes::Style {
                     bundling,
                     levels,
@@ -787,7 +807,7 @@ fn should_put_buses_that_cross_on_different_levels_in_the_demo_scene() {
     for bundling in [false, true] {
         let style = routes::Style {
             bundling,
-            levels: true,
+            levels: Levels::On,
             ..routes::Style::default()
         };
         let routing = routes::route(&ends, &relations, style);
@@ -819,7 +839,7 @@ fn should_change_height_only_at_lattice_grades_with_levels() {
         &ends,
         &relations,
         routes::Style {
-            levels: false,
+            levels: Levels::Off,
             ..routes::Style::default()
         },
     ));
@@ -827,7 +847,14 @@ fn should_change_height_only_at_lattice_grades_with_levels() {
         humped.iter().any(|&g| !on_lattice(g)),
         "humps climb off the lattice, so the check can see a stray grade"
     );
-    let levelled = grades(&routes::route(&ends, &relations, routes::Style::default()));
+    let levelled = grades(&routes::route(
+        &ends,
+        &relations,
+        routes::Style {
+            levels: Levels::On,
+            ..routes::Style::default()
+        },
+    ));
     assert!(!levelled.is_empty(), "ports ramp to their levels");
     let stray: Vec<f32> = levelled.into_iter().filter(|&g| !on_lattice(g)).collect();
     assert!(stray.is_empty(), "grades off the lattice: {stray:?}");
@@ -844,15 +871,152 @@ fn should_trace_every_relation_and_its_reverse_alike_with_levels() {
             ..*r
         })
         .collect();
-    let style = routes::Style::default();
-    let there = routes::route(&ends, &relations, style);
-    let back = routes::route(&ends, &reversed, style);
-    assert_eq!(there.strands.len(), back.strands.len());
-    for (a, b) in there.strands.iter().zip(&back.strands) {
-        assert_eq!(a.points, b.points, "relation {}", a.relation);
-        assert_eq!((a.level, a.counts.clone()), (b.level, b.counts.clone()));
-        assert_ne!(a.reversed, b.reversed);
+    for levels in [Levels::On, Levels::Auto] {
+        let style = routes::Style {
+            levels,
+            ..routes::Style::default()
+        };
+        let there = routes::route(&ends, &relations, style);
+        let back = routes::route(&ends, &reversed, style);
+        assert_eq!(there.strands.len(), back.strands.len());
+        for (a, b) in there.strands.iter().zip(&back.strands) {
+            assert_eq!(a.points, b.points, "{levels:?}, relation {}", a.relation);
+            assert_eq!((a.level, a.counts.clone()), (b.level, b.counts.clone()));
+            assert_ne!(a.reversed, b.reversed);
+        }
     }
+}
+
+#[test]
+fn should_hump_every_crossing_where_no_floor_is_busy() {
+    // ADR-314's observable: with desire paths, the demo and the dense demo have no busy
+    // floor, so levels auto draws them exactly as levels off, humps and all. (Without desire
+    // paths, the demo's ground floor washboards: a column humps three times within 4.8.)
+    for (name, (ends, relations)) in [
+        ("demo", demo_scene()),
+        ("dense seed 7", dense_scene(200, 7)),
+    ] {
+        for trunk_at in [routes::TRUNK_AT, 3] {
+            let style = |levels| routes::Style {
+                trunk_at,
+                levels,
+                ..routes::Style::default()
+            };
+            let auto = routes::route(&ends, &relations, style(Levels::Auto));
+            let off = routes::route(&ends, &relations, style(Levels::Off));
+            assert!(auto.crossings > 0, "{name}: crossings to hump");
+            assert!(
+                auto.floors.iter().all(|t| !t.busy),
+                "{name}: no floor is busy: {:?}",
+                auto.floors
+            );
+            assert_eq!((auto.levels, auto.crossings), (0, off.crossings), "{name}");
+            assert!(auto.strands == off.strands, "{name}: drawn as levels off");
+        }
+    }
+}
+
+/// Floor 0 crowded, a 6 by 6 grid of towers with 150 relations among them picked by a
+/// fixed seed; floor 1 quiet, two towers and one relation.
+fn busy_and_quiet() -> (HashMap<ProcessId, Endpoint>, Vec<Relation>) {
+    let id = |pid| ProcessId {
+        pid,
+        start_ticks: u64::from(pid),
+    };
+    let end = |x: f32, z: f32, floor| Endpoint {
+        at: Vec3::new(x, 0.0, z),
+        floor,
+        half: 1.4,
+        top: 8.3,
+        category: 0,
+    };
+    let mut ends = HashMap::new();
+    for i in 0..6u32 {
+        for j in 0..6u32 {
+            ends.insert(
+                id(1 + i * 6 + j),
+                end(i as f32 * CELL_X, j as f32 * CELL_Z, 0),
+            );
+        }
+    }
+    ends.insert(id(100), end(0.0, 0.0, 1));
+    ends.insert(id(101), end(3.0 * CELL_X, 2.0 * CELL_Z, 1));
+    let mut state = 7u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state as u32
+    };
+    let mut relations: Vec<Relation> = (0..150)
+        .map(|_| Relation {
+            a: id(1 + next() % 36),
+            b: id(1 + next() % 36),
+            kind: Kind::ALL[next() as usize % Kind::ALL.len()],
+            candidate: false,
+        })
+        .collect();
+    relations.push(Relation {
+        a: id(100),
+        b: id(101),
+        kind: Kind::Unix,
+        candidate: false,
+    });
+    (ends, relations)
+}
+
+const CELL_X: f32 = procscape_layout::CELL.x;
+const CELL_Z: f32 = procscape_layout::CELL.y;
+
+#[test]
+fn should_take_levels_only_on_a_busy_floor_with_levels_auto() {
+    let (ends, relations) = busy_and_quiet();
+    let style = |levels| routes::Style {
+        levels,
+        ..routes::Style::default()
+    };
+    let auto = routes::route(&ends, &relations, style(Levels::Auto));
+    let mode = |floor| {
+        auto.floors
+            .iter()
+            .find(|t| t.floor == floor)
+            .map(|t| t.busy)
+    };
+    assert_eq!(
+        mode(0),
+        Some(true),
+        "the crowded floor is busy: {:?}",
+        auto.floors
+    );
+    assert_ne!(mode(1), Some(true), "the quiet floor is not");
+    assert!(auto.levels > 1, "the busy floor's buses take levels");
+    // The quiet floor's bus is drawn as with levels off: on the tray plane, its drop from
+    // the port vertical, with no ramp.
+    let off = routes::route(&ends, &relations, style(Levels::Off));
+    let quiet = |r: &routes::Routing| r.strands.iter().find(|s| s.relation == 150).cloned();
+    assert_eq!(quiet(&auto), quiet(&off));
+    // And the busy floor's crossings fall to what levels on draws there.
+    let on = routes::route(&ends, &relations, style(Levels::On));
+    assert!(
+        auto.crossings < off.crossings && auto.crossings <= on.crossings + 1,
+        "humps: auto {}, off {}, on {}",
+        auto.crossings,
+        off.crossings,
+        on.crossings
+    );
+}
+
+#[test]
+fn should_keep_a_busy_floor_busy_between_the_thresholds() {
+    let (ends, relations) = busy_and_quiet();
+    let style = routes::Style::default();
+    let first = routes::route(&ends, &relations, style);
+    let busy = first.busy();
+    assert!(busy.contains(&0));
+    // Routed again with the same floors remembered, it keeps its mode and its routing.
+    let again = routes::route_after(&ends, &relations, style, &busy);
+    assert_eq!(again.busy(), busy);
+    assert_eq!(again.strands, first.strands);
 }
 
 /// Every (strand, tower) where the strand's swept band reaches into the selection box of a
@@ -946,7 +1110,7 @@ fn should_print_box_hits() {
             eprintln!(
                 "BOXES {name} bundling {} levels {}: {} buses in another tower's box",
                 style.bundling,
-                style.levels,
+                style.levels.label(),
                 box_hits(&routing, &ends, &relations).len()
             );
         }
