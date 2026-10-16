@@ -616,6 +616,14 @@ fn should_pick_a_tower_over_a_bus_running_along_its_foot_that_the_ray_only_nears
 /// 1600 × 900 window, as the renderer would compute it, and the orbit marking it as the
 /// scene's camera.
 fn spawn_camera(app: &mut App) {
+    spawn_camera_at(
+        app,
+        Transform::from_xyz(0.0, 0.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
+    );
+}
+
+/// The camera of [`spawn_camera`], standing and looking as `at` says.
+fn spawn_camera_at(app: &mut App, at: Transform) {
     use bevy::camera::{
         CameraProjection, ComputedCameraValues, PerspectiveProjection, RenderTargetInfo,
     };
@@ -635,7 +643,6 @@ fn spawn_camera(app: &mut App) {
         },
         ..default()
     };
-    let at = Transform::from_xyz(0.0, 0.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y);
     app.world_mut().spawn((
         camera,
         at,
@@ -1184,4 +1191,58 @@ fn should_pick_a_filesystems_plate_before_the_disk_under_it() {
     );
     let beside = Ray3d::new(Vec3::new(1e4, -50.0, 0.0), Dir3::NEG_Y);
     assert_eq!(storage_at(beside, &laid.placed), None);
+}
+
+/// Clicks the middle of the view of a camera at `eye` looking at the root filesystem's
+/// plate on the demo stratum, with process 7 selected, and gives back what each slot holds.
+fn click_the_root_plate_from(eye: Vec3) -> (Option<Selection>, Option<StorageKey>) {
+    let (mut app, _) = selected_app();
+    stratum(&mut app);
+    let root = app
+        .world()
+        .resource::<DrawnStorage>()
+        .0
+        .find(StorageKey::Fs(crate::demo::ROOT))
+        .unwrap()
+        .top();
+    let up = if (eye - root).normalize().y.abs() > 0.99 {
+        Vec3::Z
+    } else {
+        Vec3::Y
+    };
+    spawn_camera_at(
+        &mut app,
+        Transform::from_translation(eye).looking_at(root, up),
+    );
+    app.world_mut()
+        .write_message(SelectRequest::At(Vec2::new(800.0, 450.0)));
+    app.update();
+    (
+        app.world().resource::<Selected>().0,
+        app.world().resource::<SelectedStorage>().0,
+    )
+}
+
+#[test]
+fn should_treat_a_click_on_empty_floor_over_the_stratum_as_empty_floor() {
+    // From above, the opaque floor hides the stratum: the click lands on empty floor,
+    // which closes every panel and selects nothing below it.
+    let (process, storage) = click_the_root_plate_from(Vec3::new(0.5, 120.0, 0.5));
+    assert_eq!(storage, None, "nothing hidden under the floor is selected");
+    assert_eq!(process, None, "empty floor closes the process's panel");
+}
+
+#[test]
+fn should_select_a_plate_clicked_from_below_the_floor() {
+    let (process, storage) = click_the_root_plate_from(Vec3::new(0.5, -20.0, 0.5));
+    assert_eq!(storage, Some(StorageKey::Fs(crate::demo::ROOT)));
+    assert!(process.is_some(), "the process's panel stands beside it");
+}
+
+#[test]
+fn should_select_a_plate_seen_from_above_past_the_floors_edge() {
+    // Far beyond the floor's edge and below its level's height, so the ray reaches the
+    // plate without crossing the floor.
+    let (_, storage) = click_the_root_plate_from(Vec3::new(0.0, 20.0, 600.0));
+    assert_eq!(storage, Some(StorageKey::Fs(crate::demo::ROOT)));
 }
