@@ -5,19 +5,22 @@
 #   sudo scripts/run [--no-build] [COLLECTOR ARGS...]           every user's processes
 #
 # Without sudo the collector runs as you and sees what you can see: it serves its default
-# socket in the background and the viewer from target/release connects to it; quitting the
-# viewer stops the collector.
+# socket in the background and the viewer connects to it; quitting the viewer stops the
+# collector.
 #
-# Under sudo the binaries are built as the invoking user, installed root-owned to
-# /usr/local/bin (a privileged collector runs only from a path the user cannot write, and
-# serves only an installed viewer), and the installed collector starts the installed viewer
-# as that user. --dev is refused there: the dev control socket would hand the privileged
-# view to any program of the user.
+# Under sudo the binaries are built as the invoking user into target/install, installed
+# root-owned to /usr/local/bin (a privileged collector runs only from a path the user cannot
+# write, and serves only an installed viewer), and the installed collector starts the
+# installed viewer as that user. --dev is refused there, and target/install only ever holds
+# builds without it. sudo strips the display variables unless told to keep them:
+#
+#   sudo --preserve-env=WAYLAND_DISPLAY,DISPLAY,XAUTHORITY scripts/run
 #
 # Remaining arguments go to the collector, e.g. --conceal or --interval 2.
 set -euo pipefail
+unset CDPATH
 
-repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+repo=$(dirname -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")")
 prefix=/usr/local/bin
 dev=0
 build=1
@@ -35,41 +38,50 @@ if [[ $EUID -eq 0 ]]; then
     user=${SUDO_USER:-}
     [[ -n $user && $user != root ]] || die "run this with sudo from your own account, so the viewer runs as you"
     ((dev == 0)) || die "--dev is refused with sudo: the dev socket would serve the privileged view to any program of $user"
+    out=$repo/target/install
     if ((build)); then
-        home=$(getent passwd "$user" | cut -d: -f6)
+        home=$(getent passwd "$user" | cut -d: -f6) || die "cannot find $user's home directory"
         cargo=$home/.cargo/bin/cargo
         [[ -x $cargo ]] || cargo=$(command -v cargo) || die "cargo not found for $user"
         echo "scripts/run: building as $user" >&2
         sudo -u "$user" -H -- env PATH="$(dirname -- "$cargo"):/usr/bin:/bin" \
-            "$cargo" build --release -q --manifest-path "$repo/Cargo.toml" \
+            "$cargo" build --release -q --manifest-path "$repo/Cargo.toml" --target-dir "$out" \
             -p procscape-collector -p procscape
     fi
     for bin in procscape-collector procscape; do
-        [[ -x $repo/target/release/$bin ]] || die "$repo/target/release/$bin is missing; run without --no-build"
+        [[ -x $out/release/$bin ]] || die "$out/release/$bin is missing; run without --no-build"
     done
     # The viewer is 0711, unreadable to the user, so the kernel starts it non-dumpable (README).
-    install -o root -g root -m 755 "$repo/target/release/procscape-collector" "$prefix/"
-    install -o root -g root -m 711 "$repo/target/release/procscape" "$prefix/"
+    install -o root -g root -m 755 "$out/release/procscape-collector" "$prefix/"
+    install -o root -g root -m 711 "$out/release/procscape" "$prefix/"
     echo "scripts/run: installed procscape-collector and procscape to $prefix" >&2
     [[ -n ${WAYLAND_DISPLAY:-}${DISPLAY:-} ]] ||
         echo "scripts/run: no WAYLAND_DISPLAY or DISPLAY reached sudo; if the viewer cannot open a window, run: sudo --preserve-env=WAYLAND_DISPLAY,DISPLAY,XAUTHORITY scripts/run" >&2
     exec "$prefix/procscape-collector" --viewer "$prefix/procscape" "$@"
 fi
 
+out=$repo/target
+features=()
+if ((dev)); then
+    out=$repo/target/dev-run
+    features=(--features procscape/dev)
+fi
 if ((build)); then
-    features=()
-    ((dev == 0)) || features=(--features procscape/dev)
-    cargo build --release -q --manifest-path "$repo/Cargo.toml" -p procscape-collector -p procscape "${features[@]}"
+    cargo build --release -q --manifest-path "$repo/Cargo.toml" --target-dir "$out" \
+        -p procscape-collector -p procscape "${features[@]}"
 fi
 
 socket=${PROCSCAPE_SOCKET:-${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is not set}/procscape/collector.sock}
-"$repo/target/release/procscape-collector" "$@" &
+# A socket left by an earlier run is replaced when the collector binds; wait for a new one.
+before=$(stat -c %i -- "$socket" 2>/dev/null || true)
+"$out/release/procscape-collector" "$@" &
 collector=$!
-trap 'kill "$collector" 2>/dev/null; wait "$collector" 2>/dev/null' EXIT
+trap 'rc=$?; kill "$collector" 2>/dev/null || true; wait "$collector" 2>/dev/null || true; exit "$rc"' EXIT
 for _ in $(seq 100); do
-    [[ -S $socket ]] && break
     kill -0 "$collector" 2>/dev/null || die "the collector exited before it listened"
+    now=$(stat -c %i -- "$socket" 2>/dev/null || true)
+    [[ -S $socket && $now != "$before" ]] && break
     sleep 0.1
 done
 [[ -S $socket ]] || die "the collector did not listen on $socket within 10 s"
-"$repo/target/release/procscape"
+"$out/release/procscape"

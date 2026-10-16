@@ -38,7 +38,7 @@ sudo install -m 711 target/release/procscape /usr/local/bin/procscape
 sudo --preserve-env=WAYLAND_DISPLAY,DISPLAY,XAUTHORITY procscape-collector --viewer /usr/local/bin/procscape
 ```
 
-`scripts/run` does this for you: run without sudo, it builds and runs both as you, seeing your own processes; run with `sudo scripts/run`, it builds as you, installs both root-owned to `/usr/local/bin`, and starts the installed collector with the installed viewer. Extra arguments go to the collector (`sudo scripts/run --conceal`).
+`scripts/run` does this for you. Run without sudo, it builds and runs both as you, seeing your own processes. Run as `sudo --preserve-env=WAYLAND_DISPLAY,DISPLAY,XAUTHORITY scripts/run`, it builds as you, installs both root-owned to `/usr/local/bin`, and starts the installed collector with the installed viewer. Extra arguments go to the collector (`scripts/run --conceal`).
 
 Mode `0711` keeps the binary unreadable to you, so the kernel starts the viewer non-dumpable from its first instruction. The collector must be installed the same way, root-owned outside your home, on a local filesystem.
 
