@@ -15,8 +15,9 @@
 //!   square whose leaving would split its cloud stays as an empty outline until
 //!   [`Book::rearrange`];
 //! - an endpoint keeps its vertex while it lives and for [`HOLD_SECONDS`] after;
-//! - a cloud's first square takes the first free cell over the ground's footprint, row by
-//!   row, with one empty cell between it and every other cloud.
+//! - a cloud's first square takes the free cell nearest the middle of the ground's
+//!   footprint, ring by ring outward and row by row within a ring, with one empty cell
+//!   between it and every other cloud, so the sky centres on the ground (ADR-304 decision 4).
 //!
 //! Clouds never move until [`Book::rearrange`], which lays them out again in key order, each
 //! square's endpoints in address order. The same sequence of updates always builds the same
@@ -45,8 +46,8 @@ pub const IDLE_SECONDS: f64 = 60.0;
 pub const HOLD_SECONDS: f64 = LINGER_SECONDS;
 /// Linux's default ephemeral port range (`ip_local_port_range`), as ADR-303 names it.
 pub const EPHEMERAL: std::ops::RangeInclusive<u16> = 32_768..=60_999;
-/// How far past the footprint a new cloud's first square is searched for, in cells.
-const SEARCH_RINGS: i32 = 64;
+/// How far from the footprint's middle a new cloud's first square is searched for, in cells.
+const SEARCH_RINGS: i32 = 512;
 
 /// What one cloud holds: a port, or every port in the ephemeral range.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -175,8 +176,8 @@ pub struct Book {
     clouds: BTreeMap<CloudKey, Cloud>,
     taken: HashMap<IVec2, CloudKey>,
     seats: BTreeMap<u32, Seat>,
-    /// The cells over the ground's footprint, lowest and highest.
-    area: (IVec2, IVec2),
+    /// The cell under the middle of the ground's footprint.
+    centre: IVec2,
 }
 
 /// The four neighbours of a cell, in the fixed order growth searches them.
@@ -250,10 +251,10 @@ impl Book {
         self.seats.get(&id)
     }
 
-    /// Sets the ground's footprint, from its lowest and highest tower centres, which new
-    /// clouds' first squares are searched over; standing clouds stay where they are.
+    /// Sets the ground's footprint, from its lowest and highest tower centres, whose middle
+    /// new clouds' first squares are searched around; standing clouds stay where they are.
     pub fn set_area(&mut self, lo: Vec2, hi: Vec2) {
-        self.area = (cell_at(lo), cell_at(hi));
+        self.centre = cell_at((lo + hi) * 0.5);
     }
 
     /// Takes the endpoint table as it stands at `now`: seats the endpoints new to it, starts
@@ -299,9 +300,9 @@ impl Book {
     /// in address order, dropping empty squares and endpoints whose hold has begun.
     pub fn rearrange(&mut self, live: &BTreeMap<u32, EndpointKey>, now: f64) {
         let since: HashMap<u32, f64> = self.seats.iter().map(|(id, s)| (*id, s.since)).collect();
-        let area = self.area;
+        let centre = self.centre;
         *self = Self {
-            area,
+            centre,
             ..Self::default()
         };
         self.update(live, now);
@@ -383,25 +384,24 @@ impl Book {
         })
     }
 
-    /// The first cell, row by row over the footprint and then ring by ring around it, with
-    /// one empty cell between it and every cloud.
+    /// The free cell nearest the footprint's middle, ring by ring outward and row by row
+    /// within a ring, with one empty cell between it and every cloud.
     fn first_cell(&self) -> IVec2 {
-        let (lo, hi) = self.area;
+        let c = self.centre;
         for ring in 0..SEARCH_RINGS {
-            let (lo, hi) = (lo - IVec2::splat(ring), hi + IVec2::splat(ring));
-            for z in lo.y..=hi.y {
-                for x in lo.x..=hi.x {
-                    let c = IVec2::new(x, z);
-                    let edge = x == lo.x || x == hi.x || z == lo.y || z == hi.y;
-                    if (ring == 0 || edge) && self.clear_around(c, None) {
-                        return c;
+            for z in c.y - ring..=c.y + ring {
+                for x in c.x - ring..=c.x + ring {
+                    let cell = IVec2::new(x, z);
+                    let edge = (x - c.x).abs() == ring || (z - c.y).abs() == ring;
+                    if edge && self.clear_around(cell, None) {
+                        return cell;
                     }
                 }
             }
         }
         // Past every ring: beyond the farthest cloud.
-        let far = self.taken.keys().map(|c| c.x).max().unwrap_or(hi.x);
-        IVec2::new(far + 2, lo.y)
+        let far = self.taken.keys().map(|k| k.x).max().unwrap_or(c.x);
+        IVec2::new(far + 2, c.y)
     }
 
     /// The cell a cloud grows into: the first free cell beside it, from its oldest square

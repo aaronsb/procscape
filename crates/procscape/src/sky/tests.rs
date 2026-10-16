@@ -142,6 +142,6 @@ fn should_lay_the_clouds_out_again_at_a_full_layout_only() {
     let sky = frames.app.world().resource::<DrawnSky>();
     assert_eq!(
         sky.clouds[0].squares[0].cell,
-        book::cell_at(Vec2::splat(100.0))
+        book::cell_at(Vec2::splat(150.0))
     );
 }

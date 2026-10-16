@@ -1,4 +1,4 @@
-//! A beam's form (ADR-304 decision 6 as PR #108's record amends it, ADR-305 §4): where its
+//! A beam's form (ADR-304 decision 6 as ADR-315 amends it, ADR-305 §4): where its
 //! riser stands in its cell, how wide its line is for its count, its path from the tower's +z face
 //! to the horizon, the collar it passes through, and the curve on to each endpoint.
 //!
@@ -13,7 +13,7 @@
 //! run along x lies at the spot's depth, 5.65 or 5.95 from the cell's centre, beyond the
 //! terminals of a narrow tower; in front of a wide tower a large end-piece reaches past it,
 //! and where the run passes over a taller end-piece the stub climbs in its slot, where no
-//! end-piece stands, to [`CLEAR`] over the row's tallest end-piece, as on main since PR #101.
+//! end-piece stands, to [`CLEAR`] over the row's tallest end-piece (ADR-315 decision 2).
 
 use bevy::prelude::*;
 

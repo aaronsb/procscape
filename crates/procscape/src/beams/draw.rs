@@ -1,4 +1,4 @@
-//! Drawing beams (ADR-305 §4, as PR #108's record draws it): each beam laid beside its
+//! Drawing beams (ADR-305 §4, as ADR-315 draws it): each beam laid beside its
 //! tower's terminal row and up to the held horizon, its fan curves on to the endpoints it
 //! reaches, all as retained gizmo lines in steel, and each collar as four steel bars.
 //!

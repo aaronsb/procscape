@@ -78,7 +78,7 @@ pub struct EndpointKey {
 impl EndpointKey {
     /// Its label, as the kernel reports it and nothing more (ADR-305 §4):
     /// `tcp 203.0.113.7:443`, `tcp [2001:db8::1]:443`, or for a client
-    /// `client 198.51.100.20 → tcp/22`.
+    /// `client 198.51.100.20 -> tcp/22`.
     #[must_use]
     pub fn label(&self) -> String {
         match (self.role, self.addr) {
@@ -89,7 +89,7 @@ impl EndpointKey {
                 format!("{} [{a}]:{}", self.transport.label(), self.port)
             }
             (Role::Client, addr) => {
-                format!("client {addr} → {}/{}", self.transport.label(), self.port)
+                format!("client {addr} -> {}/{}", self.transport.label(), self.port)
             }
         }
     }
@@ -192,7 +192,7 @@ mod tests {
             port: 22,
             ..key(Role::Client, v4(198, 51, 100, 20))
         };
-        assert_eq!(client.label(), "client 198.51.100.20 → tcp/22");
+        assert_eq!(client.label(), "client 198.51.100.20 -> tcp/22");
     }
 
     #[test]

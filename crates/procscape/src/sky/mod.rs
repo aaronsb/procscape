@@ -7,7 +7,7 @@
 //! port served here) a square cup, mouth up. Both are steel, since an endpoint has no
 //! category, and grow with their connections by ADR-303's doubling rule. Each is labelled
 //! with what the kernel printed and nothing more (`tcp 203.0.113.7:443`,
-//! `client 198.51.100.20 → tcp/22`), within 45 of the camera.
+//! `client 198.51.100.20 -> tcp/22`), within 45 of the camera.
 //!
 //! The clouds and their rules are the [`book`]'s; [`draw`] draws them. A cloud is laid flat
 //! on the deck at the held horizon's sky height, its filled squares at ADR-306's hull fill

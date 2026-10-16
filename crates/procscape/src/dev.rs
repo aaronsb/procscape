@@ -10,7 +10,7 @@
 //! | Request | Reply |
 //! |---|---|
 //! | `ping` | `{"ok":true}` |
-//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the last routing pass (relations given, routed, milliseconds, passes run), and what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds) |
+//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the last routing pass (relations given, routed, milliseconds, passes run), what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds), and the sky (the deck's height, endpoints drawn, and each cloud's key, squares and oldest square's centre) |
 //! | `wait <frames>` | sent once that many more frames have run |
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
@@ -460,6 +460,32 @@ fn drawing_json(r: &RouteStats, t: &TerminalStats) -> String {
     )
 }
 
+/// The sky as JSON: the deck's height, how many endpoints are drawn, and each cloud's key,
+/// squares and the centre of its oldest square, so a script can frame them.
+fn sky_json(sky: &DrawnSky) -> String {
+    let clouds: Vec<String> = sky
+        .clouds
+        .iter()
+        .map(|c| {
+            let at = c.anchor(sky.deck);
+            format!(
+                r#"{{"key":{},"squares":{},"at":[{},{},{}]}}"#,
+                json_string(&c.key.to_string()),
+                c.squares.len(),
+                at.x,
+                at.y,
+                at.z
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"deck":{},"endpoints":{},"clouds":[{}]}}"#,
+        sky.deck,
+        sky.endpoints.len(),
+        clouds.join(",")
+    )
+}
+
 /// The collector link's status as JSON.
 fn link_json(link: &Link) -> String {
     match link.status.lock().map(|s| s.clone()) {
@@ -709,9 +735,10 @@ fn handle_requests(
                     .single()
                     .map_or_else(|_| "null".to_owned(), camera_json);
                 let (link, drawing) = (link_json(&link), drawing_json(&routing, &terminals));
+                let sky = sky_json(&sky);
                 let (selected, bus) = selection_json(&selected, &selected_bus, &filter);
                 Some(format!(
-                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},"bus":{bus},{drawing}}}"#,
+                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},"bus":{bus},{drawing},"sky":{sky}}}"#,
                     std::process::id(),
                     frame.0,
                     towers.iter().count(),

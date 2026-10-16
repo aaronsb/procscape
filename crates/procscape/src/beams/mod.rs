@@ -1,4 +1,4 @@
-//! Beams (ADR-305 §4, ADR-304 decision 6 as PR #108's record amends it): a process's
+//! Beams (ADR-305 §4, ADR-304 decision 6 as ADR-315 amends it): a process's
 //! connections off the host drawn as one light steel line, rising from its tower through a
 //! collar at the horizon and fanning out from there in one curve per endpoint it reaches
 //! (ADR-202).

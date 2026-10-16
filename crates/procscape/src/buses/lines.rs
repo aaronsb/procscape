@@ -142,7 +142,7 @@ impl Polyline for BusLine {
     }
 }
 
-/// A line drawn at a width in pixels, such as a beam (PR #108's record): picked within the pixels'
+/// A line drawn at a width in pixels, such as a beam (ADR-315): picked within the pixels'
 /// reach alone.
 impl Polyline for &[Vec3] {
     fn points(&self) -> &[Vec3] {

@@ -17,9 +17,10 @@ fn table(entries: &[(u32, EndpointKey)]) -> BTreeMap<u32, EndpointKey> {
     entries.iter().copied().collect()
 }
 
+/// A book whose footprint's middle lies in cell (0, 0).
 fn book() -> Book {
     let mut book = Book::default();
-    book.set_area(Vec2::ZERO, Vec2::new(30.0, 30.0));
+    book.set_area(Vec2::splat(-2.0), Vec2::splat(6.0));
     book
 }
 
@@ -99,7 +100,7 @@ fn should_grow_at_the_edge_in_the_fixed_order_and_keep_clear_of_other_clouds() {
     assert_eq!(
         first,
         IVec2::ZERO,
-        "the lowest key takes the first free cell"
+        "the lowest key takes the footprint's middle"
     );
     // 443's first square keeps one empty cell from port 22's.
     assert!((web[0] - first).abs().max_element() >= 2, "{web:?}");
@@ -187,8 +188,7 @@ fn should_never_split_a_cloud_keeping_the_middle_square_as_an_outline() {
     );
 
     // Now keep the two ends of a chain and idle its middle: the middle stays as an outline.
-    let mut book = super::Book::default();
-    book.set_area(Vec2::ZERO, Vec2::new(30.0, 30.0));
+    let mut book = self::book();
     book.update(&table(&entries), 0.0);
     let ends = [entries[3], entries[1]]; // -x of A and +x of A, joined only through A
     book.update(&table(&ends), 1.0);
@@ -236,7 +236,7 @@ fn should_never_move_a_cloud_until_rearranged_and_build_the_same_shape_every_tim
     // 443's first square did not move when the other clouds came and went.
     let first = |b: &Book| cells(b, CloudKey::Port(443))[0];
     assert_eq!(first(&one[0]), first(&one[1]));
-    // Rearrange lays the clouds out again in key order, packed from the footprint's start.
+    // Rearrange lays the clouds out again in key order, from the footprint's middle.
     let mut book = one[1].clone();
     let live = table(&[(5, key(10, 0, 1, 1, 443)), (8, key(192, 0, 2, 1, 41_000))]);
     book.rearrange(&live, 50.0);

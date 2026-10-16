@@ -325,7 +325,7 @@ mod tests {
         assert_eq!(
             labels.map(|(_, text)| text),
             [
-                "sky · remote endpoints · not yet drawn",
+                "sky · remote endpoints",
                 "horizon · network interfaces · not yet drawn",
                 "ground · processes",
                 "machine · cores, memory, device nodes · not yet drawn",

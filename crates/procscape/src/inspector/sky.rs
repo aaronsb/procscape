@@ -170,7 +170,7 @@ mod tests {
         };
         let (rows, holders, notes) =
             endpoint_text(&e, 130.0, |p| (p.pid == 900).then(|| "sshd-session".into()));
-        assert_eq!(endpoint_title(&e), "client 198.51.100.20 → tcp/22");
+        assert_eq!(endpoint_title(&e), "client 198.51.100.20 -> tcp/22");
         assert!(rows.contains(&("Address", "198.51.100.20".to_owned())));
         assert!(rows.contains(&("Port reached", "tcp/22".to_owned())));
         assert!(rows.contains(&("First seen", "2 min ago".to_owned())));

@@ -39,7 +39,7 @@ pub const CATEGORIES: [Color; 13] = [
 pub const STEEL: Color = Color::srgb_u8(0x9a, 0xa6, 0xb2);
 
 /// A beam's line and fan: the sky's steel, as its collar, endpoints and clouds are (the
-/// off-host line record of PR #108).
+/// off-host lines' record, ADR-315).
 pub const BEAM: Color = STEEL;
 
 /// Slabs under stacked floors: a shade above the floor so they read against it.
