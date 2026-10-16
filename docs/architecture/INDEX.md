@@ -28,6 +28,7 @@ _Reading /proc, state, deltas, the collector's limits_
 | [ADR-200](./collector/ADR-200-relations-pair-sockets-pipes-and-shared-memory-by-kernel-object-and-travel-as-process-pairs.md) | Relations pair sockets, pipes and shared memory by kernel object and travel as process pairs | accepted |
 | [ADR-201](./collector/ADR-201-the-relations-scan-classifies-descriptors-by-link-text-pairs-only-what-is-unambiguous-and-bounds-every-step.md) | The relations scan classifies descriptors by link text, pairs only what is unambiguous, and bounds every step | proposed |
 | [ADR-202](./collector/ADR-202-relations-reach-remote-endpoints-and-held-device-nodes.md) | Relations reach remote endpoints and held device nodes | accepted |
+| [ADR-203](./collector/ADR-203-the-collector-sends-disks-filesystems-and-swap-and-counts-each-process-s-open-files-per-filesystem.md) | The collector sends disks, filesystems and swap, and counts each process's open files per filesystem | proposed |
 
 ## Viewer
 _Layout, rendering, interaction_
