@@ -1,19 +1,21 @@
 //! The beams to draw (ADR-305's common rules): each process with off-host connections has one,
-//! at its count in the last scan; one whose count falls to zero holds its last count for
-//! [`LINGER_SECONDS`], so a connection gone for one scan does not blink, and a process that
-//! exits takes its beam at once.
+//! at its count and endpoints in the last scan; one whose count falls to zero holds its last
+//! count and endpoints for [`LINGER_SECONDS`], so a connection gone for one scan does not
+//! blink, and a process that exits takes its beam at once.
 
 use std::collections::{BTreeMap, HashMap};
 
 use bevy::prelude::Resource;
-use procscape_protocol::{Ends, ProcessId};
+use procscape_protocol::{EndpointCount, Ends, ProcessId};
 
 use crate::terminals::LINGER_SECONDS;
 
-/// A beam kept for drawing: its count, and since when its process has had none off the host.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A beam kept for drawing: its count, the endpoints it reaches, and since when its process
+/// has had none off the host.
+#[derive(Clone, Debug, PartialEq)]
 struct Held {
     count: u32,
+    endpoints: Vec<EndpointCount>,
     emptied: Option<f64>,
 }
 
@@ -26,7 +28,8 @@ pub struct Rising {
 
 impl Rising {
     /// Takes the current ends at time `now`: a process with off-host connections takes its
-    /// count; one without starts its linger. Whether any count drawn changed.
+    /// count and endpoints; one without starts its linger. Whether any count or endpoint
+    /// drawn changed.
     pub fn update(&mut self, ends: &HashMap<ProcessId, Ends>, now: f64) -> bool {
         let mut changed = false;
         for (&id, e) in ends {
@@ -35,9 +38,13 @@ impl Rising {
             }
             let next = Held {
                 count: e.off_host,
+                endpoints: e.endpoints.clone(),
                 emptied: None,
             };
-            changed |= self.held.get(&id).map(|h| h.count) != Some(next.count);
+            changed |= self
+                .held
+                .get(&id)
+                .is_none_or(|h| (h.count, &h.endpoints) != (next.count, &next.endpoints));
             self.held.insert(id, next);
         }
         for (id, held) in &mut self.held {
@@ -74,5 +81,11 @@ impl Rising {
     /// Each beam to draw and its count, by process.
     pub fn shown(&self) -> impl Iterator<Item = (ProcessId, u32)> + '_ {
         self.held.iter().map(|(id, h)| (*id, h.count))
+    }
+
+    /// The endpoints `id`'s beam reaches, as last counted.
+    #[must_use]
+    pub fn endpoints(&self, id: ProcessId) -> &[EndpointCount] {
+        self.held.get(&id).map_or(&[], |h| &h.endpoints)
     }
 }

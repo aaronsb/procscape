@@ -37,11 +37,11 @@ pub const NOT_DRAWN: &str = "not yet drawn";
 /// Text size of the note under the legend's Strata rows.
 const NOTE_FONT: f32 = 10.0;
 
-/// Whether the viewer draws a stratum's objects yet. Only the ground's are drawn; each
-/// object family that is built turns its stratum on (ADR-308).
+/// Whether the viewer draws a stratum's objects yet: the ground's, and the sky's endpoints
+/// and clouds (ADR-305 §4); each object family that is built turns its stratum on (ADR-308).
 #[must_use]
 pub fn drawn(stratum: Stratum) -> bool {
-    stratum == Stratum::Ground
+    matches!(stratum, Stratum::Ground | Stratum::Sky)
 }
 
 /// A stratum's label, on one line so the strata's labels stack close: its name, what it

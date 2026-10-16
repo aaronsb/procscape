@@ -123,6 +123,37 @@ pub struct Hit {
     pub on_band: bool,
 }
 
+/// A polyline picking can test: its points as drawn and its half width in the world at each,
+/// zero for a line drawn at a width in pixels.
+pub trait Polyline {
+    /// Its points as drawn.
+    fn points(&self) -> &[Vec3];
+    /// Its half width in the world at point `k`.
+    fn half_width(&self, k: usize) -> f32;
+}
+
+impl Polyline for BusLine {
+    fn points(&self) -> &[Vec3] {
+        &self.drawn
+    }
+
+    fn half_width(&self, k: usize) -> f32 {
+        self.half_widths[k]
+    }
+}
+
+/// A line drawn at a width in pixels, such as a beam (PR #108's record): picked within the pixels'
+/// reach alone.
+impl Polyline for &[Vec3] {
+    fn points(&self) -> &[Vec3] {
+        self
+    }
+
+    fn half_width(&self, _: usize) -> f32 {
+        0.0
+    }
+}
+
 /// The bus `ray` picks, in two tiers. A ray that passes within a band's half width of its
 /// centreline meets the band, and of the bands it meets the nearest wins, so a bus hopping
 /// over another is picked over the one under it, and of buses sharing a trunk the first.
@@ -130,16 +161,16 @@ pub struct Hit {
 /// band, `per_px` being how far a pixel reaches at unit distance from the camera, the band
 /// the ray passes most squarely over wins, the nearer on a tie.
 #[must_use]
-pub fn hit(ray: Ray3d, per_px: f32, lines: &[BusLine]) -> Option<Hit> {
+pub fn hit<L: Polyline>(ray: Ray3d, per_px: f32, lines: &[L]) -> Option<Hit> {
     let mut met: Option<Hit> = None;
     let mut near: Option<(f32, Hit)> = None;
     for (i, line) in lines.iter().enumerate() {
-        for (k, w) in line.drawn.windows(2).enumerate() {
+        for (k, w) in line.points().windows(2).enumerate() {
             let (at, depth) = approach(ray, w[0], w[1]);
             if depth <= 0.0 {
                 continue;
             }
-            let half = line.half_widths[k].max(line.half_widths[k + 1]);
+            let half = line.half_width(k).max(line.half_width(k + 1));
             let off = at.distance(ray.get_point(depth));
             if off <= half {
                 if met.is_none_or(|m| depth < m.depth - 1e-4) {

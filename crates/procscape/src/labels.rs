@@ -1,14 +1,15 @@
 //! Labels (SPEC §8, §14): a process's name over its lid, `family ×N` over each hull, each
 //! terminal's ports or count over its end-piece (ADR-303), each beam's `off host ×N` over its
-//! collar (ADR-304 decision 10), and each stratum's name at the corner of the strata frame
-//! (ADR-308).
+//! collar (ADR-304 decision 10), each endpoint's protocol, address and port over it in the sky
+//! (ADR-305 §4), and each stratum's name at the corner of the strata frame (ADR-308).
 //!
 //! Labels are drawn in screen space with egui each frame. A process label fades out between
 //! 90 and 140 units from the camera; a tower inside a hull shows its label only within 45,
 //! since the hull's label names it. Hull labels reach farther, and stratum labels never fade,
 //! though one the floor hides from above, or too wide for the view, is not drawn. A terminal
 //! or a collar is labelled within 45 of the camera, and every terminal and the collar of the
-//! selected process at any distance. The selected tower's label is always drawn in full and
+//! selected process at any distance; an endpoint within 45, in steel, and the selected one at
+//! any distance. The selected tower's label is always drawn in full and
 //! placed first, then its terminals' and its collar's. Otherwise process and hull labels are
 //! placed before terminal and collar labels, and the
 //! strata frame's after every other, so the frame never displaces a label; among each, nearer
@@ -35,7 +36,8 @@ use crate::{
     inspector::{InspectorPass, Reserved},
     palette,
     scene::FloorBounds,
-    select::Selected,
+    select::{Selected, SelectedSky, SkyPick},
+    sky::DrawnSky,
     strata::{self, HeldHorizon},
     terminals::{DrawnTerminal, DrawnTerminals},
     towers::{Extent, Tower},
@@ -74,13 +76,15 @@ impl Plugin for LabelPlugin {
     fn build(&self, app: &mut App) {
         // Labels project the camera and towers as they will be drawn this frame, not as
         // they stood last frame, so they never trail an orbit or a glide.
-        app.configure_sets(
-            PostUpdate,
-            EguiPostUpdateSet::EndPass
-                .after(TransformSystems::Propagate)
-                .after(CameraUpdateSystems),
-        )
-        .add_systems(EguiPrimaryContextPass, draw.after(InspectorPass));
+        app.init_resource::<DrawnSky>()
+            .init_resource::<SelectedSky>()
+            .configure_sets(
+                PostUpdate,
+                EguiPostUpdateSet::EndPass
+                    .after(TransformSystems::Propagate)
+                    .after(CameraUpdateSystems),
+            )
+            .add_systems(EguiPrimaryContextPass, draw.after(InspectorPass));
     }
 }
 
@@ -248,7 +252,7 @@ struct Scratch {
     placed: Vec<usize>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one pass per label family
 fn draw(
     mut contexts: EguiContexts,
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
@@ -256,6 +260,7 @@ fn draw(
     hulls: Res<HullLabels>,
     terminals: Res<DrawnTerminals>,
     beams: Res<DrawnBeams>,
+    (sky, picked): (Res<DrawnSky>, Res<SelectedSky>),
     selected: Res<Selected>,
     reserved: Res<Reserved>,
     bounds: Res<FloorBounds>,
@@ -347,6 +352,12 @@ fn draw(
         if let Some((anchor, depth)) = terminal_label(top, eye, chosen) {
             let color = palette::CATEGORIES[category];
             consider(text, anchor, depth, color, 1.0, TERMINAL_FONT);
+        }
+    }
+    for e in &sky.endpoints {
+        let chosen = picked.0 == Some(SkyPick::Endpoint(e.id));
+        if let Some((anchor, depth)) = terminal_label(e.top(), eye, chosen) {
+            consider(&e.text, anchor, depth, palette::STEEL, 1.0, TERMINAL_FONT);
         }
     }
     let project = |p: Vec3| camera.world_to_viewport(view, p).ok();

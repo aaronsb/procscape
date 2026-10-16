@@ -16,7 +16,7 @@
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
 //! | `fly <x> <y> <z> <yaw> <pitch>`, `fly on` or `fly off` | enters fly mode at that pose or from the current view (as `F` does), or returns to orbit; fly pitch is look elevation, negative looking down (the opposite sense to `orbit`'s) |
 //! | `look <pid> [<distance>]` | points the camera at that process's tower, from 40 away by default |
-//! | `select <pid> [listening\|unpaired\|unplaced\|beam]`, `select bus <pid> <pid> [unix\|pipe\|inet\|shared]` or `select none` | selects that process's tower, its terminal of that class or its beam, or the bus between two processes tied at the middle of its route, opening its panel beside any other (ADR-309); or clears every selection; an error when no tower has that pid, no such terminal or beam is drawn or no such bus is routed |
+//! | `select <pid> [listening\|unpaired\|unplaced\|beam]`, `select bus <pid> <pid> [unix\|pipe\|inet\|shared]`, `select endpoint <id>`, `select cloud <port\|ephemeral>` or `select none` | selects that process's tower, its terminal of that class or its beam, the bus between two processes tied at the middle of its route, or an endpoint by its id in the table or a cloud by its key, opening its panel beside any other (ADR-309); or clears every selection; an error when no tower has that pid, no such terminal, beam, endpoint or cloud is drawn or no such bus is routed |
 //! | `click <x> <y>` | picks at that viewport point, in logical pixels, as a click there would, without a real click's egui and fly-mode checks |
 //! | `filter [<text>]` | narrows the bus panel's list to the buses whose text holds that text, ignoring case, or with none shows them all; a new bus selection clears it, so `wait` a frame after `select` or `click` first |
 //! | `rearrange` | asks the collector link for a fresh layout |
@@ -62,7 +62,8 @@ use crate::{
     link::{Link, LinkCommand, LinkStatus},
     peer::{Closer, DevGate},
     routes::Kind,
-    select::{SelectRequest, Selected, SelectedBus, bus_between},
+    select::{SelectRequest, Selected, SelectedBus, SkyPick, bus_between},
+    sky::{CloudKey, DrawnSky},
     terminals::{Class, DrawnTerminals, TerminalStats},
     towers::Tower,
 };
@@ -544,7 +545,8 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
     if verb == "select" {
         let usage = || {
             "usage: select <pid> [listening|unpaired|unplaced|beam] \
-             | select bus <pid> <pid> [unix|pipe|inet|shared] | select none"
+             | select bus <pid> <pid> [unix|pipe|inet|shared] \
+             | select endpoint <id> | select cloud <port|ephemeral> | select none"
                 .to_owned()
         };
         let words: Vec<&str> = args.split_whitespace().collect();
@@ -557,6 +559,12 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
         };
         return match words[..] {
             ["none"] => Ok(SelectRequest::Clear),
+            ["endpoint", id] => pid(id).map(|id| SelectRequest::Sky(SkyPick::Endpoint(id))),
+            ["cloud", "ephemeral"] => Ok(SelectRequest::Sky(SkyPick::Cloud(CloudKey::Ephemeral))),
+            ["cloud", port] => port
+                .parse::<u16>()
+                .map(|p| SelectRequest::Sky(SkyPick::Cloud(CloudKey::Port(p))))
+                .map_err(|_| usage()),
             ["bus", p, q] => Ok(SelectRequest::Bus(pid(p)?, pid(q)?, None)),
             ["bus", p, q, k] => Ok(SelectRequest::Bus(pid(p)?, pid(q)?, Some(kind(k)?))),
             [p] => pid(p).map(SelectRequest::Pid),
@@ -588,7 +596,7 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
 fn present(
     request: SelectRequest,
     towers: &Query<(&Tower, &Transform)>,
-    (drawn, beams): (&DrawnTerminals, &DrawnBeams),
+    (drawn, beams, sky): (&DrawnTerminals, &DrawnBeams, &DrawnSky),
     buses: &BusLines,
 ) -> Result<SelectRequest, String> {
     match request {
@@ -605,6 +613,12 @@ fn present(
         }
         SelectRequest::Bus(p, q, kind) if bus_between(&buses.0, p, q, kind).is_none() => {
             Err(format!("no bus routed between pids {p} and {q}"))
+        }
+        SelectRequest::Sky(SkyPick::Endpoint(id)) if sky.endpoint(id).is_none() => {
+            Err(format!("no endpoint {id} drawn"))
+        }
+        SelectRequest::Sky(SkyPick::Cloud(key)) if sky.cloud(key).is_none() => {
+            Err(format!("no cloud of {key} drawn"))
         }
         _ => Ok(request),
     }
@@ -655,6 +669,7 @@ type Drawing<'w> = (
     Res<'w, DrawnTerminals>,
     Res<'w, DrawnBeams>,
     Res<'w, BusLines>,
+    Res<'w, DrawnSky>,
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -674,7 +689,7 @@ fn handle_requests(
     mut select: MessageWriter<SelectRequest>,
     (selected, selected_bus, mut filter): (Res<Selected>, Res<SelectedBus>, ResMut<BusFilter>),
     mut buses: ResMut<BusStyle>,
-    (routing, terminals, drawn, beams, lines): Drawing,
+    (routing, terminals, drawn, beams, lines, sky): Drawing,
 ) {
     if requests.stop.load(Ordering::SeqCst) {
         waits.0.clear();
@@ -745,7 +760,7 @@ fn handle_requests(
             }),
             ("select" | "click", args) => Some(
                 match parse_select(verb, args)
-                    .and_then(|r| present(r, &towers, (&drawn, &beams), &lines))
+                    .and_then(|r| present(r, &towers, (&drawn, &beams, &sky), &lines))
                 {
                     Ok(request) => {
                         select.write(request);

@@ -38,6 +38,10 @@ pub const CATEGORIES: [Color; 13] = [
 /// (ADR-308).
 pub const STEEL: Color = Color::srgb_u8(0x9a, 0xa6, 0xb2);
 
+/// A beam's line and fan: the sky's steel, as its collar, endpoints and clouds are (the
+/// off-host line record of PR #108).
+pub const BEAM: Color = STEEL;
+
 /// Slabs under stacked floors: a shade above the floor so they read against it.
 pub const SLAB: Color = Color::srgb_u8(0x10, 0x26, 0x33);
 

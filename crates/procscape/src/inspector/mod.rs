@@ -5,9 +5,11 @@
 //! opens its process's panel, the details of SPEC §15; selecting a terminal opens that
 //! terminal's panel and selects its process (ADR-303 decision 8 as ADR-309 amends it), and
 //! selecting a beam opens its panel the same way (ADR-305 §4); selecting a bus opens the bus's
-//! panel ([`bus`]) beside it. The hairline's anchor is read every frame from the geometry as
+//! panel ([`bus`]) beside it; selecting an endpoint or a cloud opens its panel ([`sky`]) in a
+//! slot of its own. The hairline's anchor is read every frame from the geometry as
 //! drawn: the centre of the tower's lid, the top of the terminal's end-piece, the foot of the
-//! beam's riser, or the point on the bus's centreline where it was clicked. Each panel
+//! beam's riser, the point on the bus's centreline where it was clicked, the endpoint's
+//! vertex, or the centre of the cloud's oldest square. Each panel
 //! floats beside its anchor ([`place`]), in slot order, keeping off the panels placed before
 //! it; `I` or a panel's own button docks them all in one column at the window's top right, in
 //! slot order, where they keep their hairlines.
@@ -36,15 +38,17 @@ use crate::{
     palette,
     routes::BusKey,
     select::{
-        Focus, Panel, SelectRequest, Selected, SelectedBus, Selection, SelectionSettled, enter,
-        tower_box,
+        Focus, Panel, SelectRequest, Selected, SelectedBus, SelectedSky, Selection,
+        SelectionSettled, SkyPick, enter, tower_box,
     },
+    sky::{CloudKey, DrawnSky, SkyTable},
     terminals::{Class, DrawnTerminal, DrawnTerminals},
     towers::{Extent, Tower},
 };
 
 pub mod bus;
 mod place;
+pub mod sky;
 use place::{Side, Sight, Spot};
 
 /// The key that docks the panel at the window's side, or floats it again.
@@ -79,6 +83,9 @@ impl Plugin for InspectorPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Docked>()
             .init_resource::<Reserved>()
+            .init_resource::<DrawnSky>()
+            .init_resource::<SkyTable>()
+            .init_resource::<SelectedSky>()
             .init_resource::<BusFilter>()
             .init_resource::<BusPanelCache>()
             .add_systems(
@@ -130,6 +137,10 @@ pub enum Subject {
     Beam { count: u32 },
     /// The selected bus.
     Bus(BusKey),
+    /// The selected endpoint, by its id.
+    Endpoint(u32),
+    /// The selected cloud.
+    Cloud(CloudKey),
 }
 
 impl Subject {
@@ -141,6 +152,8 @@ impl Subject {
             Self::Terminal { .. } => 1,
             Self::Bus(_) => 2,
             Self::Beam { .. } => 3,
+            Self::Endpoint(_) => 4,
+            Self::Cloud(_) => 5,
         }
     }
 }
@@ -159,8 +172,19 @@ pub struct Inspected {
     /// for a terminal its end-piece with it, for a beam its stub and riser up to the collar
     /// with it, and for a bus its band around the anchor.
     pub bounds: (Vec3, Vec3),
-    /// The process's category, or the bus's.
+    /// The process's category, or the bus's; unused for the sky's objects, which are steel.
     pub category: usize,
+}
+
+impl Inspected {
+    /// The hairline's colour: the category's, or steel for what has none (ADR-304 decision 8).
+    #[must_use]
+    pub fn color(&self) -> Color {
+        match self.subject {
+            Subject::Endpoint(_) | Subject::Cloud(_) => palette::STEEL,
+            _ => palette::CATEGORIES[self.category],
+        }
+    }
 }
 
 /// The panel bus `line` opens, tied at `at`: its anchor the point of its centreline nearest
@@ -295,7 +319,9 @@ fn title(subject: Subject, name: &str, pid: u32) -> String {
     match subject {
         Subject::Terminal { class, .. } => format!("{} · {name} · {pid}", class.label()),
         Subject::Beam { .. } => format!("off host · {name} · {pid}"),
-        Subject::Process | Subject::Bus(_) => format!("{name} · {pid}"),
+        Subject::Process | Subject::Bus(_) | Subject::Endpoint(_) | Subject::Cloud(_) => {
+            format!("{name} · {pid}")
+        }
     }
 }
 
@@ -306,6 +332,7 @@ fn title(subject: Subject, name: &str, pid: u32) -> String {
 enum Tie {
     Object(Selection),
     Bus(u32),
+    Sky(SkyPick),
 }
 
 /// What the panel's body draws.
@@ -314,6 +341,8 @@ enum Body {
     Process(ProcessId, Option<Part>),
     /// The bus's panel, as [`BusPanelCache`] holds it.
     Bus,
+    /// An endpoint's or a cloud's panel.
+    Sky(SkyPick),
 }
 
 /// The open panel: what it shows, its title, its body, and what it is tied to.
@@ -342,7 +371,7 @@ fn opened_process(
     let part = match shown.subject {
         Subject::Terminal { class, count } => Some(Part::Terminal(class, count)),
         Subject::Beam { count } => Some(Part::Beam(count)),
-        Subject::Process | Subject::Bus(_) => None,
+        Subject::Process | Subject::Bus(_) | Subject::Endpoint(_) | Subject::Cloud(_) => None,
     };
     Some(Opened {
         title: title(shown.subject, name.as_str(), selection.id.pid),
@@ -404,12 +433,52 @@ fn cache_bus_panel(
     });
 }
 
+/// The selected endpoint's or cloud's panel, while it is drawn.
+fn opened_sky(pick: SkyPick, sky: &DrawnSky) -> Option<Opened> {
+    let (subject, anchor, bounds, title) = match pick {
+        SkyPick::Endpoint(id) => {
+            let e = sky.endpoint(id)?;
+            (
+                Subject::Endpoint(id),
+                e.vertex,
+                e.bounds(),
+                sky::endpoint_title(e),
+            )
+        }
+        SkyPick::Cloud(key) => {
+            let c = sky.cloud(key)?;
+            let anchor = c.anchor(sky.deck);
+            let (lo, hi) = c.squares.iter().fold((anchor, anchor), |(lo, hi), s| {
+                let o = s.cell.as_vec2() * crate::sky::book::SQUARE;
+                let far = o + Vec2::splat(crate::sky::book::SQUARE);
+                (
+                    lo.min(Vec3::new(o.x, sky.deck, o.y)),
+                    hi.max(Vec3::new(far.x, sky.deck, far.y)),
+                )
+            });
+            (Subject::Cloud(key), anchor, (lo, hi), sky::cloud_title(key))
+        }
+    };
+    Some(Opened {
+        shown: Inspected {
+            subject,
+            anchor,
+            bounds,
+            category: 0,
+        },
+        title,
+        body: Body::Sky(pick),
+        tie: Tie::Sky(pick),
+    })
+}
+
 /// The open panels, one for each slot that holds a selection, in [`Panel::ALL`]'s order.
 fn opened(
-    selected: &Selected,
+    (selected, picked): (&Selected, &SelectedSky),
     cache: &BusPanelCache,
     towers: &Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
     drawn: (&[DrawnTerminal], &[DrawnBeam]),
+    sky: &DrawnSky,
 ) -> Vec<(Panel, Opened)> {
     Panel::ALL
         .into_iter()
@@ -422,6 +491,7 @@ fn opened(
                     body: Body::Bus,
                     tie: *tie,
                 }),
+                Panel::Sky => picked.0.and_then(|pick| opened_sky(pick, sky)),
             }?;
             Some((panel, opened))
         })
@@ -445,7 +515,13 @@ fn clear_filter(
 #[allow(clippy::too_many_arguments)]
 fn show(
     mut contexts: EguiContexts,
-    (selected, cache): (Res<Selected>, Res<BusPanelCache>),
+    (selected, cache, picked, sky): (
+        Res<Selected>,
+        Res<BusPanelCache>,
+        Res<SelectedSky>,
+        Res<DrawnSky>,
+    ),
+    (time, table): (Res<Time>, Res<SkyTable>),
     (mut docked, mut reserved, mut filter): (ResMut<Docked>, ResMut<Reserved>, ResMut<BusFilter>),
     link: Res<Link>,
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
@@ -455,7 +531,13 @@ fn show(
     mut held: Local<HashMap<Panel, (Tie, Side)>>,
 ) -> Result {
     reserved.0.clear();
-    let opened = opened(&selected, &cache, &towers, (&terminals.0, &beams.0));
+    let opened = opened(
+        (&selected, &picked),
+        &cache,
+        &towers,
+        (&terminals.0, &beams.0),
+        &sky,
+    );
     held.retain(|panel, _| opened.iter().any(|(p, _)| p == panel));
     if opened.is_empty() {
         return Ok(());
@@ -517,12 +599,13 @@ fn show(
         };
         let mut carried = None;
         let (response, open, toggle) = window(ctx, frame, |ui| match &opened.body {
-            Body::Process(id, part) => details::contents(ui, &link, *id, *part),
+            Body::Process(id, part) => details::contents(ui, &link, *id, *part, &table),
             Body::Bus => {
                 if let Some((panel, ..)) = &cache.0 {
                     carried = bus::contents(ui, panel, &mut filter.0);
                 }
             }
+            Body::Sky(pick) => sky_body(ui, *pick, &sky, &towers, time.elapsed_secs_f64()),
         });
         if toggle {
             docked.0 = !docked.0;
@@ -546,10 +629,38 @@ fn show(
             on,
             sight.scaled(1.0 / zoom),
             hid,
-            color32(palette::CATEGORIES[shown.category], LEADER_ALPHA),
+            color32(shown.color(), LEADER_ALPHA),
         ));
     }
     Ok(())
+}
+
+/// An endpoint's or a cloud's panel body, at viewer time `now`.
+fn sky_body(
+    ui: &mut egui::Ui,
+    pick: SkyPick,
+    drawn: &DrawnSky,
+    towers: &Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
+    now: f64,
+) {
+    match pick {
+        SkyPick::Endpoint(id) => {
+            if let Some(e) = drawn.endpoint(id) {
+                let name = |p: ProcessId| {
+                    towers
+                        .iter()
+                        .find(|(t, ..)| t.id == p)
+                        .map(|(_, _, n, _)| n.as_str().to_owned())
+                };
+                sky::contents(ui, sky::endpoint_text(e, now, name), "Processes connected");
+            }
+        }
+        SkyPick::Cloud(key) => {
+            if let Some(c) = drawn.cloud(key) {
+                sky::contents(ui, sky::cloud_text(c), "Squares by address block");
+            }
+        }
+    }
 }
 
 /// What the floating panel stands beside in `viewport`: the anchor where it is seen, or the

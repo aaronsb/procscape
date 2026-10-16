@@ -502,8 +502,10 @@ pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCo
     let _ = tx.send(FeedEvent::Floors(placement.upper_floors()));
     let _ = tx.send(FeedEvent::Families(families));
     let relations = relations(&nodes);
-    let ends = ends(&nodes);
+    let mut ends = ends(&nodes);
+    let sky = sky(&nodes, &mut ends);
     let _ = tx.send(FeedEvent::Relations(relations.clone()));
+    let _ = tx.send(FeedEvent::Sky(sky));
     let _ = tx.send(FeedEvent::Ends(ends.clone()));
     let ends: HashMap<ProcessId, Ends> = ends.into_iter().collect();
 
@@ -539,7 +541,9 @@ pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCo
 }
 
 mod ends;
+mod sky;
 pub(crate) use ends::ends;
+use sky::sky;
 
 #[cfg(test)]
 mod tests {

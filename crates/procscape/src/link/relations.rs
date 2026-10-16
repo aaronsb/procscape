@@ -2,11 +2,12 @@
 //! is sent: every relation as a bus, only when what routing sees changes, and the ends when
 //! any change.
 
-use procscape_protocol::{Ends, ProcessId, Relation, RelationKind};
+use procscape_protocol::{Bridge, Endpoint, Ends, ProcessId, Relation, RelationKind};
 
 use super::Mirror;
 use crate::{
     routes::{self, Kind},
+    sky::SkyTable,
     towers::FeedEvent,
 };
 
@@ -41,6 +42,43 @@ impl Mirror {
         self.relations = relations.into_iter().map(|r| (r.key(), r)).collect();
         self.ends = ends.into_iter().filter(|(_, e)| !e.is_empty()).collect();
         self.ends_stale = true;
+    }
+
+    /// Takes a snapshot's endpoint table and bridges in place of the mirrored ones.
+    pub(super) fn take_sky(&mut self, endpoints: Vec<Endpoint>, bridges: Vec<Bridge>) {
+        self.sky = SkyTable::new(endpoints, bridges);
+        self.sky_stale = true;
+    }
+
+    /// Applies a delta's endpoints entered and ended and bridges changed and gone.
+    pub(super) fn apply_sky(
+        &mut self,
+        endpoints: Vec<Endpoint>,
+        ended: &[u32],
+        bridges: Vec<Bridge>,
+        bridges_ended: &[u32],
+    ) {
+        let sky = &mut self.sky;
+        self.sky_stale |= !endpoints.is_empty()
+            || !ended.is_empty()
+            || !bridges.is_empty()
+            || !bridges_ended.is_empty();
+        for id in ended {
+            sky.endpoints.remove(id);
+        }
+        sky.endpoints
+            .extend(endpoints.into_iter().map(|e| (e.id, e.key)));
+        sky.bridges.retain(|b| {
+            !bridges_ended.contains(&b.index) && !bridges.iter().any(|n| n.index == b.index)
+        });
+        sky.bridges.extend(bridges);
+        sky.bridges.sort_unstable_by_key(|b| b.index);
+    }
+
+    /// The endpoint table and bridges, when they changed since they were last sent; sent
+    /// before the ends that name them.
+    pub(super) fn sky_changed(&mut self) -> Option<FeedEvent> {
+        std::mem::take(&mut self.sky_stale).then(|| FeedEvent::Sky(self.sky.clone()))
     }
 
     /// The buses and the ends, each when it differs from what was last sent on this

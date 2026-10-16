@@ -1,26 +1,32 @@
 //! What a click lands on: a press that stays in place becomes a click, and the click's ray
-//! meets a tower, a terminal's end-piece, a beam or a bus.
+//! meets a tower, a terminal's end-piece, a beam, a bus, an endpoint or a cloud.
 //!
 //! Picking tests the pointer's ray against each tower's box: its footprint by its widest box,
 //! from its floor to the top of its lid as drawn ([`Extent`]), wherever it stands now, so a
 //! tower on an upper floor or mid-glide picks where it is drawn; against each terminal's
-//! end-piece as drawn ([`DrawnTerminal::bounds`]); against each beam's riser and collar
-//! ([`DrawnBeam::riser`], [`DrawnBeam::collar`]); and against each bus's centreline as drawn
-//! ([`lines::hit`]). A box around the camera is skipped: the tower it belongs to is not drawn
-//! from inside. The ray passes through the translucent slabs of upper floors.
+//! end-piece as drawn ([`DrawnTerminal::bounds`]); against each beam's collar
+//! ([`DrawnBeam::collar`]) and, as a bus is picked, its line and fan curves within a few
+//! pixels ([`lines::hit`]); against each bus's centreline as drawn; and in the sky against
+//! each endpoint's box ([`DrawnEndpoint::bounds`]) and each cloud square's place on the
+//! deck. A box around the camera is skipped: the tower it belongs to is not drawn from
+//! inside. The ray passes through the translucent slabs of upper floors.
 
 use bevy::prelude::*;
 use bevy_egui::input::EguiWantsInput;
 use procscape_protocol::ProcessId;
 
-use super::{BusSelection, Focus, SelectRequest, Selection};
+use super::{BusSelection, Focus, SelectRequest, Selection, SkyPick};
 use crate::{
     beams::DrawnBeam,
     buses::lines::{self, BusLine},
     camera::FlyCamera,
+    sky::{DrawnEndpoint, DrawnSky, book::SQUARE},
     terminals::{Class, DrawnTerminal},
     towers::Extent,
 };
+
+/// How thick a cloud square is taken to be for picking, about the deck.
+const DECK_PICK: f32 = 0.05;
 
 /// Farthest the pointer may stray from where it was pressed, in logical pixels, for the press
 /// to count as a click rather than a drag.
@@ -134,11 +140,15 @@ pub(super) enum Target {
     Object(Selection),
     /// A bus.
     Bus(BusSelection),
+    /// An endpoint or a cloud.
+    Sky(SkyPick),
 }
 
-/// What a click along `ray` selects: the tower, terminal end-piece, beam or bus it meets
-/// first, a pixel reaching `per_px` at unit distance. A terminal or a beam selects its
-/// process, with itself in focus.
+/// What a click along `ray` selects: the tower, terminal end-piece, beam, bus, endpoint or
+/// cloud it meets first, a pixel reaching `per_px` at unit distance. A terminal or a beam
+/// selects its process, with itself in focus. A beam's line, drawn a pixel or two wide, is
+/// met within a bus's pixel reach of it, and wins over a box only where it is nearer.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn target_at(
     ray: Ray3d,
     per_px: f32,
@@ -146,13 +156,17 @@ pub(super) fn target_at(
     terminals: &[DrawnTerminal],
     beams: &[DrawnBeam],
     buses: &[BusLine],
+    sky: &DrawnSky,
 ) -> Option<Target> {
     #[derive(Clone, Copy)]
     enum Hit {
         Tower(Entity, ProcessId),
         Terminal(ProcessId, Class),
         Beam(ProcessId),
+        Endpoint(u32),
+        Cloud(crate::sky::CloudKey),
     }
+    let deck = sky.deck;
     let boxes = towers
         .iter()
         .map(|&(root, id, ground, size)| {
@@ -163,23 +177,47 @@ pub(super) fn target_at(
             let (lo, hi) = t.bounds();
             (Hit::Terminal(t.id, t.class), lo, hi)
         }))
-        .chain(beams.iter().flat_map(|b| {
-            let ((lo, hi), (low, high)) = (b.riser(), b.collar());
-            [(Hit::Beam(b.id), lo, hi), (Hit::Beam(b.id), low, high)]
+        .chain(beams.iter().map(|b| {
+            let (lo, hi) = b.collar();
+            (Hit::Beam(b.id), lo, hi)
+        }))
+        .chain(sky.endpoints.iter().map(|e: &DrawnEndpoint| {
+            // Raised a hair below the deck, so from beneath it wins over its own square.
+            let (lo, hi) = e.bounds();
+            (Hit::Endpoint(e.id), lo - Vec3::Y * DECK_PICK * 2.0, hi)
+        }))
+        .chain(sky.clouds.iter().flat_map(|c| {
+            c.squares.iter().map(move |s| {
+                let o = s.cell.as_vec2() * SQUARE;
+                (
+                    Hit::Cloud(c.key),
+                    Vec3::new(o.x, deck - DECK_PICK, o.y),
+                    Vec3::new(o.x + SQUARE, deck + DECK_PICK, o.y + SQUARE),
+                )
+            })
         }));
     let object = pick(ray, boxes);
     let bus = lines::hit(ray, per_px, buses);
+    let owners: Vec<ProcessId> = beams
+        .iter()
+        .flat_map(|b| b.polylines().map(move |_| b.id))
+        .collect();
+    let paths: Vec<&[Vec3]> = beams.iter().flat_map(DrawnBeam::polylines).collect();
+    let line = lines::hit(ray, per_px, &paths);
+    let nearer_than_box = |depth: f32| object.is_none_or(|(t, _)| depth < t);
     // A band the ray meets wins if it is nearer than the box; a near miss beside a band
-    // only where the ray meets no box at all.
-    let nearer = |b: &lines::Hit| match object {
+    // only where the ray meets no box at all. A beam's line, all near miss, is met as a band.
+    let band = bus.filter(|b| match object {
         None => true,
         Some((t, _)) => b.on_band && b.depth < t,
-    };
-    if let Some(bus) = bus.filter(nearer) {
-        return Some(Target::Bus(BusSelection::clicked(
-            buses[bus.line].key,
-            bus.at,
-        )));
+    });
+    let line = line.filter(|l| nearer_than_box(l.depth));
+    match (band, line) {
+        (Some(b), l) if l.is_none_or(|l| b.depth <= l.depth) => {
+            return Some(Target::Bus(BusSelection::clicked(buses[b.line].key, b.at)));
+        }
+        (_, Some(l)) => return beam_selection(towers, owners[l.line]).map(Target::Object),
+        _ => {}
     }
     match object?.1 {
         Hit::Tower(root, id) => Some(Target::Object(Selection {
@@ -189,6 +227,8 @@ pub(super) fn target_at(
         })),
         Hit::Terminal(id, class) => terminal_selection(towers, id, class).map(Target::Object),
         Hit::Beam(id) => beam_selection(towers, id).map(Target::Object),
+        Hit::Endpoint(id) => Some(Target::Sky(SkyPick::Endpoint(id))),
+        Hit::Cloud(key) => Some(Target::Sky(SkyPick::Cloud(key))),
     }
 }
 

@@ -34,6 +34,7 @@ use crate::{
     hulls::Families,
     routes::Relation,
     scene::FloorBounds,
+    sky::SkyTable,
     slabs::UpperFloors,
     slots::Stack,
     terminals::SocketEnds,
@@ -83,6 +84,9 @@ pub enum FeedEvent {
     Relations(Vec<Relation>),
     /// Every process's ends that have something to say, whenever any changes.
     Ends(Vec<(ProcessId, Ends)>),
+    /// The endpoint table and the bridges, whenever either changes; sent before the ends
+    /// that name them (ADR-202).
+    Sky(SkyTable),
 }
 
 /// The channel a feed writes into.
@@ -202,6 +206,7 @@ pub struct TowerPlugin;
 impl Plugin for TowerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Towers>()
+            .init_resource::<SkyTable>()
             .add_message::<FullLayout>()
             .add_systems(Update, (apply_feed.in_set(FeedApplied), glide).chain());
     }
@@ -340,7 +345,7 @@ fn spawn_part(commands: &mut Commands, faceted: &Faceted, root: Entity, part: &P
         .id()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one arm per feed event
 fn apply_feed(
     mut commands: Commands,
     feed: Option<Res<Feed>>,
@@ -351,6 +356,7 @@ fn apply_feed(
     mut families: ResMut<Families>,
     mut relations: ResMut<Relations>,
     mut ends: ResMut<SocketEnds>,
+    mut sky: ResMut<SkyTable>,
     mut roots: Roots,
     mut boxes: Boxes,
     mut names: Query<&mut Name, With<Tower>>,
@@ -405,6 +411,10 @@ fn apply_feed(
             }
             Ok(FeedEvent::Ends(list)) => {
                 ends.set_if_neq(SocketEnds(list.into_iter().collect()));
+                continue;
+            }
+            Ok(FeedEvent::Sky(table)) => {
+                sky.set_if_neq(table);
                 continue;
             }
             Err(TryRecvError::Empty | TryRecvError::Disconnected) => return,

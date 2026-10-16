@@ -23,6 +23,7 @@ mod peer;
 mod routes;
 mod scene;
 mod select;
+mod sky;
 mod slabs;
 mod slots;
 mod strata;
@@ -176,8 +177,7 @@ fn main() -> AppExit {
             slabs::SlabPlugin,
             strata::StrataPlugin,
             buses::BusPlugin,
-            terminals::TerminalPlugin,
-            beams::BeamPlugin,
+            (terminals::TerminalPlugin, sky::SkyPlugin, beams::BeamPlugin),
             hulls::HullPlugin,
             bevy_egui::EguiPlugin::default(),
             legend::LegendPlugin,

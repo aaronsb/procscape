@@ -147,7 +147,8 @@ fn should_label_a_collar_with_its_count_as_a_terminal_is_labelled() {
             Vec3::new(0.0, 4.0, 5.65),
             Vec3::new(0.0, 54.15, 5.65),
         ],
-        size: Vec2::new(0.6, 0.2),
+        width_px: 3.0,
+        fans: Vec::new(),
     };
     assert_eq!(beam.text, "off host ×37");
     let eye = Vec3::new(44.0, 54.45, 5.65);

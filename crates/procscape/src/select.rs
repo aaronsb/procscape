@@ -1,13 +1,16 @@
-//! Selecting a tower, a terminal, a beam or a bus (SPEC §15, ADR-309, ADR-311).
+//! Selecting a tower, a terminal, a beam, a bus, an endpoint or a cloud (SPEC §15, ADR-309,
+//! ADR-311, ADR-307 decision 1).
 //!
 //! A left click whose pointer stays within 5 pixels of where it was pressed selects the
 //! nearest tower, terminal end-piece, beam or bus under the pointer ([`pick`]); a drag orbits
 //! instead. A terminal or a beam selects its process with itself in [`Focus`], so its own
 //! panel opens (ADR-309). A bus is selected in a slot of its own ([`SelectedBus`], [`bus`]), at the
-//! point on its centreline the click was nearest, where its panel's hairline ends. Each
+//! point on its centreline the click was nearest, where its panel's hairline ends. An endpoint
+//! or a cloud is selected in the sky's slot ([`SelectedSky`]). Each
 //! [`Panel`] keeps its own selection, so the process's and the bus's panels stand open
 //! together (ADR-311, which amends ADR-309's one panel at a time). A click on empty floor
-//! clears every slot; `Esc` while orbiting closes one, the bus's before the process's; a
+//! clears every slot; `Esc` while orbiting closes one, the sky's, then the bus's, then the
+//! process's; a
 //! panel's close button closes its own. The selected process exiting, or the selected bus's
 //! stretch no longer being routed, clears its slot. A press is dropped on any frame the
 //! camera flies or the pointer is over an egui area, so a click never reaches the scene
@@ -33,6 +36,7 @@ use crate::{
     camera::{CameraControl, OrbitCamera, keyboard_free, not_flying},
     palette,
     routes::{BusKey, Kind},
+    sky::{CloudKey, DrawnSky},
     terminals::{Class, DrawnTerminal, DrawnTerminals},
     towers::{Extent, FeedApplied, Tower},
 };
@@ -89,14 +93,29 @@ pub enum Panel {
     Process,
     /// The selected bus ([`SelectedBus`]).
     Bus,
+    /// The selected endpoint or cloud ([`SelectedSky`]).
+    Sky,
 }
 
 impl Panel {
     /// Every slot, in the order their panels are placed and docked.
-    pub const ALL: [Self; 2] = [Self::Process, Self::Bus];
+    pub const ALL: [Self; 3] = [Self::Process, Self::Bus, Self::Sky];
     /// Every slot, in the order `Esc` closes them.
-    const ESCAPE: [Self; 2] = [Self::Bus, Self::Process];
+    const ESCAPE: [Self; 3] = [Self::Sky, Self::Bus, Self::Process];
 }
+
+/// What of the sky is selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkyPick {
+    /// An endpoint, by its id in the table.
+    Endpoint(u32),
+    /// A cloud, by its key.
+    Cloud(CloudKey),
+}
+
+/// The selected endpoint or cloud.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectedSky(pub Option<SkyPick>);
 
 /// A change to the selection.
 #[derive(Message, Debug, Clone, Copy, PartialEq)]
@@ -119,6 +138,9 @@ pub enum SelectRequest {
     /// routed.
     #[cfg_attr(not(feature = "dev"), allow(dead_code))] // only the dev socket selects by PID
     Bus(u32, u32, Option<Kind>),
+    /// Select this endpoint or cloud; nothing changes when it is not drawn.
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))] // only the dev socket selects by id
+    Sky(SkyPick),
     /// Select this bus where the selected bus is tied, as a trunk's list in the bus's panel
     /// does: the buses a trunk carries share its centreline there. Nothing changes when no
     /// bus is selected or this one is not routed.
@@ -149,6 +171,8 @@ impl Plugin for SelectPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Selected>()
             .init_resource::<SelectedBus>()
+            .init_resource::<SelectedSky>()
+            .init_resource::<DrawnSky>()
             .init_resource::<HeldBuses>()
             .init_resource::<DrawnTerminals>()
             .init_resource::<DrawnBeams>()
@@ -178,6 +202,7 @@ impl Plugin for SelectPlugin {
                     highlight::highlight.run_if(
                         resource_changed::<SelectedBus>.or_else(resource_changed::<BusLines>),
                     ),
+                    forget_sky.run_if(resource_changed::<DrawnSky>),
                 )
                     .chain()
                     .after(BusesRouted)
@@ -197,15 +222,15 @@ fn clear_on_escape(keys: Res<ButtonInput<KeyCode>>, mut requests: MessageWriter<
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one arm per request
 fn apply_requests(
     mut requests: MessageReader<SelectRequest>,
     mut selected: ResMut<Selected>,
     mut selected_bus: ResMut<SelectedBus>,
+    mut selected_sky: ResMut<SelectedSky>,
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
     towers: Query<(Entity, &Tower, &Extent, &GlobalTransform)>,
-    terminals: Res<DrawnTerminals>,
-    beams: Res<DrawnBeams>,
+    (terminals, beams, sky): (Res<DrawnTerminals>, Res<DrawnBeams>, Res<DrawnSky>),
     buses: Res<BusLines>,
     mut clicks: Local<u32>,
     mut held: ResMut<HeldBuses>,
@@ -226,7 +251,16 @@ fn apply_requests(
                     continue;
                 };
                 let per_px = pixel_reach(camera, view, at, ray);
-                match target_at(ray, per_px, &standing(), &terminals.0, &beams.0, &buses.0) {
+                let found = target_at(
+                    ray,
+                    per_px,
+                    &standing(),
+                    &terminals.0,
+                    &beams.0,
+                    &buses.0,
+                    &sky,
+                );
+                match found {
                     Some(Target::Bus(bus)) => {
                         *clicks = clicks.wrapping_add(1);
                         Some(Target::Bus(BusSelection {
@@ -276,12 +310,22 @@ fn apply_requests(
                     ..current
                 }))
             }
+            SelectRequest::Sky(pick) => {
+                let drawn = match pick {
+                    SkyPick::Endpoint(id) => sky.endpoint(id).is_some(),
+                    SkyPick::Cloud(key) => sky.cloud(key).is_some(),
+                };
+                if !drawn {
+                    continue;
+                }
+                Some(Target::Sky(pick))
+            }
             SelectRequest::Close(panel) => {
-                close(panel, &mut selected, &mut selected_bus);
+                close(panel, &mut selected, &mut selected_bus, &mut selected_sky);
                 continue;
             }
             SelectRequest::Escape => {
-                escape(&mut selected, &mut selected_bus);
+                escape(&mut selected, &mut selected_bus, &mut selected_sky);
                 continue;
             }
             SelectRequest::Clear => None,
@@ -296,9 +340,12 @@ fn apply_requests(
                 held.set_if_neq(HeldBuses::of(Some(b), &buses));
                 selected_bus.set_if_neq(SelectedBus(Some(b)));
             }
+            Some(Target::Sky(pick)) => {
+                selected_sky.set_if_neq(SelectedSky(Some(pick)));
+            }
             None => {
                 for panel in Panel::ALL {
-                    close(panel, &mut selected, &mut selected_bus);
+                    close(panel, &mut selected, &mut selected_bus, &mut selected_sky);
                 }
             }
         }
@@ -328,25 +375,50 @@ fn part_selection(
     }
 }
 
+/// Clears the sky's slot once its endpoint or cloud is no longer drawn.
+fn forget_sky(sky: Res<DrawnSky>, mut picked: ResMut<SelectedSky>) {
+    let gone = match picked.0 {
+        Some(SkyPick::Endpoint(id)) => sky.endpoint(id).is_none(),
+        Some(SkyPick::Cloud(key)) => sky.cloud(key).is_none(),
+        None => false,
+    };
+    if gone {
+        picked.0 = None;
+    }
+}
+
 /// Closes the first open panel in `Esc`'s order.
-fn escape(selected: &mut ResMut<Selected>, bus: &mut ResMut<SelectedBus>) {
+fn escape(
+    selected: &mut ResMut<Selected>,
+    bus: &mut ResMut<SelectedBus>,
+    sky: &mut ResMut<SelectedSky>,
+) {
     let open = |panel: &Panel| match panel {
         Panel::Process => selected.0.is_some(),
         Panel::Bus => bus.0.is_some(),
+        Panel::Sky => sky.0.is_some(),
     };
     if let Some(panel) = Panel::ESCAPE.into_iter().find(open) {
-        close(panel, selected, bus);
+        close(panel, selected, bus, sky);
     }
 }
 
 /// Clears `panel`'s slot.
-fn close(panel: Panel, selected: &mut ResMut<Selected>, bus: &mut ResMut<SelectedBus>) {
+fn close(
+    panel: Panel,
+    selected: &mut ResMut<Selected>,
+    bus: &mut ResMut<SelectedBus>,
+    sky: &mut ResMut<SelectedSky>,
+) {
     match panel {
         Panel::Process => {
             selected.set_if_neq(Selected(None));
         }
         Panel::Bus => {
             bus.set_if_neq(SelectedBus(None));
+        }
+        Panel::Sky => {
+            sky.set_if_neq(SelectedSky(None));
         }
     }
 }

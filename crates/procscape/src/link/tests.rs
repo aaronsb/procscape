@@ -250,9 +250,9 @@ fn should_resend_families_and_restyle_their_members_only_after_membership_change
 }
 
 #[test]
-fn should_accept_protocol_4_and_refuse_3() {
-    assert!(check_version(4).is_ok());
-    assert!(check_version(3).is_err());
+fn should_accept_protocol_5_and_refuse_4() {
+    assert!(check_version(5).is_ok());
+    assert!(check_version(4).is_err());
 }
 
 fn relation(a: u32, b: u32, kind: RelationKind, count: u32, candidate: bool) -> Relation {

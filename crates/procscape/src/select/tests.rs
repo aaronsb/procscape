@@ -2,6 +2,7 @@
 
 use super::*;
 use super::{bus::*, pick::*};
+use crate::sky::DrawnSky;
 use crate::{buses::lines::BusLine, camera::FlyCamera, terminals::DrawnTerminal};
 use bevy_egui::input::EguiWantsInput;
 use procscape_layout::{Point, Spot};
@@ -116,7 +117,15 @@ fn should_select_a_terminals_process_with_the_terminal_in_focus() {
     // Low from the front: through the end-piece, then the tower's +z face behind it.
     let through = down_from(Vec3::new(0.0, 3.0, 20.0), Vec3::new(0.0, 0.4, 2.6));
     assert_eq!(
-        target_at(through, 1e-3, &towers, &terminals, &[], &[]),
+        target_at(
+            through,
+            1e-3,
+            &towers,
+            &terminals,
+            &[],
+            &[],
+            &DrawnSky::default()
+        ),
         Some(Target::Object(Selection {
             id,
             root,
@@ -126,7 +135,15 @@ fn should_select_a_terminals_process_with_the_terminal_in_focus() {
     // Over the end-piece's top at 0.8: the tower's face at mid-height.
     let over = down_from(Vec3::new(0.0, 3.0, 20.0), Vec3::new(0.0, 5.0, 0.0));
     assert_eq!(
-        target_at(over, 1e-3, &towers, &terminals, &[], &[]),
+        target_at(
+            over,
+            1e-3,
+            &towers,
+            &terminals,
+            &[],
+            &[],
+            &DrawnSky::default()
+        ),
         Some(Target::Object(Selection {
             id,
             root,
@@ -134,7 +151,15 @@ fn should_select_a_terminals_process_with_the_terminal_in_focus() {
         }))
     );
     assert_eq!(
-        target_at(through, 1e-3, &[], &terminals, &[], &[]),
+        target_at(
+            through,
+            1e-3,
+            &[],
+            &terminals,
+            &[],
+            &[],
+            &DrawnSky::default()
+        ),
         None,
         "a terminal whose tower is gone selects nothing"
     );
@@ -181,7 +206,8 @@ fn beam(id: ProcessId) -> crate::beams::DrawnBeam {
             Vec3::new(-4.4, 4.0, 5.65),
             Vec3::new(-4.4, 54.15, 5.65),
         ],
-        size: Vec2::new(0.525, 0.175),
+        width_px: 2.625,
+        fans: Vec::new(),
     }
 }
 
@@ -201,15 +227,26 @@ fn should_select_a_beams_process_with_the_beam_in_focus_by_its_riser_or_its_coll
     }));
     // From the front, through the riser halfway up.
     let riser = down_from(Vec3::new(-4.4, 30.0, 40.0), Vec3::new(-4.4, 30.0, 5.65));
-    assert_eq!(target_at(riser, 1e-3, &towers, &[], &beams, &[]), selection);
+    assert_eq!(
+        target_at(riser, 1e-3, &towers, &[], &beams, &[], &DrawnSky::default()),
+        selection
+    );
     // From above, onto the collar beside the riser.
     let collar = down_from(Vec3::new(-3.9, 80.0, 5.65), Vec3::new(-3.9, 54.0, 5.65));
     assert_eq!(
-        target_at(collar, 1e-3, &towers, &[], &beams, &[]),
+        target_at(
+            collar,
+            1e-3,
+            &towers,
+            &[],
+            &beams,
+            &[],
+            &DrawnSky::default()
+        ),
         selection
     );
     assert_eq!(
-        target_at(riser, 1e-3, &[], &[], &beams, &[]),
+        target_at(riser, 1e-3, &[], &[], &beams, &[], &DrawnSky::default()),
         None,
         "a beam whose tower is gone selects nothing"
     );
@@ -532,7 +569,9 @@ fn should_pick_whichever_of_a_bus_and_a_tower_the_ray_meets_first() {
     let root = Entity::from_bits(42);
     let behind = [(root, pid(7), Vec3::new(0.0, 0.0, -3.0), size(2.0, 8.0))];
     let lines = [bus(7, 8, 0.15, 0.0)];
-    let Some(Target::Bus(picked)) = target_at(ray, 1e-3, &behind, &[], &[], &lines) else {
+    let Some(Target::Bus(picked)) =
+        target_at(ray, 1e-3, &behind, &[], &[], &lines, &DrawnSky::default())
+    else {
         panic!("the bus stands before the tower");
     };
     assert_eq!(picked.key, lines[0].key);
@@ -543,7 +582,7 @@ fn should_pick_whichever_of_a_bus_and_a_tower_the_ray_meets_first() {
     );
     let before = [(root, pid(7), Vec3::new(0.0, 0.0, 6.0), size(2.0, 8.0))];
     assert_eq!(
-        target_at(ray, 1e-3, &before, &[], &[], &lines),
+        target_at(ray, 1e-3, &before, &[], &[], &lines, &DrawnSky::default()),
         Some(Target::Object(Selection {
             id: pid(7),
             root,
@@ -569,7 +608,15 @@ fn should_pick_the_bus_that_hops_over_another_where_the_ray_meets_both() {
     // Straight down onto the crossing, a little off the hopping bus's centreline and dead on
     // the floor bus's: both bands are under the ray, and the hop is the one seen.
     let ray = down_from(Vec3::new(0.05, 20.0, 0.0), Vec3::new(0.05, 0.0, 0.0));
-    let Some(Target::Bus(picked)) = target_at(ray, 1e-3, &[], &[], &[], &[under, over]) else {
+    let Some(Target::Bus(picked)) = target_at(
+        ray,
+        1e-3,
+        &[],
+        &[],
+        &[],
+        &[under, over],
+        &DrawnSky::default(),
+    ) else {
         panic!("a bus under the ray");
     };
     assert_eq!(picked.key.b, pid(9), "the band on top");
@@ -585,7 +632,15 @@ fn should_pick_a_tower_over_a_bus_running_along_its_foot_that_the_ray_only_nears
     // the ray, which at 5 px of 4 milliradians passes within reach of it.
     let ray = down_from(Vec3::new(20.0, 2.0, 0.0), Vec3::new(1.0, 0.6, 0.0));
     assert_eq!(
-        target_at(ray, 4e-3, &tower, &[], &[], std::slice::from_ref(&foot)),
+        target_at(
+            ray,
+            4e-3,
+            &tower,
+            &[],
+            &[],
+            std::slice::from_ref(&foot),
+            &DrawnSky::default()
+        ),
         Some(Target::Object(Selection {
             id: pid(7),
             root,
@@ -595,7 +650,7 @@ fn should_pick_a_tower_over_a_bus_running_along_its_foot_that_the_ray_only_nears
     );
     // With no tower there, the near miss picks the bus.
     assert!(matches!(
-        target_at(ray, 4e-3, &[], &[], &[], &[foot]),
+        target_at(ray, 4e-3, &[], &[], &[], &[foot], &DrawnSky::default()),
         Some(Target::Bus(_))
     ));
 }

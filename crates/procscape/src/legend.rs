@@ -192,19 +192,21 @@ pub(crate) fn terminal_row(ui: &mut egui::Ui, class: Class) {
     });
 }
 
-/// Paints a beam's icon in `rect` as it is seen from the default view: an upright band in the
-/// network kind's dots, through a steel collar near its top.
+/// Paints a beam's icon in `rect`: a steel line rising through a steel collar's tick near its
+/// top, as a connection off the host is drawn.
 fn beam_icon(painter: &egui::Painter, rect: egui::Rect) {
-    let ground = MARK_GROUND.to_array();
-    let ink = color32(buses::ink([ground[0], ground[1], ground[2]]));
-    let band = egui::Rect::from_center_size(rect.center(), egui::vec2(4.0, rect.height()));
-    fill(painter, band, MARK_GROUND, buses::pattern(Kind::Inet), ink);
-    let [r, g, b, _] = palette::STEEL.to_srgba().to_u8_array();
-    let collar = egui::Rect::from_min_size(
-        rect.left_top() + egui::vec2(0.0, 1.5),
-        egui::vec2(rect.width(), 2.5),
+    let [r, g, b, _] = palette::BEAM.to_srgba().to_u8_array();
+    let steel = color32([r, g, b]);
+    let x = rect.center().x;
+    painter.line_segment(
+        [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+        egui::Stroke::new(1.5, steel),
     );
-    painter.rect_filled(collar, 0.0, color32([r, g, b]));
+    let collar = egui::Rect::from_min_size(
+        rect.left_top() + egui::vec2(1.0, 2.0),
+        egui::vec2(rect.width() - 2.0, 1.5),
+    );
+    painter.rect_filled(collar, 0.0, steel);
 }
 
 /// The off-host row: a beam's icon, since off-host connections rise as beams.

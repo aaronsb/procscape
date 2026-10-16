@@ -109,7 +109,8 @@ fn should_anchor_a_beam_at_the_foot_of_its_riser() {
             Vec3::new(10.0, 22.0, 9.65),
             Vec3::new(10.0, 90.15, 9.65),
         ],
-        size: Vec2::new(0.6, 0.2),
+        width_px: 3.0,
+        fans: Vec::new(),
     };
     let shown = inspected(
         selection(Focus::Beam),
@@ -128,7 +129,7 @@ fn should_anchor_a_beam_at_the_foot_of_its_riser() {
         shown
             .bounds
             .1
-            .abs_diff_eq(Vec3::new(11.0, 90.45, 10.25), 1e-4)
+            .abs_diff_eq(Vec3::new(11.0, 90.15, 10.25), 1e-4)
     );
     assert_eq!(
         inspected(selection(Focus::Beam), ground, tower, 5, &[], &[]).subject,
