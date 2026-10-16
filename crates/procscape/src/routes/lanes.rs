@@ -144,9 +144,16 @@ pub(super) struct Lanes {
 /// group on an overlapping stretch, else the first lane free over its whole stretch, and
 /// never a lane where another group overlaps it. A lane
 /// whose busiest point reaches `trunk_at` is one trunk; any other lays its buses side by
-/// side in slots.
+/// side in slots. Stretches are taken in a total order (group, start, route, leg), so the
+/// lanes never depend on the order they were gathered in.
 pub(super) fn assign(stretches: &mut [Stretch], trunk_at: usize) -> Lanes {
-    stretches.sort_by(|a, b| a.group.cmp(&b.group).then(a.lo.total_cmp(&b.lo)));
+    stretches.sort_by(|a, b| {
+        a.group
+            .cmp(&b.group)
+            .then(a.lo.total_cmp(&b.lo))
+            .then(a.route.cmp(&b.route))
+            .then(a.leg.cmp(&b.leg))
+    });
     let mut lanes: Vec<Vec<Stretch>> = Vec::new();
     for s in stretches.iter() {
         let clear =

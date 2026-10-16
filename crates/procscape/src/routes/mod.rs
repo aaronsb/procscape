@@ -366,6 +366,10 @@ impl<'a> Plan<'a> {
                 members.push(*line);
             }
         }
+        // Floor by floor, so a shaft's stretches gather in one order whatever the maps'.
+        for members in shafts.values_mut() {
+            members.sort_by_key(|l| l.floor);
+        }
         let mut lanes: HashMap<Line, Lanes> = HashMap::new();
         for (line, stretches) in &trays {
             if !(line.along_x && shafts.contains_key(&line.at)) {

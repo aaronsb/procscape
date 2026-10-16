@@ -581,6 +581,22 @@ fn dense_scene(
     (ends, relations)
 }
 
+#[test]
+fn should_route_one_scene_the_same_way_every_time() {
+    // Each pass builds its own hash maps, each with its own random order, so routing one
+    // scene several times in one process sees different orders: the routing must not.
+    let (ends, relations) = dense_scene(200, 7);
+    for style in sweeps(&[routes::TRUNK_AT, 3]) {
+        let first = routes::route(&ends, &relations, style);
+        for _ in 0..4 {
+            assert!(
+                first.strands == routes::route(&ends, &relations, style).strands,
+                "{style:?}: one scene routed two ways"
+            );
+        }
+    }
+}
+
 /// A scene `procscape dev routes <path>` wrote: every tower's endpoint and every relation.
 fn captured_scene(
     path: &str,
