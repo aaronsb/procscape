@@ -10,7 +10,7 @@
 //! | Request | Reply |
 //! |---|---|
 //! | `ping` | `{"ok":true}` |
-//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the selected piece of firmware's name and the names of those drawn, the last routing pass (relations given, routed, milliseconds, passes run), and what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds) |
+//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the selected piece of firmware's name and each piece drawn with the centre of its top, the last routing pass (relations given, routed, milliseconds, passes run), and what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds) |
 //! | `wait <frames>` | sent once that many more frames have run |
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
@@ -504,13 +504,22 @@ fn selection_json(selected: &Selected, bus: &SelectedBus, filter: &BusFilter) ->
     (process, bus)
 }
 
-/// The firmware as JSON: the selected piece's name, `null` when none is, and the names of the
-/// pieces drawn, in row order.
+/// The firmware as JSON: the selected piece's name, `null` when none is, and the pieces drawn,
+/// in row order, each by its name and the centre of its top.
 fn firmware_json(selected: SelectedFirmware, drawn: &DrawnFirmware) -> String {
     let names: Vec<String> = drawn
         .0
         .iter()
-        .map(|p| json_string(&p.piece.name()))
+        .map(|p| {
+            let top = p.top();
+            format!(
+                r#"{{"name":{},"top":[{:.2},{:.2},{:.2}]}}"#,
+                json_string(&p.piece.name()),
+                top.x,
+                top.y,
+                top.z
+            )
+        })
         .collect();
     let selected = selected
         .0

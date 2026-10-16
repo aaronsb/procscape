@@ -205,9 +205,9 @@ STRATUM_HOLDS = [  # procscape-layout/src/strata.rs:fn holds
     "remote endpoints", "network interfaces", "processes", "cores, memory, device nodes",
     "disks, filesystems", "firmware, EFI variables, TPM",
 ]
-# Mirrored from procscape/src/strata.rs fn drawn, not checked by drift.py: only the ground's
-# objects are drawn.
-DRAWN = {"ground"}
+# Mirrored from procscape/src/strata.rs fn drawn, not checked by drift.py: the ground's objects
+# and bedrock's firmware are drawn.
+DRAWN = {"ground", "bedrock"}
 NOT_DRAWN_TEXT = ["not yet drawn"]  # procscape/src/strata.rs:NOT_DRAWN[]
 NOT_DRAWN = NOT_DRAWN_TEXT[0]
 # The neutral for what no category classifies: the strata frame, and ADR-303's terminals.
@@ -217,6 +217,14 @@ STRATUM_FONT = 14.0  # procscape/src/labels.rs:STRATUM_FONT
 STRATUM_EDGE = 12.0  # procscape/src/labels.rs:STRATUM_EDGE_PX
 STRATA_DIM = "#666666"  # procscape/src/strata.rs:fn legend_rows/from_gray(grey)
 STRATA_NOTE_FONT = 10.0  # procscape/src/strata.rs:NOTE_FONT
+
+# ------------------------------------------------------------ firmware on bedrock (ADR-305 §11)
+
+FIRMWARE_SYSTEM = 4.8  # procscape/src/firmware/mod.rs:SYSTEM_SIDE
+FIRMWARE_DEVICE = 2.4  # procscape/src/firmware/mod.rs:DEVICE_SIDE
+FIRMWARE_THICK = 0.3  # procscape/src/firmware/mod.rs:THICKNESS
+FIRMWARE_TPM = 1.2  # procscape/src/firmware/mod.rs:TPM_SIDE
+FIRMWARE_GAP = 2.4  # procscape/src/firmware/mod.rs:GAP
 
 # ------------------------------------------------------------ beams (ADR-305 §4)
 

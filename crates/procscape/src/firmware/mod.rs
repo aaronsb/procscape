@@ -49,8 +49,9 @@ pub const DEVICE_SIDE: f32 = 2.4;
 pub const THICKNESS: f32 = 0.3;
 /// The TPM cube's side.
 pub const TPM_SIDE: f32 = 1.2;
-/// The space between neighbours in the row.
-pub const GAP: f32 = 1.2;
+/// The space between neighbours in the row: half a grid cell, so their labels clear each
+/// other from the default view.
+pub const GAP: f32 = 2.4;
 /// How far above bedrock's level a tablet's underside lies, so it never fights its plate for
 /// depth seen from below.
 const LIFT: f32 = 0.02;
