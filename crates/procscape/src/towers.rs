@@ -377,7 +377,7 @@ fn apply_feed(
                     bounds.set_if_neq(laid_out);
                     if !towers.fitted {
                         towers.fitted = true;
-                        fit(&mut cameras, laid_out);
+                        cameras.iter_mut().for_each(|mut o| o.fit(&laid_out));
                     }
                 }
                 (specs, true)
@@ -470,17 +470,6 @@ fn extent(specs: &[TowerSpec]) -> FloorBounds {
         |(lo, hi), p| (lo.min(p), hi.max(p)),
     );
     FloorBounds { lo, hi }
-}
-
-/// Points the camera at the middle of the floor plan from far enough to see all of it.
-fn fit(cameras: &mut Query<&mut OrbitCamera>, bounds: FloorBounds) {
-    let Ok(mut orbit) = cameras.single_mut() else {
-        return;
-    };
-    let centre = (bounds.lo + bounds.hi) * 0.5;
-    orbit.target = Vec3::new(centre.x, 0.0, centre.y);
-    orbit.distance = (bounds.hi - bounds.lo).length() * 0.75;
-    orbit.clamp_limits();
 }
 
 /// Eases gliding towers to their spots.
