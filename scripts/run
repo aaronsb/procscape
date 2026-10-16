@@ -43,21 +43,23 @@ if ((system)) && [[ $EUID -ne 0 ]]; then
 fi
 
 # Under a plain sudo the display variables are gone. Take them from the nearest ancestor
-# process the invoking user owns (their shell), which root may read.
+# process the invoking user owns (their shell), which root may read. /proc/PID/environ holds
+# the environment that process started with, not what it exported since.
 display_from_user() {
-    local pid=$PPID var
-    while ((pid > 1)); do
-        if [[ $(stat -c %u "/proc/$pid" 2>/dev/null) == "$SUDO_UID" ]]; then
+    local pid=$PPID var value
+    while [[ $pid =~ ^[0-9]+$ ]] && ((pid > 1)); do
+        if [[ $(stat -c %u "/proc/$pid" 2>/dev/null) == "${SUDO_UID:-}" ]]; then
             for var in WAYLAND_DISPLAY DISPLAY XAUTHORITY; do
                 [[ -n ${!var:-} ]] && continue
-                local value
                 value=$(tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | sed -n "s/^$var=//p" | head -n1 || true)
-                [[ -n $value ]] && export "$var=$value"
+                if [[ -n $value ]]; then export "$var=$value"; fi
             done
-            return
+            return 0
         fi
-        pid=$(awk '{print $4}' "/proc/$pid/stat" 2>/dev/null) || return
+        # PPid from status: a process name with spaces cannot shift it, unlike stat's field 4.
+        pid=$(awk '/^PPid:/ {print $2}' "/proc/$pid/status" 2>/dev/null || true)
     done
+    return 0
 }
 
 if [[ $EUID -eq 0 ]]; then
