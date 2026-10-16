@@ -369,7 +369,13 @@ pub(crate) enum Part {
 /// What the inspector's panel holds for process `id`: its facts, or with `part` that part's
 /// section. Until `id`'s details arrive it says they are being read, or that the collector is
 /// unavailable.
-pub(crate) fn contents(ui: &mut egui::Ui, link: &Link, id: ProcessId, part: Option<Part>) {
+pub(crate) fn contents(
+    ui: &mut egui::Ui,
+    link: &Link,
+    id: ProcessId,
+    part: Option<Part>,
+    sky: &crate::sky::SkyTable,
+) {
     // The status lock is taken and released before the slot's, so the panel never holds both.
     let unavailable = match &*link.status.lock().unwrap_or_else(PoisonError::into_inner) {
         LinkStatus::Down(reason) => Some(format!("Collector unavailable: {reason}")),
@@ -382,7 +388,7 @@ pub(crate) fn contents(ui: &mut egui::Ui, link: &Link, id: ProcessId, part: Opti
         (Some(details), Some(Part::Terminal(class, drawn))) => {
             sockets::terminal(ui, &details.sockets, class, drawn);
         }
-        (Some(details), Some(Part::Beam(drawn))) => sockets::beam(ui, &details.sockets, drawn),
+        (Some(details), Some(Part::Beam(drawn))) => sockets::beam(ui, &details.sockets, drawn, sky),
         (None, _) => {
             ui.weak(unavailable.as_deref().unwrap_or("Reading…"));
         }

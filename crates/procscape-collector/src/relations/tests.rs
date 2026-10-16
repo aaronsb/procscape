@@ -1,6 +1,6 @@
 //! Pairing, terminals and caps against fixtures (ADR-200 decisions 3 to 10).
 
-use procscape_protocol::{Perms, PortProto, PortScope};
+use procscape_protocol::{Perms, PortProto, PortScope, Role, Transport};
 
 use super::*;
 use crate::{
@@ -99,7 +99,7 @@ fn run_with(
     tables: &[NsTables],
     caps: Caps,
 ) -> Paired {
-    let paired = pair(&holdings(procs), unix, tables, caps, &HashSet::new());
+    let paired = pair(&holdings(procs), unix, tables, &[], caps, &HashSet::new());
     assert!(!paired.cut, "a fixture fits the operation budget");
     paired
 }
@@ -515,7 +515,7 @@ fn should_pair_under_conceal_as_if_other_users_processes_were_not_there() {
         .into_iter()
         .map(|h| h.visible(own(h.id)))
         .collect();
-    let mut paired = pair(&visible, &unix, &[], Caps::default(), &HashSet::new());
+    let mut paired = pair(&visible, &unix, &[], &[], Caps::default(), &HashSet::new());
     conceal(&mut paired, own);
     let mut keys: Vec<RelationKey> = paired.relations.keys().copied().collect();
     keys.sort_unstable();
@@ -561,7 +561,11 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
+/// Relations and ends carry no inode, address or port but a listening one's. The far end of
+/// a connection off the host travels only as an entry of the endpoint table (ADR-202), which
+/// pairing does not fill: the state's tests check what that table sends.
 #[test]
+#[allow(clippy::too_many_lines)] // one snapshot, checked byte by byte
 fn should_send_no_inode_address_or_remote_port_in_a_snapshot_of_relations() {
     // Distinctive values, so a match in the bytes cannot be chance.
     let (unix_a, unix_b, listen, client, peer) = (
@@ -623,6 +627,8 @@ fn should_send_no_inode_address_or_remote_port_in_a_snapshot_of_relations() {
         ends: paired.ends.into_iter().collect(),
         storage: procscape_protocol::Storage::default(),
         files: Vec::new(),
+        endpoints: Vec::new(),
+        bridges: Vec::new(),
         cpus: Vec::new(),
         firmware: procscape_protocol::Firmware::default(),
     });
@@ -1059,7 +1065,7 @@ fn should_bound_a_fork_chain_of_shared_memory() {
         ops: 100_000,
         ..Caps::default()
     };
-    let paired = pair(&holdings(&chain(600)), &[], &[], caps, &HashSet::new());
+    let paired = pair(&holdings(&chain(600)), &[], &[], &[], caps, &HashSet::new());
     assert!(paired.cut);
     assert!(
         paired.relations.len() <= 4 * MAX_RELATIONS,
@@ -1407,4 +1413,189 @@ fn should_conceal_every_relation_and_ends_of_another_users_process() {
         }]
     );
     assert!(!paired.ends.contains_key(&id(3)), "another user's ends");
+}
+
+/// The bridge `docker0`, index 4, routing 172.17.0.0/16.
+fn docker0() -> Bridge {
+    Bridge {
+        index: 4,
+        name: "docker0".into(),
+        subnets: vec![procscape_protocol::Subnet {
+            addr: std::net::IpAddr::V4(std::net::Ipv4Addr::new(172, 17, 0, 0)),
+            prefix: 16,
+        }],
+        up: true,
+    }
+}
+
+fn run_bridged(procs: &[(ProcessId, Proc)], tables: &[Vec<Row>], bridges: &[Bridge]) -> Paired {
+    let paired = pair(
+        &holdings(procs),
+        &[],
+        &namespaces(tables),
+        bridges,
+        Caps::default(),
+        &HashSet::new(),
+    );
+    assert!(!paired.cut);
+    paired
+}
+
+fn reach(paired: &Paired, p: ProcessId) -> Reach {
+    paired.reach.get(&p).cloned().unwrap_or_default()
+}
+
+fn key(role: Role, transport: Transport, addr: [u8; 4], port: u16) -> EndpointKey {
+    EndpointKey {
+        role,
+        transport,
+        addr: std::net::IpAddr::V4(addr.into()),
+        port,
+    }
+}
+
+#[test]
+fn should_count_a_connection_into_a_bridges_subnet_toward_the_bridge_not_off_the_host() {
+    let here = v4(172, 17, 0, 1, 50_000);
+    let tables = [vec![
+        tcp(here, v4(172, 17, 0, 3, 5432), 80),
+        tcp(v4(192, 168, 1, 5, 50_001), v4(93, 184, 216, 34, 443), 81),
+    ]];
+    let procs = [(id(1), Proc::new().sockets(&[80, 81]))];
+    let paired = run_bridged(&procs, &tables, &[docker0()]);
+    assert_eq!(
+        ends(&paired, id(1)).off_host,
+        1,
+        "only the one leaving the host"
+    );
+    let r = reach(&paired, id(1));
+    assert_eq!(r.bridged, BTreeMap::from([(4, 1)]));
+    assert_eq!(
+        r.endpoints,
+        HashMap::from([(
+            key(Role::Service, Transport::Tcp, [93, 184, 216, 34], 443),
+            1
+        )])
+    );
+    // With no bridge the container's address is off the host, as ADR-200 had it.
+    let paired = run_bridged(&procs, &tables, &[]);
+    assert_eq!(ends(&paired, id(1)).off_host, 2);
+    assert!(reach(&paired, id(1)).bridged.is_empty());
+}
+
+#[test]
+fn should_key_an_accepted_socket_as_a_client_of_the_port_served_whoever_listens() {
+    // sshd listens on 0.0.0.0:22; sshd-session holds the accepted socket and no listener.
+    let tables = [vec![
+        row(PortProto::Tcp, v4(0, 0, 0, 0, 22), UNSET, 0x0a, 90),
+        tcp(v4(192, 168, 1, 5, 22), v4(198, 51, 100, 20, 51_234), 91),
+        tcp(v4(192, 168, 1, 5, 22), v4(198, 51, 100, 20, 51_299), 92),
+    ]];
+    let procs = [
+        (id(1), Proc::new().sockets(&[90]).other()),
+        (id(2), Proc::new().sockets(&[91, 92])),
+    ];
+    let paired = run_bridged(&procs, &tables, &[]);
+    let client = key(Role::Client, Transport::Tcp, [198, 51, 100, 20], 22);
+    assert_eq!(
+        reach(&paired, id(2)).endpoints,
+        HashMap::from([(client, 2)]),
+        "the client's own ports are not kept: one endpoint, two connections"
+    );
+    assert_eq!(ends(&paired, id(2)).off_host, 2);
+    assert!(reach(&paired, id(1)).endpoints.is_empty());
+}
+
+#[test]
+fn should_match_a_client_against_a_dual_stack_or_exact_listener_of_its_own_protocol() {
+    let any6 = Endpoint {
+        addr: Addr::V6([0; 16]),
+        port: 443,
+    };
+    let tables = [vec![
+        // A dual-stack HTTPS server on [::]:443, its v4 client reduced from a mapped row.
+        row(PortProto::Tcp6, any6, UNSET, 0x0a, 100),
+        tcp(v4(192, 168, 1, 5, 443), v4(203, 0, 113, 9, 40_000), 101),
+        // A UDP server bound to one address, and a connected socket on it.
+        row(PortProto::Udp, v4(192, 168, 1, 5, 4500), UNSET, 7, 102),
+        row(
+            PortProto::Udp,
+            v4(192, 168, 1, 5, 4500),
+            v4(203, 0, 113, 10, 4500),
+            1,
+            103,
+        ),
+        // TCP on the UDP server's port is no client of it.
+        tcp(v4(192, 168, 1, 5, 4500), v4(203, 0, 113, 11, 80), 104),
+    ]];
+    let procs = [(id(1), Proc::new().sockets(&[101, 103, 104]))];
+    let paired = run_bridged(&procs, &tables, &[]);
+    assert_eq!(
+        reach(&paired, id(1)).endpoints,
+        HashMap::from([
+            (key(Role::Client, Transport::Tcp, [203, 0, 113, 9], 443), 1),
+            (
+                key(Role::Client, Transport::Udp, [203, 0, 113, 10], 4500),
+                1
+            ),
+            (key(Role::Service, Transport::Tcp, [203, 0, 113, 11], 80), 1),
+        ])
+    );
+}
+
+#[test]
+fn should_share_one_service_endpoint_among_processes_connected_to_it() {
+    let far = v4(203, 0, 113, 7, 443);
+    let tables = [vec![
+        tcp(v4(192, 168, 1, 5, 40_001), far, 110),
+        tcp(v4(192, 168, 1, 5, 40_002), far, 111),
+        tcp(v4(192, 168, 1, 5, 40_003), far, 112),
+    ]];
+    let procs = [
+        (id(1), Proc::new().sockets(&[110, 111])),
+        (id(2), Proc::new().sockets(&[112])),
+    ];
+    let paired = run_bridged(&procs, &tables, &[]);
+    let service = key(Role::Service, Transport::Tcp, [203, 0, 113, 7], 443);
+    assert_eq!(
+        reach(&paired, id(1)).endpoints,
+        HashMap::from([(service, 2)])
+    );
+    assert_eq!(
+        reach(&paired, id(2)).endpoints,
+        HashMap::from([(service, 1)])
+    );
+}
+
+#[test]
+fn should_reach_nothing_of_another_users_process_under_conceal() {
+    let far = v4(203, 0, 113, 7, 443);
+    let tables = [vec![
+        tcp(v4(192, 168, 1, 5, 40_001), far, 120),
+        tcp(v4(172, 17, 0, 1, 40_002), v4(172, 17, 0, 2, 80), 121),
+    ]];
+    let procs = [
+        (id(1), Proc::new().sockets(&[120, 121]).other()),
+        (id(2), Proc::new()),
+    ];
+    // Under --conceal another user's process is invisible to pairing, then dropped.
+    let visible: Vec<Holdings<'_>> = holdings(&procs)
+        .into_iter()
+        .map(|h| h.visible(h.own))
+        .collect();
+    let mut paired = pair(
+        &visible,
+        &[],
+        &namespaces(&tables),
+        &[docker0()],
+        Caps::default(),
+        &HashSet::new(),
+    );
+    conceal(&mut paired, |p| p == id(2));
+    assert!(paired.reach.is_empty(), "{:?}", paired.reach);
+    // By default the same pass carries it.
+    let paired = run_bridged(&procs, &tables, &[docker0()]);
+    let r = reach(&paired, id(1));
+    assert_eq!(r.endpoints.len(), 1);
+    assert_eq!(r.bridged, BTreeMap::from([(4, 1)]));
 }

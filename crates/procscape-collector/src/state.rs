@@ -16,13 +16,14 @@ use std::{
 };
 
 use procscape_protocol::{
-    Delta, FdState, Firmware, MapChange, MapState, ProcessId, ProcessInfo, ProcessRecord,
+    Bridge, Delta, FdState, Firmware, MapChange, MapState, ProcessId, ProcessInfo, ProcessRecord,
     ProcessStats, Regions, Snapshot,
 };
 
 pub use self::relations::{Limits, Sources};
 use crate::{
     cpus::Cpus,
+    endpoint_table::EndpointTable,
     fds::{Budget, Descriptors, FdRead},
     maps::{MapsError, PathTable, conceal, parse_maps},
     procfs::{self, Buffers, Identity, MapsRead, Observed, Reader, Scan},
@@ -117,6 +118,10 @@ pub struct State {
     page_size: u64,
     /// Relations and ends as last sent.
     table: Table,
+    /// The endpoints the ends name, as last sent (ADR-202 decision 2).
+    endpoints: EndpointTable,
+    /// The bridges as last sent, by index (ADR-202 decision 3).
+    bridges: Vec<Bridge>,
     /// Relations are scanned on every this many ticks, counted from the first.
     scan_every: u32,
     /// Ticks so far.
@@ -186,6 +191,8 @@ impl State {
             threads: threads.max(1),
             page_size: rustix::param::page_size() as u64,
             table: Table::default(),
+            endpoints: EndpointTable::default(),
+            bridges: Vec::new(),
             scan_every: 1,
             ticks: 0,
             scans: 0,
@@ -375,6 +382,8 @@ impl State {
             self.resume = scan::resume_from(skipped, self.resume, |p| own.contains(&p));
             self.scan_relations(report, &mut delta, sources);
         }
+        // An endpoint leaves in the tick the last ends naming it go (ADR-202 decision 2).
+        self.endpoints.prune(self.table.each_ends(), &mut delta);
         relation_table::seal(&mut delta);
         delta.new_paths = self.paths.take_new();
         self.seq = delta.seq;
@@ -634,6 +643,8 @@ impl State {
             ends: self.table.ends(),
             storage,
             files,
+            endpoints: self.endpoints.endpoints(),
+            bridges: self.bridges.clone(),
             cpus: self
                 .cpus
                 .as_ref()

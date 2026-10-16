@@ -31,6 +31,7 @@ mod draw;
 mod linger;
 mod place;
 
+pub(crate) use ball::ball_mesh;
 use class::Shape;
 pub use class::{Class, Terminal, scale, terminals};
 pub use draw::{CLOUD_GREY, TerminalStats};

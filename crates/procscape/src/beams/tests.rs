@@ -105,14 +105,20 @@ fn should_raise_a_beam_from_a_tower_with_off_host_connections_to_the_horizon() {
         "{beam:?}"
     );
     assert!(
-        (beam.size.x - 0.375).abs() < 1e-4,
+        (beam.width_px - 1.875).abs() < 1e-4,
         "two sockets or three: a step up"
     );
     // Leaving the +z face at mid-height, the face's middle with no terminals before it.
     assert!((beam.line[0].x).abs() < 1e-4 && beam.line[0].z > 0.0);
-    // A mesh for its category and four collar bars.
+    // Four collar bars, and its line in the gizmo of its width step, the only one shown.
     let world = frames.app.world_mut();
-    assert_eq!(world.query::<&BeamPart>().iter(world).count(), 5);
+    assert_eq!(world.query::<&BeamPart>().iter(world).count(), 4);
+    let shown: Vec<usize> = world
+        .query_filtered::<&BeamLines, With<bevy::gizmos::retained::Gizmo>>()
+        .iter(world)
+        .map(|l| l.0)
+        .collect();
+    assert_eq!(shown, [1]);
 }
 
 #[test]
@@ -136,10 +142,7 @@ fn should_leave_the_slot_past_the_terminal_row() {
         .1
         .x;
     let beam = &drawn(&frames)[0];
-    assert!(
-        (beam.line[0].x - (end + 0.3 + 0.15)).abs() < 1e-4,
-        "{beam:?}"
-    );
+    assert!((beam.line[0].x - (end + 0.3)).abs() < 1e-4, "{beam:?}");
 }
 
 /// Whether the boxes `a` and `b`, each by its lowest and highest corners, overlap.
@@ -184,11 +187,11 @@ fn should_carry_the_stub_clear_of_the_terminal_row_in_front_of_a_wide_short_towe
         "{beam:?}"
     );
     assert!(beam.line[0].y < top);
-    assert_eq!(beam.line.len(), 7, "a climb in the slot: {beam:?}");
-    // Each leg of the stub and the riser, swept to the beam's width and depth.
-    let reach = Vec3::new(beam.size.x, beam.size.y, beam.size.x) * 0.5;
+    assert_eq!(beam.line.len(), 6, "a climb in the slot: {beam:?}");
+    // In front of a tower this wide a large end-piece reaches past the spot's depth, so the
+    // run along x passes over it: no leg meets an end-piece.
     for leg in beam.line.windows(2) {
-        let swept = (leg[0].min(leg[1]) - reach, leg[0].max(leg[1]) + reach);
+        let swept = (leg[0].min(leg[1]), leg[0].max(leg[1]) + Vec3::splat(1e-3));
         for t in &terminals {
             assert!(!meet(swept, t.bounds()), "{leg:?} meets {:?}", t.bounds());
         }
@@ -229,24 +232,24 @@ fn should_keep_a_narrow_short_towers_stub_on_its_face_at_mid_height() {
     let (mid, face, top) = stand_of(&mut frames);
     assert!(beam.line[0].y < top, "{beam:?}");
     assert!((beam.line[0].z - face).abs() < 1e-4, "{beam:?}");
-    assert_eq!(beam.line.len(), 5, "no climb: {beam:?}");
+    assert_eq!(beam.line.len(), 4, "no climb: {beam:?}");
     for p in &beam.line[..beam.line.len() - 1] {
         assert!((p.y - mid).abs() < 1e-4, "{beam:?}");
     }
 }
 
 #[test]
-fn should_widen_the_beam_as_its_count_doubles_and_drop_it_once_its_count_holds_at_none() {
+fn should_thicken_the_line_as_its_count_doubles_and_drop_it_once_its_count_holds_at_none() {
     let mut frames = frames();
     frames.run(vec![
         FeedEvent::Upsert(vec![tower_of(pid(1), 2, spot(0.0))]),
         FeedEvent::Ends(vec![(pid(1), off(1))]),
     ]);
-    assert!((drawn(&frames)[0].size.x - 0.3).abs() < 1e-4);
+    assert!((drawn(&frames)[0].width_px - 1.5).abs() < 1e-4);
     frames.run(vec![FeedEvent::Ends(vec![(pid(1), off(37))])]);
     let beam = &drawn(&frames)[0];
     assert_eq!(beam.count, 37);
-    assert!((beam.size.x - 0.6).abs() < 1e-4, "at most 0.6");
+    assert!((beam.width_px - 3.0).abs() < 1e-4, "at most 3 px");
     // At none it holds its last count for 5 s, then goes.
     frames.run(vec![FeedEvent::Ends(vec![(pid(1), off(0))])]);
     for _ in 0..19 {
@@ -296,7 +299,7 @@ fn should_relabel_without_rebuilding_when_a_count_moves_within_a_power_of_two() 
     let before = parts(&mut frames);
     frames.run(vec![FeedEvent::Ends(vec![(pid(1), off(38))])]);
     assert_eq!(drawn(&frames)[0].text, "off host ×38", "the label follows");
-    assert_eq!(parts(&mut frames), before, "the mesh and collar stay");
+    assert_eq!(parts(&mut frames), before, "the line and collar stay");
     // A doubling widens it, which rebuilds.
     frames.run(vec![FeedEvent::Ends(vec![(pid(1), off(8))])]);
     assert_ne!(parts(&mut frames), before);
@@ -333,4 +336,85 @@ fn should_follow_the_held_horizon() {
         .insert_resource(HeldHorizon(Horizon::laid_out(1)));
     frames.run(Vec::new());
     assert!((drawn(&frames)[0].top().y - 72.15).abs() < 1e-4);
+}
+
+#[test]
+fn should_fan_from_the_collar_to_each_endpoint_reached_meeting_it_from_below() {
+    use procscape_protocol::{Endpoint, EndpointCount, EndpointKey, Role, Transport};
+    let mut frames = frames();
+    frames
+        .app
+        .init_asset::<StandardMaterial>()
+        .add_plugins(crate::sky::SkyPlugin);
+    let endpoint = |id: u32, port| Endpoint {
+        id,
+        key: EndpointKey {
+            role: Role::Service,
+            transport: Transport::Tcp,
+            addr: std::net::IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 7)),
+            port,
+        },
+    };
+    let ends = Ends {
+        off_host: 3,
+        endpoints: vec![
+            EndpointCount { id: 1, count: 2 },
+            EndpointCount { id: 2, count: 1 },
+        ],
+        ..Ends::default()
+    };
+    frames.run(vec![
+        FeedEvent::Upsert(vec![tower_of(pid(1), 2, spot(0.0))]),
+        FeedEvent::Sky(crate::sky::SkyTable::new(
+            vec![endpoint(1, 443), endpoint(2, 22)],
+            Vec::new(),
+        )),
+        FeedEvent::Ends(vec![(pid(1), ends)]),
+    ]);
+    frames.run(Vec::new());
+    let beam = &drawn(&frames)[0];
+    assert_eq!(
+        beam.fans.iter().map(|f| f.endpoint).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    let sky = frames
+        .app
+        .world()
+        .resource::<crate::sky::DrawnSky>()
+        .clone();
+    for fan in &beam.fans {
+        let end = sky.endpoint(fan.endpoint).unwrap().vertex;
+        assert!(fan.curve[0].distance(beam.top()) < 1e-4, "from the collar");
+        assert!(
+            fan.curve.last().unwrap().distance(end) < 1e-3,
+            "to its vertex"
+        );
+        // Leaving straight up: its first step covers less ground than a straight line's.
+        let flat = |v: Vec3| Vec2::new(v.x, v.z).length();
+        let first = flat(fan.curve[1] - fan.curve[0]);
+        assert!(
+            first < flat(end - fan.curve[0]) / 16.0,
+            "leaving straight up"
+        );
+    }
+    // Selected, its line and fan turn the selection colour, 1 px wider, in their own sets.
+    frames
+        .app
+        .insert_resource(crate::select::Selected(Some(crate::select::Selection {
+            id: pid(1),
+            root: Entity::PLACEHOLDER,
+            focus: crate::select::Focus::Beam,
+        })));
+    frames.run(Vec::new());
+    let world = frames.app.world_mut();
+    let mut shown: Vec<(usize, f32)> = world
+        .query::<(&BeamLines, &bevy::gizmos::retained::Gizmo)>()
+        .iter(world)
+        .map(|(l, g)| (l.0, g.line_config.width))
+        .collect();
+    shown.sort_by_key(|s| s.0);
+    let chosen: Vec<(usize, f32)> = shown.into_iter().filter(|s| s.0 >= 6).collect();
+    assert_eq!(chosen.len(), 2, "{chosen:?}");
+    assert!((chosen[0].1 - (beam.width_px + 1.0)).abs() < 1e-4);
+    assert!((chosen[1].1 - 2.5).abs() < 1e-4);
 }

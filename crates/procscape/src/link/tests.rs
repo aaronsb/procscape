@@ -50,6 +50,8 @@ fn should_place_a_new_parent_and_child_from_a_resync_without_moving_survivors() 
         ends: Vec::new(),
         storage: procscape_protocol::Storage::default(),
         files: Vec::new(),
+        endpoints: Vec::new(),
+        bridges: Vec::new(),
         cpus: Vec::new(),
         firmware: procscape_protocol::Firmware::default(),
     });
@@ -197,6 +199,8 @@ fn should_drop_the_slots_of_processes_a_resync_no_longer_lists() {
         ends: Vec::new(),
         storage: procscape_protocol::Storage::default(),
         files: Vec::new(),
+        endpoints: Vec::new(),
+        bridges: Vec::new(),
         cpus: Vec::new(),
         firmware: procscape_protocol::Firmware::default(),
     });
@@ -254,9 +258,11 @@ fn should_resend_families_and_restyle_their_members_only_after_membership_change
 }
 
 #[test]
-fn should_accept_protocol_7_and_refuse_6() {
-    assert!(check_version(7).is_ok());
-    assert!(check_version(6).is_err());
+fn should_accept_protocol_9_and_refuse_older() {
+    assert!(check_version(9).is_ok());
+    assert!(check_version(8).is_err());
+    assert!(check_version(7).is_err());
+    assert!(check_version(5).is_err());
 }
 
 fn relation(a: u32, b: u32, kind: RelationKind, count: u32, candidate: bool) -> Relation {
@@ -740,6 +746,8 @@ fn stored(files: Vec<(ProcessId, procscape_protocol::FileLinks)>) -> Snapshot {
         ends: Vec::new(),
         storage: crate::demo::storage_fixture(),
         files,
+        endpoints: Vec::new(),
+        bridges: Vec::new(),
         cpus: Vec::new(),
         firmware: procscape_protocol::Firmware::default(),
     }
@@ -806,6 +814,36 @@ fn should_send_the_selected_processs_file_backed_cards_when_they_change() {
     ));
 }
 
+/// The reviews' H1 on the viewer's side: an id a delta both enters and ends is not kept, and
+/// the table never grows past what the collector's may hold.
+#[test]
+fn should_keep_no_endpoint_a_delta_enters_and_ends_and_hold_at_most_the_cap() {
+    use procscape_protocol::{Endpoint, EndpointKey, Role, Transport, sky::MAX_ENDPOINTS};
+    let key = |n: u32| EndpointKey {
+        role: Role::Service,
+        transport: Transport::Udp,
+        addr: std::net::IpAddr::V4(std::net::Ipv4Addr::from(n)),
+        port: 443,
+    };
+    let mut mirror = Mirror::default();
+    mirror.apply_sky(
+        vec![
+            Endpoint { id: 5, key: key(5) },
+            Endpoint { id: 6, key: key(6) },
+        ],
+        &[5],
+        Vec::new(),
+        &[],
+    );
+    let ids: Vec<u32> = mirror.sky.endpoints.keys().copied().collect();
+    assert_eq!(ids, [6]);
+    let flood: Vec<Endpoint> = (100..100 + 2 * u32::try_from(MAX_ENDPOINTS).unwrap())
+        .map(|id| Endpoint { id, key: key(id) })
+        .collect();
+    mirror.apply_sky(flood, &[], Vec::new(), &[]);
+    assert_eq!(mirror.sky.endpoints.len(), MAX_ENDPOINTS);
+}
+
 #[test]
 fn should_send_the_cores_with_running_and_selected_lines_only_when_they_change() {
     use procscape_protocol::Cpu;
@@ -833,6 +871,8 @@ fn should_send_the_cores_with_running_and_selected_lines_only_when_they_change()
         storage: procscape_protocol::Storage::default(),
         files: Vec::new(),
         cpus,
+        endpoints: Vec::new(),
+        bridges: Vec::new(),
         firmware: procscape_protocol::Firmware::default(),
     });
     let Some(FeedEvent::Cores(cores)) = mirror.cores_changed(None) else {

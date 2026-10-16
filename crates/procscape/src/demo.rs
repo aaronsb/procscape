@@ -549,8 +549,10 @@ pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCo
     let _ = tx.send(FeedEvent::Floors(placement.upper_floors()));
     let _ = tx.send(FeedEvent::Families(families));
     let relations = relations(&nodes);
-    let ends = ends(&nodes);
+    let mut ends = ends(&nodes);
+    let sky = sky(&nodes, &mut ends);
     let _ = tx.send(FeedEvent::Relations(relations.clone()));
+    let _ = tx.send(FeedEvent::Sky(sky));
     let _ = tx.send(FeedEvent::Ends(ends.clone()));
     let _ = tx.send(FeedEvent::Firmware(firmware()));
     let ends: HashMap<ProcessId, Ends> = ends.into_iter().collect();
@@ -641,9 +643,11 @@ fn tick_storage(tx: Sender<FeedEvent>, nodes: Vec<Node>) {
 
 mod ends;
 mod firmware;
+mod sky;
 mod storage;
 pub(crate) use ends::ends;
 use firmware::firmware;
+use sky::sky;
 #[cfg(test)]
 pub(crate) use storage::{ROOT, io as storage_io, storage as storage_fixture};
 

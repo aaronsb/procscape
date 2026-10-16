@@ -6,7 +6,9 @@
 //! user over the socket. Privileged, it serves only its restricted peer: the viewer it starts
 //! with `--viewer`, or one viewer admitted by a code the operator asks for.
 
+mod bridges;
 mod cpus;
+mod endpoint_table;
 mod fds;
 mod firmware;
 mod gate;
@@ -66,9 +68,10 @@ struct Cli {
     /// Conceal other users' memory maps: keep sizes, order and each file's own layout, and
     /// put one page at every other boundary, so their address-space randomization stays
     /// hidden from every process of this user, not only the viewer. Also send only the
-    /// relations between this user's own processes, and no terminals of other users'
-    /// processes. By default every map keeps its absolute addresses and every relation is
-    /// sent (SPEC §2, ADR-400, ADR-200).
+    /// relations between this user's own processes, and no terminals, remote endpoints or
+    /// bridged counts of other users' processes. By default every map keeps its absolute
+    /// addresses and every relation and endpoint is sent (SPEC §2, ADR-400, ADR-200,
+    /// ADR-202).
     #[arg(long)]
     conceal: bool,
 
@@ -102,6 +105,25 @@ fn encoded_len(frame: &ServerFrame) -> io::Result<usize> {
 #[allow(clippy::cast_precision_loss)] // display only
 fn mib(bytes: usize) -> f64 {
     bytes as f64 / f64::from(1 << 20)
+}
+
+/// Prints each bridge with its index, state and subnets (ADR-202 decision 3). Names are
+/// filtered to printable ASCII when read, so they print raw.
+fn print_bridges(bridges: &[procscape_protocol::Bridge]) {
+    for b in bridges {
+        let subnets: Vec<String> = b
+            .subnets
+            .iter()
+            .map(|s| format!("{}/{}", s.addr, s.prefix))
+            .collect();
+        println!(
+            "  bridge {} (index {}, {}): {}",
+            b.name,
+            b.index,
+            if b.up { "up" } else { "down" },
+            subnets.join(" ")
+        );
+    }
 }
 
 fn dump(cli: &Cli, interval: Duration, scan_every: u32) -> io::Result<()> {
@@ -156,6 +178,7 @@ fn dump(cli: &Cli, interval: Duration, scan_every: u32) -> io::Result<()> {
     print_cpus(&snapshot.cpus, state.report.cpus_us);
     if let Some(scan) = &state.report.scan {
         println!("{scan}");
+        print_bridges(&snapshot.bridges);
         print_wire_cost(&snapshot)?;
     }
     print_storage(&state, &snapshot)?;
@@ -164,7 +187,7 @@ fn dump(cli: &Cli, interval: Duration, scan_every: u32) -> io::Result<()> {
     let delta = state.tick();
     let r = &state.report;
     println!(
-        "delta after {:.1} s: {} added, {} exited, {} info, {} stats, {} maps changed, {} new paths, {} relations, {} ended, {} ends · encoded {} B{}",
+        "delta after {:.1} s: {} added, {} exited, {} info, {} stats, {} maps changed, {} new paths, {} relations, {} ended, {} ends, {} endpoints entered, {} ended · encoded {} B{}",
         interval.as_secs_f64(),
         delta.added.len(),
         delta.exited.len(),
@@ -175,6 +198,8 @@ fn dump(cli: &Cli, interval: Duration, scan_every: u32) -> io::Result<()> {
         delta.relations.len(),
         delta.relations_ended.len(),
         delta.ends.len(),
+        delta.endpoints.len(),
+        delta.endpoints_ended.len(),
         encoded_len(&ServerFrame::Delta(delta.clone()))?,
         if r.scan.is_some() {
             " (a scan tick)"
@@ -263,19 +288,30 @@ fn print_firmware(fw: &procscape_protocol::Firmware, cost: firmware::ReadCost, b
     }
 }
 
-/// Prints how many bytes the relations and ends add to a snapshot.
+/// Prints how many bytes the relations and ends, and the endpoint table and bridges, add
+/// to a snapshot.
 fn print_wire_cost(snapshot: &procscape_protocol::Snapshot) -> io::Result<()> {
     let empty = procscape_protocol::Delta::empty(0, 0);
-    let with = procscape_protocol::Delta {
+    let cost = |delta: procscape_protocol::Delta| -> io::Result<usize> {
+        Ok(encoded_len(&ServerFrame::Delta(delta))?
+            - encoded_len(&ServerFrame::Delta(empty.clone()))?)
+    };
+    let relations = cost(procscape_protocol::Delta {
         relations: snapshot.relations.clone(),
         ends: snapshot.ends.clone(),
         ..empty.clone()
-    };
-    let bytes = encoded_len(&ServerFrame::Delta(with))? - encoded_len(&ServerFrame::Delta(empty))?;
+    })?;
+    let sky = cost(procscape_protocol::Delta {
+        endpoints: snapshot.endpoints.clone(),
+        bridges: snapshot.bridges.clone(),
+        ..empty.clone()
+    })?;
     println!(
-        "  on the wire: {} relations and {} ends in {bytes} B of the snapshot",
+        "  on the wire: {} relations and {} ends in {relations} B of the snapshot; {} endpoints and {} bridges in {sky} B",
         snapshot.relations.len(),
-        snapshot.ends.len()
+        snapshot.ends.len(),
+        snapshot.endpoints.len(),
+        snapshot.bridges.len()
     );
     Ok(())
 }
@@ -483,7 +519,25 @@ fn dump_process(state: &State, pid: u32) {
     // Names and paths come from other users' processes: print them escaped.
     println!("\npid {pid} {:?} {:?}", p.info.name, p.info.cmdline);
     let id = p.info.id;
-    println!("ends: {:?}", state.ends_of(id));
+    let ends = state.ends_of(id);
+    println!("ends: {ends:?}");
+    for e in &ends.endpoints {
+        match snapshot.endpoints.iter().find(|x| x.id == e.id) {
+            Some(x) => println!("endpoint {} ×{}", x.key.label(), e.count),
+            None => println!("endpoint #{} ×{} (not in the table)", e.id, e.count),
+        }
+    }
+    if ends.endpoints_left > 0 {
+        println!("endpoints left out: {}", ends.endpoints_left);
+    }
+    for b in &ends.bridged {
+        let name = snapshot
+            .bridges
+            .iter()
+            .find(|x| x.index == b.bridge)
+            .map_or("?", |x| x.name.as_str());
+        println!("bridged {name} ×{}", b.count);
+    }
     if let Some((_, links)) = snapshot.files.iter().find(|(f, _)| *f == id) {
         println!("file links: {links:?}");
     }

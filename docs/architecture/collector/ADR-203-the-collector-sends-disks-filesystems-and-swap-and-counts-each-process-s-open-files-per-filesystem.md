@@ -140,7 +140,7 @@ ADR-202 is the model: a collector record that widens what is sent, using reads t
    The concept sheet shows the storage objects the collector sends, the selected process's file links with their counts and its mapped-file links, what travels for each object and how often, and whose links go out in each mode:
 
    ![ADR-203 concept sheet: disks, a LUKS holder and filesystems on the storage slab, a FUSE plate with no usage, the selected process's file links labelled with counts and its file-backed cards' hairlines to the same filesystems; a table of each object's source, cadence, measured cost and bytes; and three panels for an unprivileged run, a privileged run and a privileged run under --conceal](figures/ADR-203-file-links.svg)
-8. **Wire.** `PROTOCOL_VERSION` advances by one from what main carries when this lands. Firmware on bedrock (ADR-305 §11) took 5 and the cores' slice takes 6, so this takes 7. ADR-313's executable field (written as version 4 before ADR-402 took 4) and ADR-202's endpoints each advance it too: whichever lands next takes the one after.
+8. **Wire.** `PROTOCOL_VERSION` advances by one from what main carries when this lands. Firmware on bedrock (ADR-305 §11) took 5, the cores 6 and the sky's endpoints 8, so this takes 9. ADR-313's executable field (written as version 4 before ADR-402 took 4) and ADR-202's endpoints each advance it too: whichever lands next takes the one after.
    - **Snapshot:** every block device, filesystem (with its usage) and swap area whole; every disk's I/O totals; and each process's `files` and `elsewhere` when either is non-empty.
    - **Delta:** block devices and filesystems added or changed (whole) and removed (by device), in a scan where the device list or the mount table changed; usage of each filesystem whose figures changed, and changed swap areas, on scan ticks; I/O totals of each disk that moved, every tick; each process's file counts whole when they changed, on scan ticks only, as ADR-200 sends `Ends`.
    - **Size:** a block device about 22 bytes and 12 more a partition; a filesystem about 40 bytes and its mount points' text; a swap area about 16; I/O totals about 20 a disk; a usage update about 15; a file link about 5. On the measured desktop a snapshot gains about 4 KB (28 filesystems, 1.2 KB of it mount points), and a tick's delta at most about 100 bytes of I/O totals.
@@ -219,7 +219,7 @@ ADR-202 is the model: a collector record that widens what is sent, using reads t
 - SPEC §2 changes:
   - *Exposure:* "No path, inode … travels" gains the same exception for mount points and network sources.
   - *Bounded by design:* it gains decision 10's bounds and worst case.
-- SPEC §3.3: the `Hello` version moves to 7 (decision 8), and Snapshot and Delta gain the storage objects and file counts.
+- SPEC §3.3: the `Hello` version moves to 9 (decision 8), and Snapshot and Delta gain the storage objects and file counts.
 - ADR-305 §10 follows when this is accepted: the file link is backed by the descriptor's mount id, not `st_dev`; a block device's model class is its kind from the kernel name; holder stacks come from `slaves`; and a FUSE filesystem's hairline to its daemon is inferred.
 - SPEC §3 gains storage objects and per-process file counts, and SPEC §3.2's relations tier carries the counts.
 
@@ -248,7 +248,7 @@ ADR-202 is the model: a collector record that widens what is sent, using reads t
   - The walk may pass through devtmpfs, so `/dev/shm` is measured; devtmpfs itself is never measured or sent. The set the walk passes through is now distinct from the set it measures and sends. (Decision 3.)
   - The walk never runs while a change to the mount table is pending, and polls the held `mountinfo` before each lookup and before `fstatfs`, giving up on any change: mount ids are reused, so a stale table could name a mount slipped in since. (Decision 3.)
   - Usage is measured on a thread of its own with a 100 ms deadline a scan; a filesystem whose walk overruns is stuck, sent with no usage and not walked again until its mounts change; filesystems on loop or network block devices are not measured. `fstatfs` can wait on I/O a user serves. This is not the alternative of `statfs` on a thread for network and FUSE filesystems, which stay unmeasured. (Decision 3.)
-  - The version is 7, after firmware's 5 and the cores' 6. (Decision 8.)
+  - The version is 9, after main reached 8 with firmware, the cores and the sky's endpoints. (Decision 8.)
 
 - **2026-10-15, before acceptance, after the review of PR #104.**
   - Usage is now taken by a walk one component at a time, with each directory's mount read from `fdinfo` before the next lookup. The single `openat2` could be stalled by a FUSE mount slipped onto a component after the table was read. (Decision 3; Alternatives.)

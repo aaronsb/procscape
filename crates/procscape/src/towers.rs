@@ -36,6 +36,7 @@ use crate::{
     hulls::Families,
     routes::Relation,
     scene::FloorBounds,
+    sky::SkyTable,
     slabs::UpperFloors,
     slots::Stack,
     storage::{MappedCard, MappedCards, StorageScene},
@@ -95,6 +96,9 @@ pub enum FeedEvent {
     Storage(Box<StorageScene>),
     /// The selected process's file-backed cards, whenever they change.
     Mapped(Option<(ProcessId, Vec<MappedCard>)>),
+    /// The endpoint table and the bridges, whenever either changes; sent before the ends
+    /// that name them (ADR-202).
+    Sky(SkyTable),
     /// The host's firmware, with every snapshot (ADR-305 §11).
     Firmware(Firmware),
     /// The machine's cores and the core lines, whenever any changes (ADR-305 §8).
@@ -347,6 +351,7 @@ impl Plugin for TowerPlugin {
         app.init_resource::<Towers>()
             .init_resource::<StorageScene>()
             .init_resource::<MappedCards>()
+            .init_resource::<SkyTable>()
             .init_resource::<Backlog>()
             .init_resource::<Cores>()
             .add_message::<FullLayout>()
@@ -512,8 +517,8 @@ fn spawn_tower(
 }
 
 /// The scene's layers that a feed event replaces whole: the upper floors, the families, the
-/// relations, the ends, storage, the selected process's file-backed cards, the firmware and the
-/// cores.
+/// relations, the ends, the sky's table, storage, the selected process's file-backed cards, the
+/// firmware and the cores.
 #[derive(bevy::ecs::system::SystemParam)]
 struct Layers<'w> {
     floors: ResMut<'w, UpperFloors>,
@@ -522,6 +527,7 @@ struct Layers<'w> {
     ends: ResMut<'w, SocketEnds>,
     storage: ResMut<'w, StorageScene>,
     mapped: ResMut<'w, MappedCards>,
+    sky: ResMut<'w, SkyTable>,
     firmware: ResMut<'w, FirmwareInfo>,
     cores: ResMut<'w, Cores>,
 }
@@ -548,6 +554,9 @@ impl Layers<'_> {
             }
             FeedEvent::Mapped(cards) => {
                 self.mapped.set_if_neq(MappedCards(cards));
+            }
+            FeedEvent::Sky(table) => {
+                self.sky.set_if_neq(table);
             }
             FeedEvent::Firmware(read) => {
                 self.firmware.set_if_neq(FirmwareInfo(Some(read)));

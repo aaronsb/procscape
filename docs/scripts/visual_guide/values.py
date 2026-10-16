@@ -42,8 +42,8 @@ SELECTION = "#d1ffce"  # procscape/src/palette.rs:SELECTION
 SKY_ZENITH = "#010306"  # procscape/src/palette.rs:SKY_ZENITH
 SKY_LOW = "#040c13"  # procscape/src/palette.rs:SKY_LOW
 SKY_BAND = "#0c212c"  # procscape/src/palette.rs:SKY_BAND
-GLOW_UP = 0.07  # procscape/src/sky.rs:GLOW_UP
-GLOW_DOWN = 0.018  # procscape/src/sky.rs:GLOW_DOWN
+GLOW_UP = 0.07  # procscape/src/skybox.rs:GLOW_UP
+GLOW_DOWN = 0.018  # procscape/src/skybox.rs:GLOW_DOWN
 
 # Pattern inks in Pattern order: solid, diagonal, dots, crosshatch, vertical. Order mirrored from
 # procscape/src/faceted.rs Pattern::bits, not checked by drift.py (#58).
@@ -241,10 +241,11 @@ SPOT_Z = 5.65  # procscape/src/beams/shape.rs:SPOT_Z
 SPOT_ROW = 0.3  # procscape/src/beams/shape.rs:SPOT_ROW
 SPOT_X0 = -4.4  # procscape/src/beams/shape.rs:SPOT_X0
 SPOT_DX = 0.8  # procscape/src/beams/shape.rs:SPOT_DX
-# The stub's slot past the terminal row, and how far short of the spot's depth it runs along x
-# before turning into +z for the climb (a turn and a climb at their full radii).
+# The stub's slot past the terminal row, and how far short of the spot's depth it ran along x
+# before turning into +z for the climb, as ADR-304's revision and the sheets published with it
+# draw it. The viewer's line no longer jogs (ADR-315), so JOG mirrors no source.
 SLOT_SPACING = 0.3  # procscape/src/beams/shape.rs:SLOT_SPACING
-JOG = TURN_RADIUS + FLATWISE_RADIUS  # procscape/src/beams/shape.rs:JOG
+JOG = TURN_RADIUS + FLATWISE_RADIUS
 # A beam's collar: a square frame lying in the horizon's plane.
 COLLAR = 1.2  # procscape/src/beams/shape.rs:COLLAR
 COLLAR_BAR = 0.25  # procscape/src/beams/shape.rs:COLLAR_BAR

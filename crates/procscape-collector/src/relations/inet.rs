@@ -6,13 +6,24 @@
 //! hold every one of them, a server's threads, and is ambiguous otherwise: it pairs with
 //! nothing and its sockets count as unpaired. Either way one tuple never costs work
 //! quadratic in its sockets.
+//!
+//! A connected socket that pairs with nothing and whose remote address is on no namespace
+//! read leaves the host, and is classified once more (ADR-202 decision 1): toward a local
+//! bridge when a bridge's subnet holds its remote address; as a client when its local
+//! address and port are a listening socket's in its namespace, whoever holds that socket;
+//! otherwise as a service.
 
 use std::collections::{HashMap, HashSet};
 
-use procscape_protocol::{Port, ProcessId, RelationKey, RelationKind};
+use procscape_protocol::{
+    Bridge, EndpointKey, Port, ProcessId, RelationKey, RelationKind, Role, Transport,
+};
 
 use super::{Builder, object_keys};
-use crate::nettables::{Addr, Endpoint, NsTables, Row};
+use crate::{
+    bridges,
+    nettables::{Addr, Endpoint, NsTables, Row},
+};
 
 /// Most sockets one tuple or bound endpoint may have and still pair socket by socket.
 /// Past it, a crowd the same processes hold answers as one socket, and one spread across
@@ -82,6 +93,9 @@ struct InetIndex<'a> {
     bound_udp: Vec<HashMap<Endpoint, Crowd<'a>>>,
     /// Per namespace: every non-wildcard local address of its rows, holderless ones too.
     local: Vec<HashSet<Addr>>,
+    /// Per namespace: the local endpoints of its listening rows, TCP or not, holderless ones
+    /// too, so an accepted socket is known for a client whoever listens.
+    listening: Vec<HashSet<(bool, Endpoint)>>,
     /// The same over every namespace read.
     local_all: HashSet<Addr>,
 }
@@ -95,6 +109,7 @@ impl<'a> InetIndex<'a> {
             every: HashMap::new(),
             bound_udp: vec![HashMap::new(); tables.len()],
             local: vec![HashSet::new(); tables.len()],
+            listening: vec![HashSet::new(); tables.len()],
             local_all: HashSet::new(),
         };
         let mut seen = HashSet::new();
@@ -103,6 +118,9 @@ impl<'a> InetIndex<'a> {
                 if !row.local.addr.is_wildcard() {
                     index.local[ns].insert(row.local.addr);
                     index.local_all.insert(row.local.addr);
+                }
+                if row.is_listening() {
+                    index.listening[ns].insert((row.is_tcp(), row.local));
                 }
                 if row.inode == 0 || !seen.insert(row.inode) {
                     continue;
@@ -196,12 +214,70 @@ impl<'a> InetIndex<'a> {
     fn on_host(&self, addr: Addr) -> bool {
         addr.is_loopback() || self.local_all.contains(&addr)
     }
+
+    /// Whether the connected `row` in namespace `ns` was accepted on a port served here: its
+    /// local address and port are a listening socket's, bound to that address, its family's
+    /// wildcard, or `::`, which a dual-stack socket listens on for both families.
+    fn accepted(&self, ns: usize, row: &Row) -> bool {
+        let tcp = row.is_tcp();
+        let wild = Endpoint {
+            addr: row.local.addr.wildcard(),
+            ..row.local
+        };
+        let any6 = Endpoint {
+            addr: Addr::V6([0; 16]),
+            ..row.local
+        };
+        [row.local, wild, any6]
+            .iter()
+            .any(|e| self.listening[ns].contains(&(tcp, *e)))
+    }
+}
+
+/// Where a connection off the host goes (ADR-202 decision 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leaves {
+    /// It stays on the local network of the bridge with this index.
+    Bridged(u32),
+    /// It reaches this endpoint.
+    Endpoint(EndpointKey),
+}
+
+/// Classifies the connected `row` of namespace `ns`, whose remote address is on no namespace
+/// read.
+fn classify(index: &InetIndex<'_>, bridges: &[Bridge], ns: usize, row: &Row) -> Leaves {
+    let addr = row.remote.addr.ip();
+    if let Some(bridge) = bridges::holding(bridges, addr) {
+        return Leaves::Bridged(bridge);
+    }
+    let transport = if row.is_tcp() {
+        Transport::Tcp
+    } else {
+        Transport::Udp
+    };
+    let (role, port) = if index.accepted(ns, row) {
+        (Role::Client, row.local.port)
+    } else {
+        (Role::Service, row.remote.port)
+    };
+    Leaves::Endpoint(EndpointKey {
+        role,
+        transport,
+        addr,
+        port,
+    })
 }
 
 impl Builder {
     /// Pairs the TCP and UDP sockets that `holders` (placed processes only) hold, and
-    /// counts the rest as listening, unpaired or off-host.
-    pub(super) fn inet(&mut self, tables: &[NsTables], holders: &HashMap<u64, Vec<ProcessId>>) {
+    /// counts the rest as listening, unpaired, bridged or off-host, each off-host one toward
+    /// its endpoint.
+    pub(super) fn inet(
+        &mut self,
+        tables: &[NsTables],
+        bridges: &[Bridge],
+        holders: &HashMap<u64, Vec<ProcessId>>,
+    ) {
         self.ops.spend(tables.iter().map(|t| t.rows.len()).sum());
         if self.ops.exhausted() {
             return;
@@ -258,14 +334,24 @@ impl Builder {
                 }
                 Reverse::Ambiguous | Reverse::None => false,
             };
-            if !answered {
-                let off_host = !index.on_host(row.remote.addr);
+            if answered {
+                continue;
+            }
+            if index.on_host(row.remote.addr) {
                 for &p in here {
-                    let ends = self.ends(p);
-                    if off_host {
-                        ends.off_host += 1;
-                    } else {
-                        ends.unpaired.inet += 1;
+                    self.ends(p).unpaired.inet += 1;
+                }
+                continue;
+            }
+            let leaves = classify(&index, bridges, ns, row);
+            for &p in here {
+                match leaves {
+                    Leaves::Bridged(bridge) => {
+                        *self.reach(p).bridged.entry(bridge).or_default() += 1;
+                    }
+                    Leaves::Endpoint(key) => {
+                        self.ends(p).off_host += 1;
+                        *self.reach(p).endpoints.entry(key).or_default() += 1;
                     }
                 }
             }
