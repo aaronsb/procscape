@@ -11,7 +11,9 @@
 //! A band's width stays horizontal through a climb, and a climb bends flatwise, so the riser's
 //! width lies across the heading of the last level leg: to face +z the riser is entered along
 //! +z. The stub therefore leaves the face along +z, runs along x at a turn and a climb short of
-//! the spot's depth, and turns into +z for the last of it, where it bends up.
+//! the spot's depth, and turns into +z for the last of it, where it bends up. That run along x
+//! lies over the terminal row, so it rises from mid-height to clear the row's tallest
+//! end-piece where a short tower leaves it lower.
 
 use bevy::prelude::*;
 
@@ -35,10 +37,13 @@ const ROW_SPOTS: u32 = 12;
 const CELL_SPOTS: u32 = 2 * ROW_SPOTS;
 /// The space between the terminal row's last end-piece and the beam's slot: ADR-303's
 /// spacing between neighbouring terminals.
-const SLOT_SPACING: f32 = 0.3;
+pub const SLOT_SPACING: f32 = 0.3;
 /// How far short of the spot's depth the stub runs along x: room for the turn into +z and
 /// the climb after it, each at its full radius.
-const JOG: f32 = TURN_RADIUS + FLATWISE_RADIUS;
+pub const JOG: f32 = TURN_RADIUS + FLATWISE_RADIUS;
+/// The clearance the stub keeps over the terminal row's end-pieces: ADR-303's gap from every
+/// band.
+const CLEAR: f32 = 0.1;
 /// A collar's side: a square frame lying in the horizon's plane.
 pub const COLLAR: f32 = 1.2;
 /// The width of a collar's bars, which leaves an opening of 0.7 for a beam of at most 0.6.
@@ -81,20 +86,37 @@ pub struct Stand {
     pub top: f32,
 }
 
-/// The x at which the stub leaves the face: the slot past the +x end of the terminal row,
-/// which ends at `row_end`, or the face's middle with no terminals in front of it.
-#[must_use]
-pub fn slot_x(stand: Stand, row_end: Option<f32>, count: u32) -> f32 {
-    row_end.map_or(stand.at.x, |end| end + SLOT_SPACING + width(count) * 0.5)
+/// The terminal row standing in front of a tower, as the stub needs it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Row {
+    /// The x of its +x end.
+    pub end: f32,
+    /// The height of its tallest end-piece's top above the floor.
+    pub top: f32,
 }
 
-/// The beam's centreline: out of the +z face at mid-height at `exit`, level along +z, along x
-/// a [`JOG`] short of its spot's depth, along +z into the spot, and up to `top`. With the exit
-/// already over the spot it runs straight along +z into it.
+/// The x at which the stub leaves the face: the slot past the +x end of the terminal row, or
+/// the face's middle with no terminals in front of it.
 #[must_use]
-pub fn centreline(stand: Stand, exit: f32, top: f32) -> Vec<Vec3> {
+pub fn slot_x(stand: Stand, row: Option<Row>, count: u32) -> f32 {
+    row.map_or(stand.at.x, |r| r.end + SLOT_SPACING + width(count) * 0.5)
+}
+
+/// The height above its floor the stub runs at: the face's mid-height, or where the tower is
+/// too short for that to clear its terminal row, [`CLEAR`] over the row's tallest end-piece.
+#[must_use]
+pub fn level(stand: Stand, row: Option<Row>, count: u32) -> f32 {
+    let over = row.map_or(0.0, |r| r.top + CLEAR + depth(count) * 0.5);
+    (stand.top * 0.5).max(over)
+}
+
+/// The beam's centreline: out of the +z face at `level` above its floor at `exit`, level along
+/// +z, along x a [`JOG`] short of its spot's depth, along +z into the spot, and up to `top`.
+/// With the exit already over the spot it runs straight along +z into it.
+#[must_use]
+pub fn centreline(stand: Stand, exit: f32, level: f32, top: f32) -> Vec<Vec3> {
     let spot = riser_spot(stand.at.xz(), stand.floor);
-    let y = stand.at.y + stand.top * 0.5;
+    let y = stand.at.y + level;
     let face = stand.at.z + stand.half;
     let mut line = vec![Vec3::new(exit, y, face)];
     if (exit - spot.x).abs() > 1e-3 {
@@ -172,7 +194,16 @@ mod tests {
 
     #[test]
     fn should_leave_the_face_at_mid_height_past_the_terminal_row_and_rise_at_the_spot() {
-        let line = centreline(stand(), slot_x(stand(), Some(12.4), 4), 72.15);
+        let row = Some(Row {
+            end: 12.4,
+            top: 0.8,
+        });
+        let line = centreline(
+            stand(),
+            slot_x(stand(), row, 4),
+            level(stand(), row, 4),
+            72.15,
+        );
         let spot = riser_spot(Vec2::new(10.0, 20.0), 0);
         // The slot: the row's end, ADR-303's spacing, and half the beam (0.45 wide at 4).
         let exit = 12.4 + 0.3 + 0.225;
@@ -193,13 +224,32 @@ mod tests {
     }
 
     #[test]
+    fn should_run_at_mid_height_unless_the_terminal_row_stands_taller() {
+        // Mid-height of a selection box 8.3 tall.
+        assert!(near(level(stand(), None, 1), 4.15));
+        let row = |top| Some(Row { end: 11.0, top });
+        assert!(
+            near(level(stand(), row(2.4), 16), 4.15),
+            "a tall tower clears it"
+        );
+        let mut short = stand();
+        short.top = 1.65;
+        // Over a box 2.4 tall: the gap of 0.1 and half the beam's 0.2 depth.
+        assert!(near(level(short, row(2.4), 16), 2.6));
+        assert!(
+            near(level(short, row(0.4), 16), 0.825),
+            "a low row leaves it at mid-height"
+        );
+    }
+
+    #[test]
     fn should_leave_the_face_middle_without_terminals_and_run_straight_over_its_spot() {
         assert!(near(slot_x(stand(), None, 37), 10.0));
         let mut up = stand();
         up.floor = 1;
         up.at.y = 18.0;
         let spot = riser_spot(Vec2::new(10.0, 20.0), 1);
-        let line = centreline(up, spot.x, 90.0);
+        let line = centreline(up, spot.x, level(up, None, 1), 90.0);
         assert_eq!(line.len(), 3, "{line:?}");
         assert!(line[0].distance(Vec3::new(spot.x, 22.15, 21.4)) < 1e-4);
     }

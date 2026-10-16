@@ -2,9 +2,10 @@
 //! held horizon, the beams of each category swept into one mesh of the shared faceted
 //! material, and each collar as four steel bars.
 //!
-//! Beams are laid again whenever their counts, a tower, the horizon or a terminal row change,
-//! and drawn again only when that moves or resizes one. There are tens of them on a desktop,
-//! one per process talking off the host, so every beam mesh and collar is simply rebuilt.
+//! Beams are laid again whenever their counts, the horizon, a terminal row or the tower of a
+//! process with a beam change, and drawn again only when that moves, resizes, recolours, adds
+//! or removes one. There are tens of them on a desktop, one per process talking off the host,
+//! so every beam mesh and collar is then simply rebuilt.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -14,16 +15,16 @@ use procscape_protocol::ProcessId;
 
 use super::{
     DrawnBeam, DrawnBeams, Rising,
-    shape::{COLLAR_THICK, Stand, centreline, collar_bars, depth, slot_x, width},
+    shape::{COLLAR_THICK, Row, Stand, centreline, collar_bars, depth, level, slot_x, width},
 };
 use crate::{
     buses,
     faceted::{self, Faceted},
     palette,
-    routes::Kind,
+    routes::{BAND_WIDTH, Kind},
     strata::HeldHorizon,
     sweep::MeshData,
-    terminals::{DrawnTerminal, DrawnTerminals, scale},
+    terminals::{DrawnTerminal, DrawnTerminals},
     towers::Tower,
 };
 
@@ -34,8 +35,10 @@ const ONE_BUS: [u32; 4] = [1; 4];
 #[derive(Component)]
 pub(super) struct BeamPart;
 
-/// Lays every beam again when what places one changed, and draws them again when that moved
-/// or resized any.
+/// Lays every beam again when what places one changed. The labels, picking and the inspector
+/// always take the new beams; the meshes and collars are built again only when a beam's
+/// shape or colour changed or one came or went, so a count that moves within a power of two
+/// rebuilds nothing.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn follow(
     mut commands: Commands,
@@ -45,31 +48,34 @@ pub(super) fn follow(
     horizon: Res<HeldHorizon>,
     terminals: Res<DrawnTerminals>,
     towers: Query<&Tower>,
-    retowered: Query<(), Changed<Tower>>,
+    retowered: Query<&Tower, Changed<Tower>>,
     parts: Query<Entity, With<BeamPart>>,
     mut drawn: ResMut<DrawnBeams>,
 ) {
-    if !rising.is_changed()
-        && !horizon.is_changed()
-        && !terminals.is_changed()
-        && retowered.is_empty()
-    {
+    // Only a tower with a beam beside it moves one, as only one a bus reaches reroutes buses.
+    let moved = retowered.iter().any(|t| rising.holds(t.id));
+    if !rising.is_changed() && !horizon.is_changed() && !terminals.is_changed() && !moved {
         return;
     }
     let beams = lay(&rising, horizon.0, &terminals.0, towers.iter());
-    if beams == drawn.0 {
+    let same_shape = beams.len() == drawn.0.len()
+        && beams.iter().zip(&drawn.0).all(|(a, b)| {
+            (a.id, a.category, &a.line, a.size) == (b.id, b.category, &b.line, b.size)
+        });
+    drawn.0 = beams;
+    if same_shape {
         return;
     }
     for entity in &parts {
         commands.entity(entity).despawn();
     }
     let mut by_category: BTreeMap<usize, MeshData> = BTreeMap::new();
-    for beam in &beams {
+    for beam in &drawn.0 {
         by_category.entry(beam.category).or_default().sweep_scaled(
             &beam.line,
             &ONE_BUS[..beam.line.len() - 1],
             &[],
-            scale(beam.count),
+            beam.size.x / BAND_WIDTH,
         );
     }
     let flags = buses::pattern(Kind::Inet).bits() | buses::arrows(Kind::Inet).bits();
@@ -85,7 +91,7 @@ pub(super) fn follow(
     }
     let [r, g, b, _] = palette::STEEL.to_srgba().to_u8_array();
     let steel = MeshTag::new(faceted::tag_value([r, g, b], 0));
-    for beam in &beams {
+    for beam in &drawn.0 {
         let level = beam.top().y - COLLAR_THICK;
         for (centre, size) in collar_bars(beam.top().xz(), level) {
             commands.spawn((
@@ -98,12 +104,30 @@ pub(super) fn follow(
             ));
         }
     }
-    drawn.0 = beams;
+}
+
+/// Each process's terminal row as drawn: the x of its +x end and the height of its tallest
+/// end-piece's top, both in the world.
+fn rows(terminals: &[DrawnTerminal]) -> HashMap<ProcessId, Row> {
+    let mut rows: HashMap<ProcessId, Row> = HashMap::new();
+    for t in terminals {
+        let hi = t.bounds().1;
+        rows.entry(t.id)
+            .and_modify(|r| {
+                r.end = r.end.max(hi.x);
+                r.top = r.top.max(hi.y);
+            })
+            .or_insert(Row {
+                end: hi.x,
+                top: hi.y,
+            });
+    }
+    rows
 }
 
 /// Each beam to draw, by process: from its tower's +z face, past the +x end of the terminal
-/// row drawn in front of it, up to a collar lying on `horizon`. A beam whose process has no
-/// tower yet is not drawn.
+/// row drawn in front of it and over its end-pieces, up to a collar lying on `horizon`. A
+/// beam whose process has no tower yet is not drawn.
 pub(super) fn lay<'a>(
     rising: &Rising,
     horizon: Horizon,
@@ -111,14 +135,7 @@ pub(super) fn lay<'a>(
     towers: impl Iterator<Item = &'a Tower>,
 ) -> Vec<DrawnBeam> {
     let towers: HashMap<ProcessId, &Tower> = towers.map(|t| (t.id, t)).collect();
-    let mut row_ends: HashMap<ProcessId, f32> = HashMap::new();
-    for t in terminals {
-        let end = t.bounds().1.x;
-        row_ends
-            .entry(t.id)
-            .and_modify(|e| *e = e.max(end))
-            .or_insert(end);
-    }
+    let rows = rows(terminals);
     let top = horizon.height() + COLLAR_THICK;
     rising
         .shown()
@@ -135,13 +152,18 @@ pub(super) fn lay<'a>(
                 half: tower.width * 0.5 + buses::BOX_MARGIN,
                 top: tower.height + buses::BOX_MARGIN,
             };
-            let slot = slot_x(stand, row_ends.get(&id).copied(), count);
+            // The row's top, measured from the tower's floor.
+            let row = rows.get(&id).map(|r| Row {
+                top: r.top - stand.at.y,
+                ..*r
+            });
+            let exit = slot_x(stand, row, count);
             Some(DrawnBeam {
                 id,
                 count,
                 text: format!("off host ×{count}"),
                 category: tower.category,
-                line: centreline(stand, slot, top),
+                line: centreline(stand, exit, level(stand, row, count), top),
                 size: Vec2::new(width(count), depth(count)),
             })
         })

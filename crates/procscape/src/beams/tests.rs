@@ -142,6 +142,55 @@ fn should_leave_the_slot_past_the_terminal_row() {
     );
 }
 
+/// Whether the boxes `a` and `b`, each by its lowest and highest corners, overlap.
+fn meet((alo, ahi): (Vec3, Vec3), (blo, bhi): (Vec3, Vec3)) -> bool {
+    alo.cmplt(bhi).all() && blo.cmplt(ahi).all()
+}
+
+#[test]
+fn should_carry_the_stub_clear_of_the_terminal_row_in_front_of_a_wide_short_tower() {
+    // A tower as wide as a card grows (MAX_WIDTH) and short, as one huge mapping makes it,
+    // with a large unpaired box in front.
+    let mut wide = tower_of(pid(1), 2, spot(0.0));
+    for slot in &mut wide.stack.slots {
+        slot.width = 3.0;
+    }
+    let ends = Ends {
+        unpaired: procscape_protocol::Unpaired {
+            unix: 16,
+            pipe: 0,
+            inet: 0,
+        },
+        off_host: 16,
+        ..Ends::default()
+    };
+    let mut frames = frames();
+    frames.run(vec![
+        FeedEvent::Upsert(vec![wide]),
+        FeedEvent::Ends(vec![(pid(1), ends)]),
+    ]);
+    let terminals = frames
+        .app
+        .world()
+        .resource::<crate::terminals::DrawnTerminals>()
+        .0
+        .clone();
+    assert_eq!(terminals.len(), 1);
+    let beam = &drawn(&frames)[0];
+    // Each level leg of the stub, swept to the beam's width and depth.
+    let reach = Vec3::new(beam.size.x, beam.size.y, beam.size.x) * 0.5;
+    for leg in beam
+        .line
+        .windows(2)
+        .filter(|w| (w[0].y - w[1].y).abs() < 1e-4)
+    {
+        let swept = (leg[0].min(leg[1]) - reach, leg[0].max(leg[1]) + reach);
+        for t in &terminals {
+            assert!(!meet(swept, t.bounds()), "{leg:?} meets {:?}", t.bounds());
+        }
+    }
+}
+
 #[test]
 fn should_widen_the_beam_as_its_count_doubles_and_drop_it_once_its_count_holds_at_none() {
     let mut frames = frames();
@@ -175,6 +224,38 @@ fn should_take_an_exited_processs_beam_with_its_tower() {
     ]);
     frames.run(vec![FeedEvent::Remove(vec![pid(1)])]);
     assert!(drawn(&frames).is_empty(), "at once, without holding");
+    assert_eq!(
+        frames.app.world().resource::<Rising>().shown().count(),
+        0,
+        "dropped from the beams to draw, not merely left without a tower"
+    );
+}
+
+/// Every entity drawing beams or collars.
+fn parts(frames: &mut Frames) -> Vec<Entity> {
+    let world = frames.app.world_mut();
+    let mut parts: Vec<Entity> = world
+        .query_filtered::<Entity, With<BeamPart>>()
+        .iter(world)
+        .collect();
+    parts.sort();
+    parts
+}
+
+#[test]
+fn should_relabel_without_rebuilding_when_a_count_moves_within_a_power_of_two() {
+    let mut frames = frames();
+    frames.run(vec![
+        FeedEvent::Upsert(vec![tower_of(pid(1), 2, spot(0.0))]),
+        FeedEvent::Ends(vec![(pid(1), off(37))]),
+    ]);
+    let before = parts(&mut frames);
+    frames.run(vec![FeedEvent::Ends(vec![(pid(1), off(38))])]);
+    assert_eq!(drawn(&frames)[0].text, "off host ×38", "the label follows");
+    assert_eq!(parts(&mut frames), before, "the mesh and collar stay");
+    // A doubling widens it, which rebuilds.
+    frames.run(vec![FeedEvent::Ends(vec![(pid(1), off(8))])]);
+    assert_ne!(parts(&mut frames), before);
 }
 
 #[test]

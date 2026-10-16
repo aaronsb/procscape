@@ -65,6 +65,12 @@ impl Rising {
         self.held.len() != before
     }
 
+    /// Whether `id` has a beam to draw.
+    #[must_use]
+    pub fn holds(&self, id: ProcessId) -> bool {
+        self.held.contains_key(&id)
+    }
+
     /// Each beam to draw and its count, by process.
     pub fn shown(&self) -> impl Iterator<Item = (ProcessId, u32)> + '_ {
         self.held.iter().map(|(id, h)| (*id, h.count))
