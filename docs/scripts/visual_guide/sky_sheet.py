@@ -205,8 +205,9 @@ def where(svg, y):
     callout(svg, e.p(330, 70), (980, y + 170),
             ["From below the horizon it lies above eye level, from",
              "above it lies below, and seen from afar it nears eye",
-             "level, as a horizon does. Only the held horizon and the",
-             "floor move it, so it holds still while the camera turns."])
+             "level, as a horizon does. It follows the eye, the held",
+             "horizon and the floor; it holds still as the camera",
+             "turns in place."])
 
 
 def modes(svg, y):

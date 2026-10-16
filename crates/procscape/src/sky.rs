@@ -197,26 +197,39 @@ mod tests {
         assert!(luminance(DARK.ground) < luminance(DARK.band));
     }
 
-    /// What stands against the sky reads against its brightest part: the horizon's outline in
-    /// grid colour stays brighter than the band, and the steel of the frame's labels, collars
-    /// and off-host lines and the category colours keep at least 4.5:1 against it.
+    /// What stands against the sky reads against it: the horizon's outline in grid colour
+    /// stays brighter than the band, and steel (ADR-304 decision 8) and every category colour
+    /// keep at least 4.5:1 against both the band and the zenith.
     #[test]
-    fn should_keep_the_horizons_outline_steel_and_every_category_legible_on_the_band() {
+    fn should_keep_the_horizons_outline_steel_and_every_category_legible_on_the_sky() {
         assert!(luminance(palette::GRID) > luminance(DARK.band));
-        assert!(contrast(palette::STEEL, DARK.band) >= 4.5);
-        for (i, &c) in palette::CATEGORIES.iter().enumerate() {
+        for (part, sky) in [("band", DARK.band), ("zenith", DARK.zenith)] {
             assert!(
-                contrast(c, DARK.band) >= 4.5,
-                "category {i} reads against the band"
+                contrast(palette::STEEL, sky) >= 4.5,
+                "steel reads against the {part}"
             );
+            for (i, &c) in palette::CATEGORIES.iter().enumerate() {
+                assert!(
+                    contrast(c, sky) >= 4.5,
+                    "category {i} reads against the {part}"
+                );
+            }
         }
     }
 
-    /// The band follows the floor and the held horizon as each changes.
+    /// The sky lands at depth 0 only because the camera's projection sends every point at
+    /// infinity there: its z row is (0, 0, 0, near), whatever the direction. An oblique near
+    /// plane or a finite reversed-z projection would break this (ADR-316 decision 1).
     #[test]
-    // The frame is the very arithmetic the expectations repeat, so they compare exactly.
-    #[allow(clippy::float_cmp)]
-    fn should_move_the_band_with_the_floor_and_the_held_horizon() {
+    fn should_send_every_direction_to_the_far_end_under_the_cameras_projection() {
+        use bevy::camera::{CameraProjection, PerspectiveProjection};
+        let p = PerspectiveProjection::default();
+        let m = p.get_clip_from_view();
+        assert_eq!(m.row(2), Vec4::new(0.0, 0.0, 0.0, p.near));
+    }
+
+    /// The scene's sky over a floor and a held horizon at their defaults.
+    fn app() -> App {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .init_resource::<Assets<Mesh>>()
@@ -226,34 +239,81 @@ mod tests {
             .add_systems(Startup, spawn_sky)
             .add_systems(Update, fit_sky);
         app.update();
-        let frame = |app: &mut App| {
-            let world = app.world_mut();
-            let handle = world
-                .query_filtered::<&MeshMaterial3d<SkyMaterial>, With<Sky>>()
-                .single(world)
-                .unwrap()
-                .0
-                .clone();
-            world
-                .resource::<Assets<SkyMaterial>>()
-                .get(&handle)
-                .unwrap()
-                .sky
-                .frame
-        };
-        let start = frame(&mut app);
-        assert_eq!(start.w, Horizon::default().height());
+        app
+    }
 
-        app.world_mut().resource_mut::<HeldHorizon>().0 = Horizon::laid_out(2);
-        *app.world_mut().resource_mut::<FloorBounds>() = FloorBounds {
-            lo: Vec2::new(-40.0, -10.0),
-            hi: Vec2::new(80.0, 30.0),
-        };
+    /// The sky's frame (floor centre, half-diagonal, horizon height) and the tick at which its
+    /// materials were last written.
+    fn frame(app: &mut App) -> (Vec4, u32) {
+        let world = app.world_mut();
+        let handle = world
+            .query_filtered::<&MeshMaterial3d<SkyMaterial>, With<Sky>>()
+            .single(world)
+            .unwrap()
+            .0
+            .clone();
+        let written = world
+            .get_resource_change_ticks::<Assets<SkyMaterial>>()
+            .unwrap()
+            .changed
+            .get();
+        let sky = world
+            .resource::<Assets<SkyMaterial>>()
+            .get(&handle)
+            .unwrap()
+            .sky;
+        (sky.frame, written)
+    }
+
+    /// A floor of its own, away from the default.
+    const WIDER: FloorBounds = FloorBounds {
+        lo: Vec2::new(-40.0, -10.0),
+        hi: Vec2::new(80.0, 30.0),
+    };
+
+    /// A new floor moves the band's wall and keeps its height.
+    #[test]
+    // The frame is the very arithmetic the expectations repeat, so they compare exactly.
+    #[allow(clippy::float_cmp)]
+    fn should_move_the_band_with_the_floor_alone() {
+        let mut app = app();
+        let (start, written) = frame(&mut app);
+        *app.world_mut().resource_mut::<FloorBounds>() = WIDER;
         app.update();
-        let moved = frame(&mut app);
-        let (centre, half) = app.world().resource::<FloorBounds>().floor();
-        assert_eq!(moved.w, Horizon::laid_out(2).height());
+        let (moved, rewritten) = frame(&mut app);
+        assert_ne!(rewritten, written, "a moved floor writes the material");
+        let (centre, half) = WIDER.floor();
         assert_eq!(moved.truncate(), centre.extend(half.length()));
-        assert_ne!(moved, start);
+        assert_eq!(moved.w, start.w, "the horizon's height is unchanged");
+    }
+
+    /// A new held horizon moves the band's height and keeps its wall.
+    #[test]
+    #[allow(clippy::float_cmp)]
+    fn should_move_the_band_with_the_held_horizon_alone() {
+        let mut app = app();
+        let (start, _) = frame(&mut app);
+        assert_eq!(start.w, Horizon::default().height());
+        app.world_mut().resource_mut::<HeldHorizon>().0 = Horizon::laid_out(2);
+        app.update();
+        let (moved, _) = frame(&mut app);
+        assert_eq!(moved.w, Horizon::laid_out(2).height());
+        assert_eq!(moved.truncate(), start.truncate(), "the wall is unchanged");
+    }
+
+    /// With neither the floor nor the horizon changed, or the floor set to the value it
+    /// already had, the material is not written, so its bind group is not prepared again
+    /// (ADR-316 decision 7).
+    #[test]
+    fn should_leave_the_material_unwritten_when_nothing_moved() {
+        let mut app = app();
+        let (_, before) = frame(&mut app);
+        app.update();
+        app.update();
+        assert_eq!(frame(&mut app).1, before, "an idle frame writes nothing");
+        let same = *app.world().resource::<FloorBounds>();
+        *app.world_mut().resource_mut::<FloorBounds>() = same;
+        app.update();
+        assert_eq!(frame(&mut app).1, before, "the same floor writes nothing");
     }
 }

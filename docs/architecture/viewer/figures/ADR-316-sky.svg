@@ -561,8 +561,9 @@
 <circle cx="778" cy="704" r="2.2" fill="#5f7584"/>
 <text x="980" y="736" font-size="12" fill="#d8dee6">From below the horizon it lies above eye level, from</text>
 <text x="980" y="751.6" font-size="12" fill="#d8dee6">above it lies below, and seen from afar it nears eye</text>
-<text x="980" y="767.2" font-size="12" fill="#d8dee6">level, as a horizon does. Only the held horizon and the</text>
-<text x="980" y="782.8" font-size="12" fill="#d8dee6">floor move it, so it holds still while the camera turns.</text>
+<text x="980" y="767.2" font-size="12" fill="#d8dee6">level, as a horizon does. It follows the eye, the held</text>
+<text x="980" y="782.8" font-size="12" fill="#d8dee6">horizon and the floor; it holds still as the camera</text>
+<text x="980" y="798.4" font-size="12" fill="#d8dee6">turns in place.</text>
 <rect x="16" y="878" width="1408" height="340" rx="6" fill="#06121a" stroke="#1c3c4c"/>
 <text x="30" y="900" font-size="14" fill="#d8dee6" font-weight="bold">Three modes, one landscape</text>
 <g clip-path="url(#clip1)">
