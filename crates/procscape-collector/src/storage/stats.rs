@@ -1,6 +1,7 @@
 //! Swap areas from `/proc/swaps` each scan, and each disk's running I/O totals from
 //! `/proc/diskstats` each tick (ADR-203 decisions 4 and 5). Every number is checked and a
-//! malformed row is skipped.
+//! malformed row is skipped; a read cut at its bound loses its last, partial row
+//! ([`whole_rows`]), which would otherwise parse as a truncated number.
 
 use procscape_protocol::{DiskIo, SwapArea, SwapKind, encode_dev};
 
@@ -12,6 +13,18 @@ pub const MAX_SWAPS: usize = 64;
 pub const MAX_SWAPS_FILE: usize = 64 << 10;
 /// Most bytes of `/proc/diskstats` read.
 pub const MAX_DISKSTATS_FILE: usize = 1 << 20;
+
+/// `text` read with at most `cap` bytes, without a last row the cap cut: when the read
+/// filled its cap and does not end in a newline, everything after the last newline.
+#[must_use]
+pub fn whole_rows(text: &[u8], cap: usize) -> &[u8] {
+    if text.len() < cap || text.ends_with(b"\n") {
+        return text;
+    }
+    text.iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(&[][..], |end| &text[..=end])
+}
 
 /// One `/proc/swaps` row, before what it lies on is placed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,6 +157,23 @@ mod tests {
                 io_ms: 900
             }],
             "the partition is not a disk; the malformed and short rows are skipped"
+        );
+    }
+
+    #[test]
+    fn should_drop_a_last_row_the_cap_cut() {
+        // sdb's row ends mid-number: its busy time was 900 before the cap cut it to 9.
+        let text = b" 8 0 sda 1 2 3 4 5 6 7 8 0 10 11\n 8 16 sdb 1 2 3000 4 5 6 7000 8 0 9";
+        assert_eq!(whole_rows(text, text.len()), &text[..33], "cut at the cap");
+        assert_eq!(whole_rows(text, text.len() + 1), &text[..], "read whole");
+        assert_eq!(whole_rows(&text[..33], 33), &text[..33], "cut on a newline");
+        assert!(whole_rows(b"no newline", 10).is_empty());
+        let io = parse_diskstats(whole_rows(text, text.len()), |_| true);
+        assert_eq!(io.len(), 1, "sdb's cut row is dropped: {io:?}");
+        assert_eq!(
+            parse_diskstats(text, |_| true).len(),
+            2,
+            "which alone would parse"
         );
     }
 

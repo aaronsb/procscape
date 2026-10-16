@@ -371,7 +371,7 @@ impl StorageState {
             return Vec::new();
         }
         let sent: HashSet<u32> = filesystems.iter().map(|f| f.dev).collect();
-        stats::parse_swaps(&text)
+        stats::parse_swaps(stats::whole_rows(&text, MAX_SWAPS_FILE))
             .iter()
             .map(|row| {
                 let on = match row.kind {
@@ -399,7 +399,9 @@ impl StorageState {
             return Vec::new();
         }
         let whole: HashSet<u32> = blocks.devices.iter().map(|d| d.dev).collect();
-        stats::parse_diskstats(&text, |dev| whole.contains(&dev))
+        stats::parse_diskstats(stats::whole_rows(&text, MAX_DISKSTATS_FILE), |dev| {
+            whole.contains(&dev)
+        })
     }
 
     /// Counts each process's regular files per filesystem and returns the counts that
