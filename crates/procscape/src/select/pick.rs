@@ -1,6 +1,6 @@
 //! What a click lands on: a press that stays in place becomes a click, and the click's ray
-//! meets a tower, a terminal's end-piece, a beam, a piece of firmware, a bus, an endpoint or a
-//! cloud.
+//! meets a tower, a terminal's end-piece, a beam, a piece of firmware, a core, a bus, an
+//! endpoint or a cloud.
 //!
 //! Picking tests the pointer's ray against each tower's box: its footprint by its widest box,
 //! from its floor to the top of its lid as drawn ([`Extent`]), wherever it stands now, so a
@@ -8,10 +8,11 @@
 //! end-piece as drawn ([`DrawnTerminal::bounds`]); against each beam's collar
 //! ([`DrawnBeam::collar`]) and, as a bus is picked, its line and fan curves within a few
 //! pixels ([`lines::hit`]); against each piece of firmware the floor does not hide
-//! ([`DrawnPiece::bounds`]); against each bus's centreline as drawn; and in the sky against
-//! each endpoint's box ([`DrawnEndpoint::bounds`]) and each cloud square's place on the
-//! deck. A box around the camera is skipped: the tower it belongs to is not drawn from
-//! inside. The ray passes through the translucent slabs of upper floors.
+//! ([`DrawnPiece::bounds`]); against each core's pyramid it does not hide
+//! ([`Pyramid::bounds`]); against each bus's centreline as drawn; and in the sky against each
+//! endpoint's box ([`DrawnEndpoint::bounds`]) and each cloud square's place on the deck. A box
+//! around the camera is skipped: the tower it belongs to is not drawn from inside. The ray
+//! passes through the translucent slabs of upper floors.
 
 use bevy::prelude::*;
 use bevy_egui::input::EguiWantsInput;
@@ -22,6 +23,7 @@ use crate::{
     beams::DrawnBeam,
     buses::lines::{self, BusLine},
     camera::FlyCamera,
+    cores::Pyramid,
     firmware::Piece,
     sky::{DrawnEndpoint, DrawnSky},
     terminals::{Class, DrawnTerminal},
@@ -145,6 +147,8 @@ pub(super) enum Target {
     Bus(BusSelection),
     /// A piece of firmware.
     Firmware(Piece),
+    /// A core, by its CPU's number.
+    Core(u32),
     /// An endpoint or a cloud.
     Sky(SkyPick),
 }
@@ -154,10 +158,10 @@ pub(super) enum Target {
 pub(super) type Slab = (Piece, Vec3, Vec3);
 
 /// What a click along `ray` selects: the tower, terminal end-piece, beam, piece of firmware,
-/// bus, endpoint or cloud it meets first, a pixel reaching `per_px` at unit distance. A
+/// core, bus, endpoint or cloud it meets first, a pixel reaching `per_px` at unit distance. A
 /// terminal or a beam selects its process, with itself in focus. A beam's line, drawn a pixel
 /// or two wide, is met within a bus's pixel reach of it, and wins over a box only where it is
-/// nearer.
+/// nearer. `firmware` and `cores` are those the ray may meet: none the floor hides.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn target_at(
     ray: Ray3d,
@@ -167,6 +171,7 @@ pub(super) fn target_at(
     beams: &[DrawnBeam],
     firmware: &[Slab],
     buses: &[BusLine],
+    cores: &[Pyramid],
     sky: &DrawnSky,
 ) -> Option<Target> {
     #[derive(Clone, Copy)]
@@ -175,6 +180,7 @@ pub(super) fn target_at(
         Terminal(ProcessId, Class),
         Beam(ProcessId),
         Firmware(Piece),
+        Core(u32),
         Endpoint(u32),
         Cloud(crate::sky::CloudKey),
     }
@@ -198,6 +204,10 @@ pub(super) fn target_at(
                 .iter()
                 .map(|&(piece, lo, hi)| (Hit::Firmware(piece), lo, hi)),
         )
+        .chain(cores.iter().map(|p| {
+            let (lo, hi) = p.bounds();
+            (Hit::Core(p.number), lo, hi)
+        }))
         .chain(sky.endpoints.iter().map(|e: &DrawnEndpoint| {
             // Raised a hair below the deck, so from beneath it wins over its own square.
             let (lo, hi) = e.bounds();
@@ -245,6 +255,7 @@ pub(super) fn target_at(
         Hit::Terminal(id, class) => terminal_selection(towers, id, class).map(Target::Object),
         Hit::Beam(id) => beam_selection(towers, id).map(Target::Object),
         Hit::Firmware(piece) => Some(Target::Firmware(piece)),
+        Hit::Core(number) => Some(Target::Core(number)),
         Hit::Endpoint(id) => Some(Target::Sky(SkyPick::Endpoint(id))),
         Hit::Cloud(key) => Some(Target::Sky(SkyPick::Cloud(key))),
     }

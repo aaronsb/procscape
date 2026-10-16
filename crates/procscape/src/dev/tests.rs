@@ -124,6 +124,10 @@ fn should_parse_select_and_click_and_refuse_the_rest() {
     );
     assert_eq!(parse_select("select", "none"), Ok(SelectRequest::Clear));
     assert_eq!(
+        parse_select("select", "core 17"),
+        Ok(SelectRequest::Core(17))
+    );
+    assert_eq!(
         parse_select("select", "bus 42 7"),
         Ok(SelectRequest::Bus(42, 7, None))
     );

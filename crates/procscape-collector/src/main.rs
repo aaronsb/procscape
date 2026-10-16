@@ -7,6 +7,7 @@
 //! with `--viewer`, or one viewer admitted by a code the operator asks for.
 
 mod bridges;
+mod cpus;
 mod endpoint_table;
 mod fds;
 mod firmware;
@@ -105,6 +106,25 @@ fn mib(bytes: usize) -> f64 {
     bytes as f64 / f64::from(1 << 20)
 }
 
+/// Prints each bridge with its index, state and subnets (ADR-202 decision 3). Names are
+/// filtered to printable ASCII when read, so they print raw.
+fn print_bridges(bridges: &[procscape_protocol::Bridge]) {
+    for b in bridges {
+        let subnets: Vec<String> = b
+            .subnets
+            .iter()
+            .map(|s| format!("{}/{}", s.addr, s.prefix))
+            .collect();
+        println!(
+            "  bridge {} (index {}, {}): {}",
+            b.name,
+            b.index,
+            if b.up { "up" } else { "down" },
+            subnets.join(" ")
+        );
+    }
+}
+
 fn dump(cli: &Cli, interval: Duration, scan_every: u32) -> io::Result<()> {
     let (firmware, cost) = firmware::read();
     let mut state = State::new(cli.threads, cli.conceal)
@@ -154,22 +174,10 @@ fn dump(cli: &Cli, interval: Duration, scan_every: u32) -> io::Result<()> {
         .map(|(r, n)| format!("{} {n}", r.label()))
         .collect();
     println!("  roles: {}", role_counts.join(" · "));
+    print_cpus(&snapshot.cpus, state.report.cpus_us);
     if let Some(scan) = &state.report.scan {
         println!("{scan}");
-        for b in &snapshot.bridges {
-            let subnets: Vec<String> = b
-                .subnets
-                .iter()
-                .map(|s| format!("{}/{}", s.addr, s.prefix))
-                .collect();
-            println!(
-                "  bridge {} (index {}, {}): {}",
-                b.name,
-                b.index,
-                if b.up { "up" } else { "down" },
-                subnets.join(" ")
-            );
-        }
+        print_bridges(&snapshot.bridges);
         print_wire_cost(&snapshot)?;
     }
 
@@ -198,14 +206,31 @@ fn dump(cli: &Cli, interval: Duration, scan_every: u32) -> io::Result<()> {
         }
     );
     println!(
-        "  read {:.0} ms · apply {:.1} ms · {} maps parsed",
-        r.read_ms, r.apply_ms, r.maps_parsed
+        "  read {:.0} ms · apply {:.1} ms · {} maps parsed · /proc/stat {:.0} µs, {} CPUs' busy share moved",
+        r.read_ms,
+        r.apply_ms,
+        r.maps_parsed,
+        r.cpus_us,
+        delta.cpu_busy.len()
     );
 
     if let Some(pid) = cli.pid {
         dump_process(&state, pid);
     }
     Ok(())
+}
+
+/// Prints the CPUs' topology and what reading their busy shares cost (ADR-305 §8).
+fn print_cpus(cpus: &[procscape_protocol::Cpu], micros: f64) {
+    let cores: std::collections::BTreeSet<(u32, u32)> =
+        cpus.iter().map(|c| (c.package, c.core)).collect();
+    let packages: std::collections::BTreeSet<u32> = cpus.iter().map(|c| c.package).collect();
+    println!(
+        "  cpus: {} online on {} cores in {} packages · /proc/stat read and parsed in {micros:.0} µs",
+        cpus.len(),
+        cores.len(),
+        packages.len()
+    );
 }
 
 /// Prints the firmware read at start (ADR-305 §11) and what reading it cost; `bytes` is what

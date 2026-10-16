@@ -125,6 +125,7 @@ fn should_select_a_terminals_process_with_the_terminal_in_focus() {
             &[],
             &[],
             &[],
+            &[],
             &DrawnSky::default()
         ),
         Some(Target::Object(Selection {
@@ -144,6 +145,7 @@ fn should_select_a_terminals_process_with_the_terminal_in_focus() {
             &[],
             &[],
             &[],
+            &[],
             &DrawnSky::default()
         ),
         Some(Target::Object(Selection {
@@ -158,6 +160,7 @@ fn should_select_a_terminals_process_with_the_terminal_in_focus() {
             1e-3,
             &[],
             &terminals,
+            &[],
             &[],
             &[],
             &[],
@@ -239,6 +242,7 @@ fn should_select_a_beams_process_with_the_beam_in_focus_by_its_riser_or_its_coll
             &beams,
             &[],
             &[],
+            &[],
             &DrawnSky::default()
         ),
         selection
@@ -254,6 +258,7 @@ fn should_select_a_beams_process_with_the_beam_in_focus_by_its_riser_or_its_coll
             &beams,
             &[],
             &[],
+            &[],
             &DrawnSky::default()
         ),
         selection
@@ -265,6 +270,7 @@ fn should_select_a_beams_process_with_the_beam_in_focus_by_its_riser_or_its_coll
             &[],
             &[],
             &beams,
+            &[],
             &[],
             &[],
             &DrawnSky::default()
@@ -600,6 +606,7 @@ fn should_pick_whichever_of_a_bus_and_a_tower_the_ray_meets_first() {
         &[],
         &[],
         &lines,
+        &[],
         &DrawnSky::default(),
     ) else {
         panic!("the bus stands before the tower");
@@ -620,6 +627,7 @@ fn should_pick_whichever_of_a_bus_and_a_tower_the_ray_meets_first() {
             &[],
             &[],
             &lines,
+            &[],
             &DrawnSky::default()
         ),
         Some(Target::Object(Selection {
@@ -655,6 +663,7 @@ fn should_pick_the_bus_that_hops_over_another_where_the_ray_meets_both() {
         &[],
         &[],
         &[under, over],
+        &[],
         &DrawnSky::default(),
     ) else {
         panic!("a bus under the ray");
@@ -680,6 +689,7 @@ fn should_pick_a_tower_over_a_bus_running_along_its_foot_that_the_ray_only_nears
             &[],
             &[],
             std::slice::from_ref(&foot),
+            &[],
             &DrawnSky::default()
         ),
         Some(Target::Object(Selection {
@@ -691,7 +701,17 @@ fn should_pick_a_tower_over_a_bus_running_along_its_foot_that_the_ray_only_nears
     );
     // With no tower there, the near miss picks the bus.
     assert!(matches!(
-        target_at(ray, 4e-3, &[], &[], &[], &[], &[foot], &DrawnSky::default()),
+        target_at(
+            ray,
+            4e-3,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[foot],
+            &[],
+            &DrawnSky::default()
+        ),
         Some(Target::Bus(_))
     ));
 }
@@ -1243,7 +1263,7 @@ fn should_pick_an_endpoint_over_its_own_cloud_square_from_below() {
     let vertex = sky.endpoint(5).unwrap().vertex;
     let up = down_from(vertex - Vec3::Y * 50.0, vertex + Vec3::Y);
     assert_eq!(
-        target_at(up, 1e-3, &[], &[], &[], &[], &[], &sky),
+        target_at(up, 1e-3, &[], &[], &[], &[], &[], &[], &sky),
         Some(Target::Sky(SkyPick::Endpoint(5)))
     );
 }
@@ -1256,7 +1276,7 @@ fn should_pick_a_cloud_by_its_square_on_the_deck() {
     let at = Vec3::new(corner.x, sky.deck, corner.y);
     let down = down_from(at + Vec3::Y * 40.0, at);
     assert_eq!(
-        target_at(down, 1e-3, &[], &[], &[], &[], &[], &sky),
+        target_at(down, 1e-3, &[], &[], &[], &[], &[], &[], &sky),
         Some(Target::Sky(SkyPick::Cloud(cloud.key)))
     );
 }
@@ -1291,4 +1311,56 @@ fn should_forget_a_selected_endpoint_once_it_is_no_longer_drawn() {
     app.insert_resource(DrawnSky::default());
     app.update();
     assert_eq!(app.world().resource::<SelectedSky>().0, None);
+}
+
+#[test]
+fn should_select_a_core_its_ray_meets_before_any_tower() {
+    use crate::cores::Pyramid;
+    let cores = [
+        Pyramid {
+            number: 3,
+            base: Vec3::new(0.0, -35.5, 0.0),
+        },
+        Pyramid {
+            number: 4,
+            base: Vec3::new(2.8, -35.5, 0.0),
+        },
+    ];
+    // From below the floor, toward the second pyramid's middle.
+    let ray = down_from(Vec3::new(2.8, -30.0, 40.0), Vec3::new(2.8, -34.5, 0.0));
+    assert_eq!(
+        target_at(
+            ray,
+            1e-3,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &cores,
+            &DrawnSky::default()
+        ),
+        Some(Target::Core(4))
+    );
+    // A tower in front of it on the ray wins.
+    let root = Entity::from_bits(42);
+    let id = ProcessId {
+        pid: 7,
+        start_ticks: 1,
+    };
+    let towers = [(root, id, Vec3::new(2.8, -34.0, 20.0), size(4.0, 8.0))];
+    assert!(matches!(
+        target_at(
+            ray,
+            1e-3,
+            &towers,
+            &[],
+            &[],
+            &[],
+            &[],
+            &cores,
+            &DrawnSky::default()
+        ),
+        Some(Target::Object(_))
+    ));
 }

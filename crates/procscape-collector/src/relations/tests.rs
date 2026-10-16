@@ -626,6 +626,7 @@ fn should_send_no_inode_address_or_remote_port_in_a_snapshot_of_relations() {
         ends: paired.ends.into_iter().collect(),
         endpoints: Vec::new(),
         bridges: Vec::new(),
+        cpus: Vec::new(),
         firmware: procscape_protocol::Firmware::default(),
     });
     let mut bytes = Vec::new();

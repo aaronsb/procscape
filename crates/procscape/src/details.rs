@@ -90,6 +90,8 @@ pub struct Details {
     pub state: u8,
     /// Thread count.
     pub threads: u32,
+    /// The CPU its main thread last ran on (ADR-305 §8).
+    pub processor: u32,
     /// Resident set size.
     pub rss_bytes: u64,
     /// Minor page faults since start.
@@ -176,6 +178,7 @@ impl Details {
             effective_user: (info.euid != info.uid).then(|| user(info.euid, users)),
             state: stats.state,
             threads: stats.threads,
+            processor: stats.processor,
             rss_bytes: stats.rss_bytes,
             minor_faults: stats.minor_faults,
             major_faults: stats.major_faults,
@@ -383,6 +386,7 @@ fn facts(ui: &mut egui::Ui, d: &Details) {
         }
         row("State", state(d.state));
         row("Threads", d.threads.to_string());
+        row("Last CPU", format!("cpu {}", d.processor));
         row("Resident", binary(d.rss_bytes));
         row(
             "Page faults",

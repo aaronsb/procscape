@@ -10,13 +10,13 @@
 //! | Request | Reply |
 //! |---|---|
 //! | `ping` | `{"ok":true}` |
-//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the selected piece of firmware's name and each piece drawn with the centre of its top, the last routing pass (relations given, routed, milliseconds, passes run), what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds), and the sky (the deck's height, endpoints drawn, and each cloud's key, squares and oldest square's centre) |
+//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the selected piece of firmware's name and each piece drawn with the centre of its top, the cores (CPUs drawn, core lines, the selected CPU), the last routing pass (relations given, routed, milliseconds, passes run), what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds), and the sky (the deck's height, endpoints drawn, and each cloud's key, squares and oldest square's centre) |
 //! | `wait <frames>` | sent once that many more frames have run |
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
 //! | `fly <x> <y> <z> <yaw> <pitch>`, `fly on` or `fly off` | enters fly mode at that pose or from the current view (as `F` does), or returns to orbit; fly pitch is look elevation, negative looking down (the opposite sense to `orbit`'s) |
 //! | `look <pid> [<distance>]` | points the camera at that process's tower, from 40 away by default |
-//! | `select <pid> [listening\|unpaired\|unplaced\|beam]`, `select bus <pid> <pid> [unix\|pipe\|inet\|shared]`, `select firmware <system\|efi\|tpm\|microcode\|cardN\|nvmeN>`, `select endpoint <id>`, `select cloud <port\|ephemeral>` or `select none` | selects that process's tower, its terminal of that class or its beam, the bus between two processes tied at the middle of its route, that piece of firmware on bedrock, or an endpoint by its id in the table or a cloud by its key, opening its panel beside any other (ADR-309); or clears every selection; an error when no tower has that pid, no such terminal, beam, piece of firmware, endpoint or cloud is drawn or no such bus is routed |
+//! | `select <pid> [listening\|unpaired\|unplaced\|beam]`, `select bus <pid> <pid> [unix\|pipe\|inet\|shared]`, `select firmware <system\|efi\|tpm\|microcode\|cardN\|nvmeN>`, `select core <cpu>`, `select endpoint <id>`, `select cloud <port\|ephemeral>` or `select none` | selects that process's tower, its terminal of that class or its beam, the bus between two processes tied at the middle of its route, that piece of firmware on bedrock, the core of that CPU, or an endpoint by its id in the table or a cloud by its key, opening its panel beside any other (ADR-309); or clears every selection; an error when no tower has that pid, no such terminal, beam, piece of firmware, core, endpoint or cloud is drawn or no such bus is routed |
 //! | `click <x> <y>` | picks at that viewport point, in logical pixels, as a click there would, without a real click's egui and fly-mode checks |
 //! | `sky [deck <height above the horizon>\|square <grid cells>]` | sets the sky deck's height above the horizon (above 0, at most 2,000) or a cloud square's side in floor-grid cells (1 to 8), laying the clouds out again at a new size, and replies with the scale in force; the defaults are ADR-304's 36 and one cell |
 //! | `filter [<text>]` | narrows the bus panel's list to the buses whose text holds that text, ignoring case, or with none shows them all; a new bus selection clears it, so `wait` a frame after `select` or `click` first |
@@ -59,12 +59,13 @@ use crate::{
     beams::DrawnBeams,
     buses::{BusStyle, RouteStats, lines::BusLines},
     camera::{FLY_PITCH_LIMIT, FlyCamera, FlyRequest, OrbitCamera, apply_orbit},
+    cores::{Cores, DrawnCores},
     firmware::{DrawnFirmware, Piece, SelectedFirmware},
     inspector::BusFilter,
     link::{Link, LinkCommand, LinkStatus},
     peer::{Closer, DevGate},
     routes::Kind,
-    select::{SelectRequest, Selected, SelectedBus, SkyPick, bus_between},
+    select::{SelectRequest, Selected, SelectedBus, SelectedCore, SkyPick, bus_between},
     sky::{CloudKey, DrawnSky, SkyScale},
     terminals::{Class, DrawnTerminals, TerminalStats},
     towers::Tower,
@@ -631,7 +632,7 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
         let usage = || {
             "usage: select <pid> [listening|unpaired|unplaced|beam] \
              | select bus <pid> <pid> [unix|pipe|inet|shared] \
-             | select firmware <system|efi|tpm|microcode|cardN|nvmeN> \
+             | select firmware <system|efi|tpm|microcode|cardN|nvmeN> | select core <cpu> \
              | select endpoint <id> | select cloud <port|ephemeral> | select none"
                 .to_owned()
         };
@@ -656,6 +657,7 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
                 .ok_or_else(usage),
             ["bus", p, q] => Ok(SelectRequest::Bus(pid(p)?, pid(q)?, None)),
             ["bus", p, q, k] => Ok(SelectRequest::Bus(pid(p)?, pid(q)?, Some(kind(k)?))),
+            ["core", n] => pid(n).map(SelectRequest::Core),
             [p] => pid(p).map(SelectRequest::Pid),
             [p, "beam"] => pid(p).map(SelectRequest::Beam),
             [p, class] => {
@@ -680,12 +682,18 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
     }
 }
 
-/// `request` when what it names stands: a tower for its pid, the terminal or the beam it asks
-/// for, or a bus routed between its pids.
+/// `request` when what it names stands: a tower for its pid, the terminal, beam, piece of
+/// firmware or core it asks for, or a bus routed between its pids.
 fn present(
     request: SelectRequest,
     towers: &Query<(&Tower, &Transform)>,
-    (drawn, beams, firmware, sky): (&DrawnTerminals, &DrawnBeams, &DrawnFirmware, &DrawnSky),
+    (drawn, beams, firmware, cores, sky): (
+        &DrawnTerminals,
+        &DrawnBeams,
+        &DrawnFirmware,
+        &DrawnCores,
+        &DrawnSky,
+    ),
     buses: &BusLines,
 ) -> Result<SelectRequest, String> {
     match request {
@@ -711,6 +719,9 @@ fn present(
         }
         SelectRequest::Firmware(piece) if firmware.find(piece).is_none() => {
             Err(format!("no firmware {} drawn", piece.name()))
+        }
+        SelectRequest::Core(n) if cores.get(n).is_none() => {
+            Err(format!("no core drawn for cpu {n}"))
         }
         _ => Ok(request),
     }
@@ -754,7 +765,8 @@ fn capture(
 }
 
 /// What the requests read of what is drawn: the last routing pass, what drawing terminals
-/// cost, the terminals, beams and firmware as drawn, and every bus's centreline.
+/// cost, the terminals, beams and firmware as drawn, every bus's centreline, and the cores as
+/// drawn and fed with the selected one.
 type Drawing<'w> = (
     Res<'w, RouteStats>,
     Res<'w, TerminalStats>,
@@ -762,8 +774,21 @@ type Drawing<'w> = (
     Res<'w, DrawnBeams>,
     Res<'w, DrawnFirmware>,
     Res<'w, BusLines>,
+    (Res<'w, DrawnCores>, Res<'w, Cores>, Res<'w, SelectedCore>),
     Res<'w, DrawnSky>,
 );
+
+/// The cores as JSON: CPUs drawn, core lines, and the selected CPU.
+fn cores_json(drawn: &DrawnCores, cores: &Cores, selected: SelectedCore) -> String {
+    format!(
+        r#"{{"drawn":{},"lines":{},"selected":{}}}"#,
+        drawn.0.len(),
+        cores.lines.len(),
+        selected
+            .0
+            .map_or_else(|| "null".to_owned(), |n| n.to_string())
+    )
+}
 
 /// Every slot's selection, and the bus panel's filter.
 type Selections<'w> = (
@@ -790,7 +815,7 @@ fn handle_requests(
     mut select: MessageWriter<SelectRequest>,
     (selected, selected_bus, mut filter, selected_firmware): Selections,
     (mut buses, mut scale): (ResMut<BusStyle>, ResMut<SkyScale>),
-    (routing, terminals, drawn, beams, firmware, lines, sky): Drawing,
+    (routing, terminals, drawn, beams, firmware, lines, (drawn_cores, cores, core), sky): Drawing,
 ) {
     if requests.stop.load(Ordering::SeqCst) {
         waits.0.clear();
@@ -814,8 +839,9 @@ fn handle_requests(
                 let sky = sky_json(&sky);
                 let (selected, bus) = selection_json(&selected, &selected_bus, &filter);
                 let firmware = firmware_json(*selected_firmware, &firmware);
+                let cores = cores_json(&drawn_cores, &cores, *core);
                 Some(format!(
-                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},"bus":{bus},"firmware":{firmware},{drawing},"sky":{sky}}}"#,
+                    r#"{{"ok":true,"pid":{},"frame":{},"fps":{fps:.1},"towers":{},"entities":{},"link":{link},"camera":{camera},"selected":{selected},"bus":{bus},"firmware":{firmware},"cores":{cores},{drawing},"sky":{sky}}}"#,
                     std::process::id(),
                     frame.0,
                     towers.iter().count(),
@@ -863,9 +889,10 @@ fn handle_requests(
                 Err(e) => error_reply(&e),
             }),
             ("select" | "click", args) => Some(
-                match parse_select(verb, args)
-                    .and_then(|r| present(r, &towers, (&drawn, &beams, &firmware, &sky), &lines))
-                {
+                match parse_select(verb, args).and_then(|r| {
+                    let drawn = (&*drawn, &*beams, &*firmware, &*drawn_cores, &*sky);
+                    present(r, &towers, drawn, &lines)
+                }) {
                     Ok(request) => {
                         select.write(request);
                         ok_reply()
