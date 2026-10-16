@@ -10,7 +10,7 @@
 //! | Request | Reply |
 //! |---|---|
 //! | `ping` | `{"ok":true}` |
-//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the last routing pass (relations given, routed, milliseconds, passes run, passes skipped as unchanged, the longest main-thread frame routing took), and what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds) |
+//! | `state` | pid, frame, fps, tower count, entity count, collector link, camera orbit, selected pid, selected bus (its ends' pids, kind, tied point, whether it was chosen rather than met by a click on a shared stretch, and its panel's filter), the last routing pass (relations given, routed, milliseconds, its latency from the change it answers, whether a pass is pending, passes run, passes skipped as unchanged, the longest main-thread frame routing took since the last `state`), and what drawing terminals has cost (runs, obstacle bucketings, rows placed, stub meshes filled, end-pieces spawned, the last run's milliseconds) |
 //! | `wait <frames>` | sent once that many more frames have run |
 //! | `screenshot <absolute path>` | sent once the PNG is written; the path may contain spaces |
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
