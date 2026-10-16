@@ -23,7 +23,7 @@ pub use relations::{
 };
 
 /// Protocol version carried in [`ServerFrame::Hello`]; bumped on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// Who may receive a collector's view (ADR-402). Every connection learns it from
 /// [`ServerFrame::Hello`].
@@ -104,6 +104,26 @@ pub struct ProcessStats {
     pub minor_faults: u64,
     /// Major page faults since start.
     pub major_faults: u64,
+    /// The CPU the process's main thread last ran on (`stat` field 39, ADR-305 §8).
+    pub processor: u32,
+}
+
+/// Most CPUs a collector reports: the kernel's own ceiling (`NR_CPUS` at most 8192).
+pub const MAX_CPUS: usize = 8192;
+
+/// One logical CPU of the machine (ADR-305 §8): its place in the topology, read once when
+/// the collector starts, and its busy share, read every tick.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Cpu {
+    /// Its number, as `stat` field 39 names it.
+    pub number: u32,
+    /// Its core, named by the lowest-numbered CPU on it: its SMT siblings share this.
+    pub core: u32,
+    /// Its package (`physical_package_id`).
+    pub package: u32,
+    /// The part of the last tick it spent other than idle or waiting for I/O, in whole
+    /// percent; the first tick's covers the time since boot.
+    pub busy: u8,
 }
 
 /// The memory map of a process as the collector last read it.
@@ -212,6 +232,8 @@ pub struct Snapshot {
     /// The [`Ends`] of every process that has something to say (a terminal, or descriptors
     /// not fully read), sorted by identity; any other process's are [`Ends::default`].
     pub ends: Vec<(ProcessId, Ends)>,
+    /// The machine's online CPUs, by number.
+    pub cpus: Vec<Cpu>,
     /// The host's firmware, read once at the collector's start (ADR-305 §11); no delta
     /// changes it.
     pub firmware: Firmware,
@@ -245,6 +267,8 @@ pub struct Delta {
     pub relations_ended: Vec<RelationKey>,
     /// Processes whose [`Ends`] changed, each sent whole.
     pub ends: Vec<(ProcessId, Ends)>,
+    /// CPUs whose busy share moved, by number, with the new share.
+    pub cpu_busy: Vec<(u32, u8)>,
 }
 
 impl Delta {
@@ -264,6 +288,7 @@ impl Delta {
             relations: Vec::new(),
             relations_ended: Vec::new(),
             ends: Vec::new(),
+            cpu_busy: Vec::new(),
         }
     }
 }
@@ -419,6 +444,12 @@ mod tests {
             processes: Vec::new(),
             relations,
             ends,
+            cpus: vec![Cpu {
+                number: 3,
+                core: 1,
+                package: 0,
+                busy: 42,
+            }],
             firmware: Firmware {
                 system: Some(SystemFirmware {
                     vendor: "American Megatrends International, LLC.".into(),
@@ -450,6 +481,7 @@ mod tests {
         delta.relations = relations;
         delta.ends = ends;
         delta.exited = vec![id(9)];
+        delta.cpu_busy = vec![(3, 17)];
         let frame = ServerFrame::Delta(delta);
         assert_eq!(round_trip(&frame), frame);
     }

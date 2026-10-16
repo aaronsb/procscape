@@ -27,6 +27,7 @@ use crate::{
     buses::Relations,
     camera::OrbitCamera,
     cards::Card,
+    cores::Cores,
     faceted::{Faceted, FacetedMaterial},
     firmware::FirmwareInfo,
     hulls::Families,
@@ -83,6 +84,8 @@ pub enum FeedEvent {
     Ends(Vec<(ProcessId, Ends)>),
     /// The host's firmware, with every snapshot (ADR-305 §11).
     Firmware(Firmware),
+    /// The machine's cores and the core lines, whenever any changes (ADR-305 §8).
+    Cores(Cores),
 }
 
 /// The channel a feed writes into.
@@ -202,6 +205,7 @@ pub struct TowerPlugin;
 impl Plugin for TowerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Towers>()
+            .init_resource::<Cores>()
             .add_message::<FullLayout>()
             .add_systems(Update, (apply_feed.in_set(FeedApplied), glide).chain());
     }
@@ -341,7 +345,7 @@ fn spawn_part(commands: &mut Commands, faceted: &Faceted, root: Entity, part: &P
 }
 
 /// The scene's layers that a feed event replaces whole: the upper floors, the families, the
-/// relations, the ends and the firmware.
+/// relations, the ends, the firmware and the cores.
 #[derive(bevy::ecs::system::SystemParam)]
 struct Layers<'w> {
     floors: ResMut<'w, UpperFloors>,
@@ -349,6 +353,7 @@ struct Layers<'w> {
     relations: ResMut<'w, Relations>,
     ends: ResMut<'w, SocketEnds>,
     firmware: ResMut<'w, FirmwareInfo>,
+    cores: ResMut<'w, Cores>,
 }
 
 impl Layers<'_> {
@@ -370,6 +375,9 @@ impl Layers<'_> {
             }
             FeedEvent::Firmware(read) => {
                 self.firmware.set_if_neq(FirmwareInfo(Some(read)));
+            }
+            FeedEvent::Cores(next) => {
+                self.cores.set_if_neq(next);
             }
             towers => return Some(towers),
         }

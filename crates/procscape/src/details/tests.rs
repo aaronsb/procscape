@@ -38,6 +38,7 @@ fn record(uid: u32, euid: u32, maps: MapState) -> ProcessRecord {
             rss_bytes: 5 << 20,
             minor_faults: 10,
             major_faults: 1,
+            processor: 2,
         },
         maps,
     }

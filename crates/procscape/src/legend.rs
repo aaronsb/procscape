@@ -1,6 +1,7 @@
 //! The legend (SPEC §6, §9, §15): category swatches, the memory role colors and marks, the
-//! bus kinds, the terminals (ADR-303), the strata (ADR-308) and the firmware on bedrock
-//! (ADR-305 §11), in a small translucent panel at the bottom left.
+//! bus kinds, the terminals (ADR-303), the strata (ADR-308), the machine's cores and core lines
+//! (ADR-305 §8) and the firmware on bedrock (ADR-305 §11), in a small translucent panel at the
+//! bottom left.
 //!
 //! Off-host connections rise as beams (ADR-304 decision 6, which replaces ADR-303's edge
 //! gateway): the Terminals group's last row shows a beam's icon and counts them across the
@@ -13,7 +14,7 @@ use procscape_protocol::classify::Role;
 use crate::{
     buses,
     cards::Mark,
-    category,
+    category, cores,
     faceted::Pattern,
     palette,
     routes::Kind,
@@ -222,6 +223,39 @@ fn off_host_text(off: OffHost) -> String {
     format!("off host ×{}", off.connections)
 }
 
+/// The Machine rows (ADR-305 §8): a core's pyramid in steel, a dim one beside a bright one as
+/// load brightens it, and a core line as a hairline falling to an apex.
+pub(crate) fn machine_rows(ui: &mut egui::Ui) {
+    ui.label(egui::RichText::new("Machine").strong().size(11.0));
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        let painter = ui.painter();
+        for (x, busy) in [(0.0, 10), (5.0, 90)] {
+            let base = rect.left_bottom() + egui::vec2(x, 0.0);
+            let points = vec![
+                base,
+                base + egui::vec2(5.0, 0.0),
+                base + egui::vec2(2.5, -rect.height()),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                points,
+                color32(cores::busy_rgb(busy)),
+                egui::Stroke::NONE,
+            ));
+        }
+        ui.label(egui::RichText::new("core: brighter when busy").size(11.0));
+    });
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        let [r, g, b, _] = palette::STEEL.to_srgba().to_u8_array();
+        ui.painter().line_segment(
+            [rect.left_top(), rect.right_bottom()],
+            egui::Stroke::new(1.5, color32([r, g, b])),
+        );
+        ui.label(egui::RichText::new("core line: CPU it last ran on").size(11.0));
+    });
+}
+
 /// Paints a piece of firmware's icon in `rect`: a tablet seen edge on, a flat steel bar, or
 /// the TPM's cube, a steel square.
 fn firmware_icon(painter: &egui::Painter, rect: egui::Rect, tpm: bool) {
@@ -313,6 +347,7 @@ fn legend(ctx: &egui::Context, off_host: &str) {
                             ui.add_space(4.0);
                             crate::strata::legend_rows(ui);
                             ui.add_space(4.0);
+                            machine_rows(ui);
                             firmware_rows(ui);
                         });
                         ui.add_space(12.0);
