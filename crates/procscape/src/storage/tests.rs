@@ -9,9 +9,9 @@ use procscape_protocol::{
 };
 
 use super::{
-    DiskRates, DrawnStorage, MappedCard, MappedCards, Rate, SelectedStorage, StorageKey,
+    DiskRates, DrawnStorage, Glow, MappedCard, MappedCards, Rate, SelectedStorage, StorageKey,
     StorageLabels, StoragePart, StoragePlugin, StorageScene,
-    layout::{self, Finish, PLATE, SIDE, SLAB, lay},
+    layout::{self, Finish, Owner, PLATE, PartKey, Role, SIDE, SLAB, lay},
     links::links,
     looking_below,
     panel::{self, MAX_HOLDERS},
@@ -476,12 +476,29 @@ fn app() -> App {
     app
 }
 
+/// Every box and glow of the stratum standing in the world.
 fn parts(app: &mut App) -> usize {
+    entities(app).len()
+}
+
+/// The entities of every box and glow of the stratum.
+fn entities(app: &mut App) -> std::collections::BTreeSet<Entity> {
     let world = app.world_mut();
     world
-        .query_filtered::<(), With<StoragePart>>()
+        .query_filtered::<Entity, Or<(With<StoragePart>, With<Glow>)>>()
         .iter(world)
-        .count()
+        .collect()
+}
+
+/// The transform of the box with this key.
+fn part_at(app: &mut App, key: PartKey) -> Transform {
+    let world = app.world_mut();
+    world
+        .query::<(&StoragePart, &Transform)>()
+        .iter(world)
+        .find(|(p, _)| p.0 == key)
+        .map(|(_, t)| *t)
+        .unwrap()
 }
 
 #[test]
@@ -578,4 +595,83 @@ fn should_tell_a_plate_of_every_kind_by_colour() {
         kinds.iter().map(|&k| layout::plate_color(k)).collect();
     assert_eq!(colours.len(), kinds.len());
     assert_ne!(layout::disk_color(), layout::holder_color());
+}
+
+#[test]
+fn should_move_a_plate_in_place_when_only_its_usage_changes() {
+    let mut app = app();
+    *app.world_mut().resource_mut::<StorageScene>() = scene();
+    app.update();
+    let before = entities(&mut app);
+    let core = PartKey {
+        owner: Owner::Fs(demo::ROOT),
+        role: Role::Core,
+    };
+    let was = part_at(&mut app, core);
+    let labels_tick = app.world().resource_ref::<StorageLabels>().last_changed();
+
+    // The root filesystem fills: its usage alone changes.
+    let mut next = scene();
+    let root = next
+        .storage
+        .filesystems
+        .iter_mut()
+        .find(|f| f.dev == demo::ROOT)
+        .unwrap();
+    let usage = root.usage.as_mut().unwrap();
+    usage.used += usage.size / 4;
+    *app.world_mut().resource_mut::<StorageScene>() = next;
+    app.update();
+
+    assert_eq!(entities(&mut app), before, "no box spawned or despawned");
+    let now = part_at(&mut app, core);
+    assert!(
+        now.scale.x > was.scale.x + 1e-3,
+        "the used core grew in place: {} to {}",
+        was.scale.x,
+        now.scale.x
+    );
+    assert_eq!(
+        app.world().resource_ref::<StorageLabels>().last_changed(),
+        labels_tick,
+        "no label moved, so the labels are left unchanged"
+    );
+}
+
+#[test]
+fn should_keep_a_busy_disks_glow_lit_through_a_relayout() {
+    let mut app = app();
+    *app.world_mut().resource_mut::<StorageScene>() = scene();
+    app.update();
+    let mut next = scene();
+    next.storage.io = demo::storage_io(1);
+    next.at_ms = 1000;
+    *app.world_mut().resource_mut::<StorageScene>() = next;
+    app.update();
+    let lit = |app: &mut App| -> f32 {
+        let handle = {
+            let world = app.world_mut();
+            world
+                .query::<(&Glow, &MeshMaterial3d<StandardMaterial>)>()
+                .iter(world)
+                .find(|(g, _)| g.0 == encode_dev(8, 0))
+                .map(|(_, m)| m.0.clone())
+                .unwrap()
+        };
+        app.world()
+            .resource::<Assets<StandardMaterial>>()
+            .get(&handle)
+            .unwrap()
+            .base_color
+            .alpha()
+    };
+    let alpha = lit(&mut app);
+    assert!(alpha > 0.0, "a busy disk glows");
+    // The floor grows: the stratum is laid out again under its new centre, the rates as
+    // they were.
+    app.world_mut()
+        .resource_mut::<crate::scene::FloorBounds>()
+        .hi += Vec2::splat(96.0);
+    app.update();
+    assert!((lit(&mut app) - alpha).abs() < f32::EPSILON, "still lit");
 }

@@ -58,9 +58,51 @@ pub enum Finish {
     Clear,
 }
 
+/// What a box of the stratum belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Owner {
+    /// A disk's or a holder's slab, by its device.
+    Disk(u32),
+    /// A partition's stripe, by its device.
+    Stripe(u32),
+    /// A filesystem's plate, by its device.
+    Fs(u32),
+    /// A swap area, by its place in `/proc/swaps`.
+    Swap(usize),
+}
+
+/// Which box of its owner a part is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Role {
+    /// A disk's, holder's or partition's one box.
+    Slab,
+    /// A plate's or swap area's used share, solid.
+    Core,
+    /// A plate's or swap area's free share, a thin clear sheet.
+    Sheet,
+}
+
+/// A box's identity, stable for as long as its owner is laid out: what keeps its entity
+/// when the box moves or resizes (ADR-313).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PartKey {
+    /// What it belongs to.
+    pub owner: Owner,
+    /// Which of its owner's boxes it is.
+    pub role: Role,
+}
+
+impl PartKey {
+    const fn new(owner: Owner, role: Role) -> Self {
+        Self { owner, role }
+    }
+}
+
 /// One box of the stratum.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Part {
+    /// Its identity.
+    pub key: PartKey,
     /// Its centre.
     pub centre: Vec3,
     /// Its size.
@@ -74,8 +116,15 @@ pub struct Part {
 }
 
 impl Part {
-    fn spanning(lo: Vec3, hi: Vec3, color: [u8; 3], finish: Finish, pattern: Pattern) -> Self {
+    fn spanning(
+        key: PartKey,
+        (lo, hi): (Vec3, Vec3),
+        color: [u8; 3],
+        finish: Finish,
+        pattern: Pattern,
+    ) -> Self {
         Self {
+            key,
             centre: (lo + hi) * 0.5,
             size: hi - lo,
             color,
@@ -323,8 +372,8 @@ fn lay_disk(
     let lo = Vec3::new(at.x, level, at.y - s * 0.5);
     let hi = Vec3::new(at.x + s, level + SLAB, at.y + s * 0.5);
     out.parts.push(Part::spanning(
-        lo,
-        hi,
+        PartKey::new(Owner::Disk(disk.dev), Role::Slab),
+        (lo, hi),
         disk_color(),
         Finish::Solid,
         Pattern::Solid,
@@ -363,8 +412,8 @@ fn lay_disk(
         }
         let (plo, phi) = stripe.box_of(STRIPE);
         out.parts.push(Part::spanning(
-            plo,
-            phi,
+            PartKey::new(Owner::Stripe(p.dev), Role::Slab),
+            (plo, phi),
             stripe_color(i),
             Finish::Solid,
             Pattern::Solid,
@@ -401,8 +450,8 @@ fn lay_holders(out: &mut Layout, supports: &mut HashMap<u32, Support>, holders: 
             let at = under.inset(0.3);
             let (lo, hi) = at.box_of(HOLDER);
             out.parts.push(Part::spanning(
-                lo,
-                hi,
+                PartKey::new(Owner::Disk(holder.dev), Role::Slab),
+                (lo, hi),
                 holder_color(),
                 Finish::Solid,
                 Pattern::Solid,
@@ -449,10 +498,14 @@ fn plate(out: &mut Layout, fs: &Filesystem, under: Support) -> Support {
         Color::WHITE,
         0.35,
     );
+    let key = |role| PartKey::new(Owner::Fs(fs.dev), role);
     let sheet = |from: f32| {
         Part::spanning(
-            Vec3::new(from, lo.y, lo.z),
-            Vec3::new(hi.x, lo.y + PLATE * FREE_SHEET, hi.z),
+            key(Role::Sheet),
+            (
+                Vec3::new(from, lo.y, lo.z),
+                Vec3::new(hi.x, lo.y + PLATE * FREE_SHEET, hi.z),
+            ),
             free_color,
             Finish::Clear,
             pattern,
@@ -464,8 +517,13 @@ fn plate(out: &mut Layout, fs: &Filesystem, under: Support) -> Support {
             let split = lo.x + (hi.x - lo.x) * used;
             if used > 0.0 {
                 let core_hi = Vec3::new(split, hi.y, hi.z);
-                out.parts
-                    .push(Part::spanning(lo, core_hi, color, Finish::Solid, pattern));
+                out.parts.push(Part::spanning(
+                    key(Role::Core),
+                    (lo, core_hi),
+                    color,
+                    Finish::Solid,
+                    pattern,
+                ));
             }
             if used < 1.0 {
                 out.parts.push(sheet(split));
@@ -579,7 +637,7 @@ fn lay_swaps(
     plates: &HashMap<u32, Support>,
     swaps: &[SwapArea],
 ) {
-    for swap in swaps {
+    for (n, swap) in swaps.iter().enumerate() {
         let on = match swap.kind {
             SwapKind::Partition => supports,
             SwapKind::File => plates,
@@ -602,8 +660,8 @@ fn lay_swaps(
         let split = lo.x + (hi.x - lo.x) * used;
         if used > 0.0 {
             out.parts.push(Part::spanning(
-                lo,
-                Vec3::new(split, hi.y, hi.z),
+                PartKey::new(Owner::Swap(n), Role::Core),
+                (lo, Vec3::new(split, hi.y, hi.z)),
                 swap_color(),
                 Finish::Solid,
                 Pattern::Solid,
@@ -611,8 +669,11 @@ fn lay_swaps(
         }
         if used < 1.0 {
             out.parts.push(Part::spanning(
-                Vec3::new(split, lo.y, lo.z),
-                Vec3::new(hi.x, lo.y + PLATE * FREE_SHEET, hi.z),
+                PartKey::new(Owner::Swap(n), Role::Sheet),
+                (
+                    Vec3::new(split, lo.y, lo.z),
+                    Vec3::new(hi.x, lo.y + PLATE * FREE_SHEET, hi.z),
+                ),
                 swap_color(),
                 Finish::Clear,
                 Pattern::Solid,

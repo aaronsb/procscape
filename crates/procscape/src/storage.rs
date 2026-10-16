@@ -9,9 +9,12 @@
 //! process's counts arrive, so a filesystem's panel can list who holds files on it
 //! ([`panel`]).
 //!
-//! The stratum is laid out afresh ([`layout`]) when storage or the floor's extent changes,
-//! and its boxes are then spawned again: there are tens of them. A disk's glow follows its
-//! rate each tick without a relayout.
+//! The stratum is laid out afresh ([`layout`]) when storage or the floor's extent changes.
+//! Each box keeps its entity for as long as what it belongs to is laid out, keyed by
+//! [`PartKey`] (ADR-313): a relayout moves and resizes the boxes that stand, spawns the new
+//! and despawns the gone, so a filesystem whose usage moved changes one plate's two boxes
+//! and nothing else. A disk's glow keeps one material for as long as the disk stands, and
+//! follows its rate each tick, and again after a relayout, without one.
 //!
 //! `B` turns the orbit to look at the stratum from below the floor, and `B` again turns it
 //! back to where it looked before: a convenience for trying the stratum out, which no
@@ -31,7 +34,7 @@ use bevy::{
 use procscape_layout::Stratum;
 use procscape_protocol::{DiskIo, FileLinks, ProcessId, Storage};
 
-use self::layout::{Finish, Layout};
+use self::layout::{Finish, Layout, PartKey};
 use crate::{
     camera::{OrbitCamera, keyboard_free, not_flying},
     faceted::{self, Faceted},
@@ -179,9 +182,9 @@ pub struct StorageLabels {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StorageDrawn;
 
-/// Marks a box of the stratum.
+/// A box of the stratum, by its key.
 #[derive(Component)]
-struct StoragePart;
+struct StoragePart(PartKey);
 
 /// A disk's glow, by device; its material's alpha follows the disk's rate.
 #[derive(Component)]
@@ -205,7 +208,9 @@ impl Plugin for StoragePlugin {
                     rates.run_if(resource_changed::<StorageScene>),
                     relayout,
                     draw.run_if(resource_changed::<DrawnStorage>),
-                    glow.run_if(resource_changed::<DiskRates>),
+                    glow.run_if(
+                        resource_changed::<DiskRates>.or_else(resource_changed::<DrawnStorage>),
+                    ),
                     links::follow,
                     forget_gone,
                 )
@@ -257,46 +262,78 @@ fn relayout(
     }
     let (centre, _) = bounds.floor();
     let laid = layout::lay(&scene.storage, centre, Stratum::Storage.level(0));
-    if laid != drawn.0 {
-        labels.objects = laid
-            .placed
-            .iter()
-            .map(|p| (p.label.clone(), p.label_at))
-            .collect();
-        drawn.0 = laid;
+    if laid == drawn.0 {
+        return;
     }
+    let objects: Vec<(String, Vec3)> = laid
+        .placed
+        .iter()
+        .map(|p| (p.label.clone(), p.label_at))
+        .collect();
+    // A usage change moves no label: leave the labels unchanged, so nothing that reads them
+    // runs again.
+    if labels.objects != objects {
+        labels.objects = objects;
+    }
+    drawn.0 = laid;
 }
 
-/// Spawns every box of the stratum again, and each disk's glow.
+/// Brings the stratum's entities to the layout: each box that stands moves and resizes in
+/// place, a new one is spawned and a gone one despawned; likewise each disk's glow, whose
+/// material is made once with it. The dashed outlines are drawn again only when they moved.
+#[allow(clippy::too_many_arguments)]
 fn draw(
     mut commands: Commands,
     faceted: Res<Faceted>,
     drawn: Res<DrawnStorage>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    parts: Query<Entity, With<StoragePart>>,
-    mut dashes: ResMut<Assets<GizmoAsset>>,
-    lines: Res<links::Lines>,
+    mut parts: Query<(Entity, &StoragePart, &mut Transform, &mut MeshTag), Without<Glow>>,
+    mut glows: Query<(Entity, &Glow, &mut Transform), Without<StoragePart>>,
+    (mut dashes, lines): (ResMut<Assets<GizmoAsset>>, Res<links::Lines>),
+    mut outlined: Local<Vec<(Vec3, Vec3, [u8; 3])>>,
 ) {
-    for entity in &parts {
-        commands.entity(entity).despawn();
+    let mut wanted: HashMap<PartKey, &layout::Part> =
+        drawn.0.parts.iter().map(|p| (p.key, p)).collect();
+    for (entity, part, mut at, mut tag) in &mut parts {
+        let Some(next) = wanted.remove(&part.0) else {
+            commands.entity(entity).despawn();
+            continue;
+        };
+        at.set_if_neq(placed(next));
+        tag.set_if_neq(MeshTag::new(faceted::tag_value(
+            next.color,
+            next.pattern.bits(),
+        )));
     }
-    for part in &drawn.0.parts {
+    for part in wanted.into_values() {
         let material = match part.finish {
             Finish::Solid => faceted.solid.clone(),
             Finish::Clear => faceted.join.clone(),
         };
         commands.spawn((
-            StoragePart,
+            StoragePart(part.key),
             Mesh3d(faceted.cube.clone()),
             MeshMaterial3d(material),
             MeshTag::new(faceted::tag_value(part.color, part.pattern.bits())),
-            Transform::from_translation(part.centre).with_scale(part.size),
+            placed(part),
         ));
     }
+    let mut wanted: HashMap<u32, (Vec3, Vec3)> = drawn
+        .0
+        .glows
+        .iter()
+        .map(|&(dev, lo, hi)| (dev, (lo, hi)))
+        .collect();
+    for (entity, glow, mut at) in &mut glows {
+        let Some((lo, hi)) = wanted.remove(&glow.0) else {
+            commands.entity(entity).despawn();
+            continue;
+        };
+        at.set_if_neq(spanning(lo, hi));
+    }
     let [r, g, b, _] = palette::CATEGORIES[1].to_srgba().to_f32_array();
-    for &(dev, lo, hi) in &drawn.0.glows {
+    for (dev, (lo, hi)) in wanted {
         commands.spawn((
-            StoragePart,
             Glow(dev),
             Mesh3d(faceted.cube.clone()),
             MeshMaterial3d(materials.add(StandardMaterial {
@@ -306,24 +343,42 @@ fn draw(
                 unlit: true,
                 ..default()
             })),
-            Transform::from_translation((lo + hi) * 0.5).with_scale(hi - lo),
+            spanning(lo, hi),
             NotShadowCaster,
             NotShadowReceiver,
         ));
     }
-    links::outline(&mut dashes, &lines, &drawn.0);
+    if *outlined != drawn.0.dashed {
+        links::outline(&mut dashes, &lines, &drawn.0);
+        outlined.clone_from(&drawn.0.dashed);
+    }
 }
 
-/// Sets each disk's glow by its rate.
+/// A box's transform: the unit cube moved to its centre and scaled to its size.
+fn placed(part: &layout::Part) -> Transform {
+    Transform::from_translation(part.centre).with_scale(part.size)
+}
+
+/// The unit cube spanning `lo..hi`.
+fn spanning(lo: Vec3, hi: Vec3) -> Transform {
+    Transform::from_translation((lo + hi) * 0.5).with_scale(hi - lo)
+}
+
+/// Sets each disk's glow by its rate: when the rates move, and after a relayout, which may
+/// have spawned a glow.
 fn glow(
     rates: Res<DiskRates>,
     glows: Query<(&Glow, &MeshMaterial3d<StandardMaterial>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     for (glow, handle) in &glows {
-        let level = rates.0.get(&glow.0).map_or(0.0, Rate::glow);
-        if let Some(mut material) = materials.get_mut(&handle.0) {
-            material.base_color.set_alpha(level * 0.8);
+        let alpha = rates.0.get(&glow.0).map_or(0.0, Rate::glow) * 0.8;
+        // Only a material whose alpha moves is written, so the renderer prepares no other.
+        let moved = materials
+            .get(&handle.0)
+            .is_some_and(|m| (m.base_color.alpha() - alpha).abs() > f32::EPSILON);
+        if moved && let Some(mut material) = materials.get_mut(&handle.0) {
+            material.base_color.set_alpha(alpha);
         }
     }
 }
