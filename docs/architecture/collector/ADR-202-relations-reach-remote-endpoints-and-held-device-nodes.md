@@ -69,7 +69,7 @@ considered:
     via: chat in the strata session, 2026-10-15; no figure shown (exposure, not a visual); told the record sends every user's data by default
   - operator: aaronsb
     said: "Generally, the convention for tools is you can run them non sudo and they're user scoped and then with sudo they become system scoped (generally)"
-    via: chat in the strata session, 2026-10-15; no figure shown (exposure, not a visual); an unprivileged run reads only the user's own descriptors (ADR-200 decision 7), so decision 7's every-user default applies to a privileged run, which matches this convention
+    via: chat in the strata session, 2026-10-15; no figure shown (exposure, not a visual); an unprivileged run reads only the user's own descriptors (ADR-200 decision 7), so this record's decision 7 every-user default applies to a privileged run, which matches this convention
     covers: [default, conceal]
 status: accepted
 date: 2026-10-15
