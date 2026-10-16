@@ -177,17 +177,61 @@ fn should_carry_the_stub_clear_of_the_terminal_row_in_front_of_a_wide_short_towe
         .clone();
     assert_eq!(terminals.len(), 1);
     let beam = &drawn(&frames)[0];
-    // Each level leg of the stub, swept to the beam's width and depth.
+    // It leaves the face at mid-height, below the tower's top, and climbs in its slot.
+    let (mid, face, top) = stand_of(&mut frames);
+    assert!(
+        (beam.line[0].y - mid).abs() < 1e-4 && (beam.line[0].z - face).abs() < 1e-4,
+        "{beam:?}"
+    );
+    assert!(beam.line[0].y < top);
+    assert_eq!(beam.line.len(), 7, "a climb in the slot: {beam:?}");
+    // Each leg of the stub and the riser, swept to the beam's width and depth.
     let reach = Vec3::new(beam.size.x, beam.size.y, beam.size.x) * 0.5;
-    for leg in beam
-        .line
-        .windows(2)
-        .filter(|w| (w[0].y - w[1].y).abs() < 1e-4)
-    {
+    for leg in beam.line.windows(2) {
         let swept = (leg[0].min(leg[1]) - reach, leg[0].max(leg[1]) + reach);
         for t in &terminals {
             assert!(!meet(swept, t.bounds()), "{leg:?} meets {:?}", t.bounds());
         }
+    }
+}
+
+/// The only tower's mid-height, +z face and selection box top, in the world.
+fn stand_of(frames: &mut Frames) -> (f32, f32, f32) {
+    let world = frames.app.world_mut();
+    let tower = world
+        .query::<&crate::towers::Tower>()
+        .single(world)
+        .unwrap();
+    let top = tower.height + crate::buses::BOX_MARGIN;
+    let face = tower.at.at.y + tower.width * 0.5 + crate::buses::BOX_MARGIN;
+    (top * 0.5, face, top)
+}
+
+#[test]
+fn should_keep_a_narrow_short_towers_stub_on_its_face_at_mid_height() {
+    // One card, about 0.8 tall with its box, and a peer box 1.2 tall in front: its run along
+    // x lies beyond the row, so nothing raises it.
+    let ends = Ends {
+        unpaired: procscape_protocol::Unpaired {
+            unix: 1,
+            pipe: 0,
+            inet: 0,
+        },
+        off_host: 1,
+        ..Ends::default()
+    };
+    let mut frames = frames();
+    frames.run(vec![
+        FeedEvent::Upsert(vec![tower_of(pid(1), 1, spot(0.0))]),
+        FeedEvent::Ends(vec![(pid(1), ends)]),
+    ]);
+    let beam = &drawn(&frames)[0];
+    let (mid, face, top) = stand_of(&mut frames);
+    assert!(beam.line[0].y < top, "{beam:?}");
+    assert!((beam.line[0].z - face).abs() < 1e-4, "{beam:?}");
+    assert_eq!(beam.line.len(), 5, "no climb: {beam:?}");
+    for p in &beam.line[..beam.line.len() - 1] {
+        assert!((p.y - mid).abs() < 1e-4, "{beam:?}");
     }
 }
 

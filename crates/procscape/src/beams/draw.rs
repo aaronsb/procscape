@@ -28,8 +28,8 @@ use crate::{
     towers::Tower,
 };
 
-/// One bus per segment of a beam's centreline, which has at most five points.
-const ONE_BUS: [u32; 4] = [1; 4];
+/// One bus per segment of a beam's centreline, which has at most seven points.
+const ONE_BUS: [u32; 6] = [1; 6];
 
 /// Marks an entity drawing beams or collars.
 #[derive(Component)]
@@ -106,8 +106,8 @@ pub(super) fn follow(
     }
 }
 
-/// Each process's terminal row as drawn: the x of its +x end and the height of its tallest
-/// end-piece's top, both in the world.
+/// Each process's terminal row as drawn: the x of its +x end, the z of its far side and the
+/// height of its tallest end-piece's top, all in the world.
 fn rows(terminals: &[DrawnTerminal]) -> HashMap<ProcessId, Row> {
     let mut rows: HashMap<ProcessId, Row> = HashMap::new();
     for t in terminals {
@@ -115,10 +115,12 @@ fn rows(terminals: &[DrawnTerminal]) -> HashMap<ProcessId, Row> {
         rows.entry(t.id)
             .and_modify(|r| {
                 r.end = r.end.max(hi.x);
+                r.far = r.far.max(hi.z);
                 r.top = r.top.max(hi.y);
             })
             .or_insert(Row {
                 end: hi.x,
+                far: hi.z,
                 top: hi.y,
             });
     }
