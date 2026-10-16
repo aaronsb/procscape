@@ -7,8 +7,8 @@ Usage:
 Guide sheets: towers, marks, buses, trunks, direction, legend, terminals,
 strata and inspector. Concept sheets for decision records: adr-303, adr-304,
 adr-305-sky, adr-305-networks, adr-305-groups, adr-305-devices, adr-305-machine,
-adr-305-storage, adr-305-firmware, adr-307, adr-310, adr-311, adr-312, adr-313
-and adr-314.
+adr-305-storage, adr-305-firmware, adr-307, adr-310, adr-311, adr-312, adr-313,
+adr-314 and adr-315.
 
 With no SHEET it writes every guide sheet to docs/guide/figures/SHEET.svg. A
 concept sheet is written to docs/architecture/viewer/figures/ under its

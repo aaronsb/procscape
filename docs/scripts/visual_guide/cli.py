@@ -20,6 +20,7 @@ from .strata_sheets import sheet_strata as sheet_adr_304
 from .catalog_sky import sheet_groups, sheet_networks, sheet_sky
 from .catalog_deep import sheet_devices, sheet_firmware, sheet_machine, sheet_storage
 from .callouts_sheet import sheet_callouts
+from .off_host_sheet import sheet_off_host
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -55,6 +56,7 @@ OTHER_SHEETS = {
     "adr-312": (sheet_adr_312, "ADR-312-camera-sequencing.svg"),
     "adr-313": (sheet_ghosts, "ADR-313-ghosts.svg"),
     "adr-314": (sheet_routing, "ADR-314-routing.svg"),
+    "adr-315": (sheet_off_host, "ADR-315-off-host-lines.svg"),
 }
 EVERY = {**GUIDE_SHEETS, **{name: draw for name, (draw, _) in OTHER_SHEETS.items()}}
 
