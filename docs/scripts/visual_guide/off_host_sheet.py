@@ -2,7 +2,7 @@
 sky family's language, beside a bus on the floor; the line through its collar and its fan of
 curves to endpoints in a cloud; and the legend row."""
 
-from .values import CAT, DIM, GRID, SELECTION, TEXT
+from .values import DIM, GRID, SELECTION, TEXT
 from .colour import lit
 from .svg import View, callout, num
 from .model import Tower, at, port_in, port_out, sample_map, scene
@@ -13,6 +13,9 @@ from .family import family_sheet, note
 
 # The line's width in pixels: ADR-303's doubling rule on a hairline's 1.5 px, up to 3.
 HAIR_PX = 1.5
+# The scenes draw lines this much wider than decided, so a line still reads beside towers drawn
+# at the sheet's scale; the count strip in `fan_row` draws the decided widths exactly.
+SHEET_WIDEN = 0.6
 
 
 def line_px(n):
@@ -52,7 +55,7 @@ def ground_overview(svg, y):
     draw_scene(v, [a, b], [bus], floor=(-6.0, -4.8, 14.4, 7.2, 4.8))
     top = a.port_y + 11.0
     path = beam_path_as_first_decided(a, top)
-    steel_line(v, path, line_px(6) + 0.6)
+    steel_line(v, path, line_px(6) + SHEET_WIDEN)
     collar(v, path[-1][0], top, path[-1][2], STEEL)
     sx, sz = riser_spot(a.x, a.z)
     px, py = v.p(sx, top, sz)
@@ -96,10 +99,10 @@ def fan_row(svg, y):
              vertex((2, 1), 2, 2, big)]
     ends2 = [vertex((2, 1), 2, 2, big), vertex((0, 0), 2, 2, small)]
     for c, n in ((c1, 6), (c2, 2)):
-        steel_line(v, [(c[0], -3.5, c[2]), (c[0], 0.0, c[2])], line_px(n) + 0.6)
+        steel_line(v, [(c[0], -3.5, c[2]), (c[0], 0.0, c[2])], line_px(n) + SHEET_WIDEN)
     for c, ends in ((c1, ends1), (c2, ends2)):
         for ex, ez in ends:
-            steel_line(v, fan_curve((c[0], 0.15, c[2]), (ex, rise, ez)), HAIR_PX + 0.3)
+            steel_line(v, fan_curve((c[0], 0.15, c[2]), (ex, rise, ez)), HAIR_PX + SHEET_WIDEN / 2)
     for c in (c1, c2):
         collar(v, c[0], 0.0, c[2], STEEL)
     for ex, ez in ends1 + ends2[1:]:
@@ -136,10 +139,6 @@ def fan_row(svg, y):
 def icon_line(svg, x, y):
     svg.add(f'<line x1="{x}" y1="{y - 9}" x2="{x}" y2="{y + 4}" stroke="{STEEL}" stroke-width="1.6"/>'
             f'<rect x="{x - 5}" y="{y - 6}" width="10" height="2.5" fill="{STEEL}"/>')
-
-
-def icon_bus(svg, x, y):
-    svg.add(f'<rect x="{x - 8}" y="{y - 4}" width="16" height="5" fill="{CAT["shell & dev"]}" fill-opacity="0.6"/>')
 
 
 def sheet_off_host():
