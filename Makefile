@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help build fmt lint test docs-check check preview headless hooks
+.PHONY: help build fmt lint test docs-check check run run-system preview headless hooks
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}'
@@ -23,6 +23,12 @@ docs-check: ## Check the visual guide's sheets against the viewer's source
 	docs/scripts/visual-guide --check
 
 check: lint test docs-check ## Run every quality gate
+
+run: ## Build and run the collector and viewer as you (your own processes)
+	scripts/run
+
+run-system: ## Build, install to /usr/local/bin and run privileged (every user's processes; asks for sudo)
+	scripts/run --system
 
 preview: ## Run the viewer in a window with the dev control socket
 	cargo run -p procscape --features dev
