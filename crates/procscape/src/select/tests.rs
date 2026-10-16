@@ -757,6 +757,14 @@ fn should_pick_a_tower_over_a_bus_running_along_its_foot_that_the_ray_only_nears
 /// 1600 × 900 window, as the renderer would compute it, and the orbit marking it as the
 /// scene's camera.
 fn spawn_camera(app: &mut App) {
+    spawn_camera_at(
+        app,
+        Transform::from_xyz(0.0, 0.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
+    );
+}
+
+/// The camera of [`spawn_camera`], standing and looking as `at` says.
+fn spawn_camera_at(app: &mut App, at: Transform) {
     use bevy::camera::{
         CameraProjection, ComputedCameraValues, PerspectiveProjection, RenderTargetInfo,
     };
@@ -776,7 +784,6 @@ fn spawn_camera(app: &mut App) {
         },
         ..default()
     };
-    let at = Transform::from_xyz(0.0, 0.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y);
     app.world_mut().spawn((
         camera,
         at,
@@ -1278,6 +1285,107 @@ fn should_name_a_renamed_end_in_the_bus_panel() {
         Some(["zsh".to_owned(), "cat".to_owned()]),
         "the panel names it anew"
     );
+}
+
+/// The storage stratum's placed objects, as the storage plugin lays them out.
+fn stratum(app: &mut App) {
+    let storage = crate::demo::storage_fixture();
+    let laid = crate::storage::layout::lay(&storage, Vec2::ZERO, -72.0);
+    app.world_mut().resource_mut::<DrawnStorage>().0 = laid;
+}
+
+#[test]
+fn should_select_a_drawn_disk_or_filesystem_in_its_own_slot_and_close_it_first() {
+    let mut app = app();
+    stratum(&mut app);
+    let root = StorageKey::Fs(crate::demo::ROOT);
+    app.world_mut().write_message(SelectRequest::Storage(root));
+    app.update();
+    assert_eq!(app.world().resource::<SelectedStorage>().0, Some(root));
+    app.world_mut()
+        .write_message(SelectRequest::Storage(StorageKey::Disk(77)));
+    app.update();
+    assert_eq!(
+        app.world().resource::<SelectedStorage>().0,
+        Some(root),
+        "a disk not drawn changes nothing"
+    );
+    app.world_mut().write_message(SelectRequest::Escape);
+    app.update();
+    assert_eq!(
+        app.world().resource::<SelectedStorage>().0,
+        None,
+        "Esc closes it first"
+    );
+}
+
+#[test]
+fn should_pick_a_filesystems_plate_before_the_disk_under_it() {
+    let storage = crate::demo::storage_fixture();
+    let laid = crate::storage::layout::lay(&storage, Vec2::ZERO, -72.0);
+    let root = laid.find(StorageKey::Fs(crate::demo::ROOT)).unwrap().top();
+    // Straight down onto the root filesystem's plate, from under the floor.
+    let ray = Ray3d::new(root + Vec3::Y * 20.0, Dir3::NEG_Y);
+    assert_eq!(
+        storage_at(ray, &laid.placed),
+        Some(StorageKey::Fs(crate::demo::ROOT))
+    );
+    let beside = Ray3d::new(Vec3::new(1e4, -50.0, 0.0), Dir3::NEG_Y);
+    assert_eq!(storage_at(beside, &laid.placed), None);
+}
+
+/// Clicks the middle of the view of a camera at `eye` looking at the root filesystem's
+/// plate on the demo stratum, with process 7 selected, and gives back what each slot holds.
+fn click_the_root_plate_from(eye: Vec3) -> (Option<Selection>, Option<StorageKey>) {
+    let (mut app, _) = selected_app();
+    stratum(&mut app);
+    let root = app
+        .world()
+        .resource::<DrawnStorage>()
+        .0
+        .find(StorageKey::Fs(crate::demo::ROOT))
+        .unwrap()
+        .top();
+    let up = if (eye - root).normalize().y.abs() > 0.99 {
+        Vec3::Z
+    } else {
+        Vec3::Y
+    };
+    spawn_camera_at(
+        &mut app,
+        Transform::from_translation(eye).looking_at(root, up),
+    );
+    app.world_mut()
+        .write_message(SelectRequest::At(Vec2::new(800.0, 450.0)));
+    app.update();
+    (
+        app.world().resource::<Selected>().0,
+        app.world().resource::<SelectedStorage>().0,
+    )
+}
+
+#[test]
+fn should_treat_a_click_on_empty_floor_over_the_stratum_as_empty_floor() {
+    // From above, the opaque floor hides the stratum: the click lands on empty floor,
+    // which closes every panel and selects nothing below it.
+    let (process, storage) = click_the_root_plate_from(Vec3::new(0.5, 120.0, 0.5));
+    assert_eq!(storage, None, "nothing hidden under the floor is selected");
+    assert_eq!(process, None, "empty floor closes the process's panel");
+}
+
+#[test]
+fn should_select_a_plate_clicked_from_below_the_floor() {
+    let (process, storage) = click_the_root_plate_from(Vec3::new(0.5, -20.0, 0.5));
+    assert_eq!(storage, Some(StorageKey::Fs(crate::demo::ROOT)));
+    assert!(process.is_some(), "the process's panel stands beside it");
+}
+
+#[test]
+fn should_select_a_plate_seen_from_above_past_the_floors_edge() {
+    // Far beyond the floor's edge and below its level's height, so the ray reaches the
+    // plate without crossing the floor.
+    let (_, storage) = click_the_root_plate_from(Vec3::new(0.0, 20.0, 600.0));
+    assert_eq!(storage, Some(StorageKey::Fs(crate::demo::ROOT)));
 }
 
 /// A sky on a deck at 100 with one service endpoint of id 5 on port 443.

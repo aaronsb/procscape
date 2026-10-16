@@ -213,9 +213,9 @@ STRATUM_HOLDS = [  # procscape-layout/src/strata.rs:fn holds
     "remote endpoints", "network interfaces", "processes", "cores, memory, device nodes",
     "disks, filesystems", "firmware, EFI variables, TPM",
 ]
-# Mirrored from procscape/src/strata.rs fn drawn, not checked by drift.py: the ground's objects
-# and bedrock's firmware are drawn.
-DRAWN = {"ground", "bedrock"}
+# Mirrored from procscape/src/strata.rs fn drawn, not checked by drift.py: the ground's
+# objects, storage's and bedrock's firmware are drawn.
+DRAWN = {"ground", "storage", "bedrock"}
 NOT_DRAWN_TEXT = ["not yet drawn"]  # procscape/src/strata.rs:NOT_DRAWN[]
 NOT_DRAWN = NOT_DRAWN_TEXT[0]
 # The neutral for what no category classifies: the strata frame, and ADR-303's terminals.

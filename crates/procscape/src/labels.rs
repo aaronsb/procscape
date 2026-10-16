@@ -1,8 +1,9 @@
 //! Labels (SPEC §8, §14): a process's name over its lid, `family ×N` over each hull, each
 //! terminal's ports or count over its end-piece (ADR-303), each beam's `off host ×N` over its
-//! collar (ADR-304 decision 10), each piece of firmware's over its tablet on bedrock (ADR-305
-//! §11), each endpoint's protocol, address and port over it in the sky (ADR-305 §4), and each
-//! stratum's name at the corner of the strata frame (ADR-308).
+//! collar (ADR-304 decision 10), each disk's and filesystem's name on the storage stratum
+//! and the selected process's file counts there (ADR-305 §10), each piece of firmware's over
+//! its tablet on bedrock (ADR-305 §11), each endpoint's protocol, address and port over it in
+//! the sky (ADR-305 §4), and each stratum's name at the corner of the strata frame (ADR-308).
 //!
 //! Labels are drawn in screen space with egui each frame. A process label fades out between 90
 //! and 140 units from the camera; a tower inside a hull shows its label only within 45, since
@@ -41,6 +42,7 @@ use crate::{
     scene::FloorBounds,
     select::{Selected, SelectedSky, SkyPick},
     sky::{DrawnSky, SkyScale},
+    storage::StorageLabels,
     strata::{self, HeldHorizon},
     terminals::{DrawnTerminal, DrawnTerminals},
     towers::{Extent, Tower},
@@ -65,6 +67,8 @@ const CULL_PX: f32 = 200.0;
 const LIFT: f32 = 0.6;
 /// Height of a terminal label's anchor over its end-piece.
 const TERMINAL_LIFT: f32 = 0.3;
+/// Storage objects' labels fade between these distances.
+const STORAGE_FADE: (f32, f32) = (120.0, 200.0);
 const TOWER_FONT: f32 = 12.0;
 const HULL_FONT: f32 = 14.0;
 const TERMINAL_FONT: f32 = 11.0;
@@ -252,6 +256,39 @@ fn parts<'a>(
     terminals.chain(beams.iter().map(|b| (b.id, b.top(), &*b.text, b.category)))
 }
 
+/// The storage stratum's labels seen from `eye`: the selected process's file counts, placed
+/// with its terminals' labels at any distance, and each disk's and filesystem's name,
+/// fading with distance among the landscape's labels.
+fn storage_labels(
+    storage: &StorageLabels,
+    eye: Vec3,
+) -> impl Iterator<Item = (&str, Vec3, Depth, Color, f32)> {
+    let counts = storage.counts.iter().map(move |(text, anchor, category)| {
+        let depth = Depth {
+            tier: Tier::SelectedTerminals,
+            distance: eye.distance(*anchor),
+        };
+        (
+            text.as_str(),
+            *anchor,
+            depth,
+            palette::CATEGORIES[*category],
+            1.0,
+        )
+    });
+    let objects = storage.objects.iter().filter_map(move |(text, anchor)| {
+        let anchor = *anchor + Vec3::Y * TERMINAL_LIFT;
+        let distance = eye.distance(anchor);
+        let alpha = fade(distance, STORAGE_FADE);
+        let depth = Depth {
+            tier: Tier::Landscape,
+            distance,
+        };
+        (alpha > 0.0).then_some((text.as_str(), anchor, depth, palette::CATEGORIES[1], alpha))
+    });
+    counts.chain(objects)
+}
+
 /// Where a stratum label's anchor, its bottom centre, may stand for a label of `size` to
 /// read whole inside `viewport` with [`STRATUM_EDGE_PX`] to spare on every side; `None` when
 /// the viewport is too small for it.
@@ -303,6 +340,7 @@ fn draw(
     reserved: Res<Reserved>,
     bounds: Res<FloorBounds>,
     (horizon, scale): (Res<HeldHorizon>, Res<SkyScale>),
+    storage: Res<StorageLabels>,
     frame_labels: Local<strata::Labels>,
     mut scratch: Local<Scratch>,
 ) -> Result {
@@ -385,6 +423,9 @@ fn draw(
             let color = palette::CATEGORIES[category];
             consider(text, anchor, depth, color, 1.0, TERMINAL_FONT);
         }
+    }
+    for (text, anchor, depth, color, alpha) in storage_labels(&storage, eye) {
+        consider(text, anchor, depth, color, alpha, TERMINAL_FONT);
     }
     for e in &sky.endpoints {
         let chosen = picked.0 == Some(SkyPick::Endpoint(e.id));

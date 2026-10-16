@@ -170,8 +170,8 @@
 <text x="291.6" y="604" font-size="17.6" fill="#d8dee6">ground</text>
 <rect x="263.6" y="614.4" width="14.4" height="14.4" fill="none" stroke="#1c3c4c" stroke-width="1.6"/>
 <text x="291.6" y="628" font-size="17.6" fill="#666666">machine</text>
-<rect x="263.6" y="638.4" width="14.4" height="14.4" fill="none" stroke="#1c3c4c" stroke-width="1.6"/>
-<text x="291.6" y="652" font-size="17.6" fill="#666666">storage</text>
+<rect x="263.6" y="638.4" width="14.4" height="14.4" fill="#020609" stroke="#1c3c4c" stroke-width="1.6"/>
+<text x="291.6" y="652" font-size="17.6" fill="#d8dee6">storage</text>
 <rect x="263.6" y="662.4" width="14.4" height="14.4" fill="#020609" stroke="#1c3c4c" stroke-width="1.6"/>
 <text x="291.6" y="676" font-size="17.6" fill="#d8dee6">bedrock</text>
 <text x="262.8" y="698.4" font-size="16.0" fill="#666666" font-style="italic">dimmed: not yet drawn</text>
@@ -2488,8 +2488,8 @@
 <text x="316" y="2379.1" font-size="4.6" fill="#d8dee6">ground</text>
 <rect x="308.61" y="2381.82" width="3.78" height="3.78" fill="none" stroke="#1c3c4c" stroke-width="0.42"/>
 <text x="316" y="2385.4" font-size="4.6" fill="#666666">machine</text>
-<rect x="308.61" y="2388.12" width="3.78" height="3.78" fill="none" stroke="#1c3c4c" stroke-width="0.42"/>
-<text x="316" y="2391.7" font-size="4.6" fill="#666666">storage</text>
+<rect x="308.61" y="2388.12" width="3.78" height="3.78" fill="#020609" stroke="#1c3c4c" stroke-width="0.42"/>
+<text x="316" y="2391.7" font-size="4.6" fill="#d8dee6">storage</text>
 <rect x="308.61" y="2394.42" width="3.78" height="3.78" fill="#020609" stroke="#1c3c4c" stroke-width="0.42"/>
 <text x="316" y="2398" font-size="4.6" fill="#d8dee6">bedrock</text>
 <text x="308.4" y="2403.9" font-size="4.2" fill="#666666" font-style="italic">dimmed: not yet drawn</text>

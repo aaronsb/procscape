@@ -52,6 +52,10 @@ use crate::{
         SelectionSettled, SkyPick, enter, tower_box,
     },
     sky::{CloudKey, DrawnSky, SkyTable},
+    storage::{
+        DiskRates, DrawnStorage, SelectedStorage, StorageKey, StorageScene,
+        panel::{self as storage_panel, StoragePanel},
+    },
     strata::hidden_by_floor,
     terminals::{Class, DrawnTerminal, DrawnTerminals},
     towers::{Extent, Tower},
@@ -99,6 +103,11 @@ impl Plugin for InspectorPlugin {
             .init_resource::<SelectedSky>()
             .init_resource::<BusFilter>()
             .init_resource::<BusPanelCache>()
+            .init_resource::<StoragePanelCache>()
+            .init_resource::<StorageScene>()
+            .init_resource::<DiskRates>()
+            .init_resource::<DrawnStorage>()
+            .init_resource::<SelectedStorage>()
             .add_systems(
                 Update,
                 (
@@ -113,6 +122,16 @@ impl Plugin for InspectorPlugin {
                                 .or_else(tower_renamed),
                         )
                         .after(SelectionSettled),
+                    cache_storage_panel
+                        .run_if(
+                            resource_changed::<SelectedStorage>
+                                .or_else(resource_changed::<StorageScene>)
+                                .or_else(resource_changed::<DiskRates>)
+                                .or_else(resource_changed::<DrawnStorage>)
+                                .or_else(tower_renamed),
+                        )
+                        .after(SelectionSettled)
+                        .after(crate::storage::StorageDrawn),
                 ),
             )
             .add_systems(EguiPrimaryContextPass, show.in_set(InspectorPass));
@@ -148,6 +167,8 @@ pub enum Subject {
     Beam { count: u32 },
     /// The selected bus.
     Bus(BusKey),
+    /// The selected disk or filesystem.
+    Storage(StorageKey),
     /// The selected piece of firmware.
     Firmware(Piece),
     /// The selected core, by its CPU's number.
@@ -167,10 +188,11 @@ impl Subject {
             Self::Terminal { .. } => 1,
             Self::Bus(_) => 2,
             Self::Beam { .. } => 3,
-            Self::Firmware(_) => 4,
-            Self::Core(_) => 5,
-            Self::Endpoint(_) => 6,
-            Self::Cloud(_) => 7,
+            Self::Storage(_) => 4,
+            Self::Firmware(_) => 5,
+            Self::Core(_) => 6,
+            Self::Endpoint(_) => 7,
+            Self::Cloud(_) => 8,
         }
     }
 }
@@ -378,6 +400,7 @@ fn title(subject: Subject, name: &str, pid: u32) -> String {
         Subject::Beam { .. } => format!("off host · {name} · {pid}"),
         Subject::Process
         | Subject::Bus(_)
+        | Subject::Storage(_)
         | Subject::Firmware(_)
         | Subject::Core(_)
         | Subject::Endpoint(_)
@@ -393,6 +416,7 @@ fn title(subject: Subject, name: &str, pid: u32) -> String {
 enum Tie {
     Object(Selection),
     Bus(u32),
+    Storage(StorageKey),
     Firmware(Piece),
     Core(u32),
     Sky(SkyPick),
@@ -404,6 +428,8 @@ enum Body {
     Process(ProcessId, Option<Part>),
     /// The bus's panel, as [`BusPanelCache`] holds it.
     Bus,
+    /// The disk's or filesystem's panel, as [`StoragePanelCache`] holds it.
+    Storage,
     /// The firmware's panel.
     Firmware(Piece),
     /// A core's panel.
@@ -440,6 +466,7 @@ fn opened_process(
         Subject::Beam { count } => Some(Part::Beam(count)),
         Subject::Process
         | Subject::Bus(_)
+        | Subject::Storage(_)
         | Subject::Firmware(_)
         | Subject::Core(_)
         | Subject::Endpoint(_)
@@ -505,6 +532,42 @@ fn cache_bus_panel(
     });
 }
 
+/// The selected disk's or filesystem's panel, built when the selection, storage, a disk's
+/// rate or a tower's name changes: its contents and the panel it opens.
+#[derive(Resource, Default)]
+pub(crate) struct StoragePanelCache(Option<(StoragePanel, Inspected, StorageKey)>);
+
+/// Rebuilds the storage panel's cache from the selected disk or filesystem; empties it while
+/// none is selected or it is not drawn.
+fn cache_storage_panel(
+    selected: Res<SelectedStorage>,
+    scene: Res<StorageScene>,
+    rates: Res<DiskRates>,
+    drawn: Res<DrawnStorage>,
+    towers: Query<(&Tower, &Name)>,
+    mut cache: ResMut<StoragePanelCache>,
+) {
+    cache.0 = selected.0.and_then(|key| {
+        let placed = drawn.0.find(key)?;
+        let names: HashMap<ProcessId, &str> = towers
+            .iter()
+            .map(|(t, name)| (t.id, name.as_str()))
+            .collect();
+        let panel = storage_panel::panel(&scene, &rates, key, |id| {
+            names.get(&id).map(|n| (*n).to_owned())
+        })?;
+        let shown = Inspected {
+            subject: Subject::Storage(key),
+            anchor: placed.top(),
+            bounds: (placed.lo, placed.hi),
+            category: Some(STORAGE_CATEGORY),
+        };
+        Some((panel, shown, key))
+    });
+}
+
+/// The storage category, which colours a storage object's hairline.
+const STORAGE_CATEGORY: usize = 1;
 /// The selected piece of firmware's panel, while it is drawn.
 fn opened_firmware(piece: Piece, drawn: &DrawnFirmware) -> Option<Opened> {
     let shown = inspected_firmware(drawn.find(piece)?);
@@ -580,6 +643,7 @@ fn opened_sky(pick: SkyPick, sky: &DrawnSky) -> Option<Opened> {
 type SlotsRead<'a> = (
     &'a Selected,
     &'a BusPanelCache,
+    &'a StoragePanelCache,
     (&'a SelectedFirmware, &'a DrawnFirmware),
     (&'a SelectedCore, &'a Cores, &'a DrawnCores),
     (&'a SelectedSky, &'a DrawnSky),
@@ -587,7 +651,7 @@ type SlotsRead<'a> = (
 
 /// The open panels, one for each slot that holds a selection, in [`Panel::ALL`]'s order.
 fn opened(
-    (selected, cache, firmware, (core, cores, drawn_cores), sky): SlotsRead,
+    (selected, cache, stored, firmware, (core, cores, drawn_cores), sky): SlotsRead,
     towers: &Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
     drawn: (&[DrawnTerminal], &[DrawnBeam]),
 ) -> Vec<(Panel, Opened)> {
@@ -601,6 +665,12 @@ fn opened(
                     title: title.clone(),
                     body: Body::Bus,
                     tie: *tie,
+                }),
+                Panel::Storage => stored.0.as_ref().map(|(panel, shown, key)| Opened {
+                    shown: *shown,
+                    title: panel.title.clone(),
+                    body: Body::Storage,
+                    tie: Tie::Storage(*key),
                 }),
                 Panel::Firmware => firmware.0.0.and_then(|p| opened_firmware(p, firmware.1)),
                 Panel::Core => core
@@ -639,15 +709,19 @@ type FirmwareView<'w> = (
 /// What a core's panel reads: its selection, the cores the feed sent, and the cores as drawn.
 type CoreView<'w> = (Res<'w, SelectedCore>, Res<'w, Cores>, Res<'w, DrawnCores>);
 
-#[allow(clippy::too_many_arguments)]
+/// What the process's, bus's, storage object's and sky's panels read.
+type PanelSlots<'w> = (
+    Res<'w, Selected>,
+    Res<'w, BusPanelCache>,
+    Res<'w, StoragePanelCache>,
+    Res<'w, SelectedSky>,
+    Res<'w, DrawnSky>,
+);
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // places and draws every slot's panel
 fn show(
     mut contexts: EguiContexts,
-    (selected, cache, picked, sky): (
-        Res<Selected>,
-        Res<BusPanelCache>,
-        Res<SelectedSky>,
-        Res<DrawnSky>,
-    ),
+    (selected, cache, stored, picked, sky): PanelSlots,
     (time, table): (Res<Time>, Res<SkyTable>),
     (mut docked, mut reserved, mut filter): (ResMut<Docked>, ResMut<Reserved>, ResMut<BusFilter>),
     link: Res<Link>,
@@ -663,7 +737,14 @@ fn show(
     let core_view = (&*core, &*cores, &*drawn_cores);
     let shown_firmware = (&*selected_firmware, &*firmware);
     let sky_view = (&*picked, &*sky);
-    let slots = (&*selected, &*cache, shown_firmware, core_view, sky_view);
+    let slots = (
+        &*selected,
+        &*cache,
+        &*stored,
+        shown_firmware,
+        core_view,
+        sky_view,
+    );
     let opened = opened(slots, &towers, (&terminals.0, &beams.0));
     held.retain(|panel, _| opened.iter().any(|(p, _)| p == panel));
     if opened.is_empty() {
@@ -720,6 +801,11 @@ fn show(
             Body::Bus => {
                 if let Some((panel, ..)) = &cache.0 {
                     carried = bus::contents(ui, panel, &mut filter.0);
+                }
+            }
+            Body::Storage => {
+                if let Some((panel, ..)) = &stored.0 {
+                    storage_panel::contents(ui, panel);
                 }
             }
             Body::Firmware(piece) => firmware::panel::contents(ui, *piece, info.0.as_ref()),

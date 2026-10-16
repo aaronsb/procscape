@@ -565,6 +565,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 /// a connection off the host travels only as an entry of the endpoint table (ADR-202), which
 /// pairing does not fill: the state's tests check what that table sends.
 #[test]
+#[allow(clippy::too_many_lines)] // one snapshot, checked byte by byte
 fn should_send_no_inode_address_or_remote_port_in_a_snapshot_of_relations() {
     // Distinctive values, so a match in the bytes cannot be chance.
     let (unix_a, unix_b, listen, client, peer) = (
@@ -624,6 +625,8 @@ fn should_send_no_inode_address_or_remote_port_in_a_snapshot_of_relations() {
         processes: Vec::new(),
         relations,
         ends: paired.ends.into_iter().collect(),
+        storage: procscape_protocol::Storage::default(),
+        files: Vec::new(),
         endpoints: Vec::new(),
         bridges: Vec::new(),
         cpus: Vec::new(),

@@ -156,6 +156,8 @@ struct Mirror {
     /// Under `--conceal`, the viewer's own user: the collector reads no other user's
     /// descriptors then, and sends their processes no ends.
     conceal: Option<u32>,
+    /// Storage and every process's file links (ADR-203).
+    storage: storage::StorageMirror,
     /// The machine's CPUs, by number.
     cpus: Vec<Cpu>,
     /// The cores last sent to the scene on this connection; none before the first.
@@ -196,6 +198,7 @@ impl Mirror {
             && ends.is_none()
             && !details.sockets.concealed
             && details.sockets.buses.is_empty();
+        details.files = self.storage.open_files(id);
         Some(details)
     }
 
@@ -380,7 +383,22 @@ impl Mirror {
     }
 
     /// Takes a resync snapshot without moving survivors: who left leaves, who arrived joins.
-    fn adopt(&mut self, snapshot: Snapshot) -> (Vec<TowerSpec>, Vec<ProcessId>) {
+    /// Takes a snapshot's CPUs, relations and ends, storage and file links, and the sky's
+    /// table, leaving them empty in it.
+    fn take_tables(&mut self, snapshot: &mut Snapshot) {
+        use std::mem::take;
+        self.cpus = take(&mut snapshot.cpus);
+        self.take_relations(take(&mut snapshot.relations), take(&mut snapshot.ends));
+        self.storage.take(
+            take(&mut snapshot.storage),
+            take(&mut snapshot.files),
+            snapshot.captured_at_ms,
+        );
+        self.take_sky(take(&mut snapshot.endpoints), take(&mut snapshot.bridges));
+    }
+
+    fn adopt(&mut self, mut snapshot: Snapshot) -> (Vec<TowerSpec>, Vec<ProcessId>) {
+        self.take_tables(&mut snapshot);
         let fresh: HashMap<ProcessId, ProcessRecord> = snapshot
             .processes
             .into_iter()
@@ -405,9 +423,6 @@ impl Mirror {
         self.seq = snapshot.seq;
         self.paths = snapshot.paths;
         self.processes = fresh;
-        self.cpus = snapshot.cpus;
-        self.take_relations(snapshot.relations, snapshot.ends);
-        self.take_sky(snapshot.endpoints, snapshot.bridges);
         self.families_stale = true;
         let mut specs = self.settle(added);
         specs.extend(survivors.into_iter().filter_map(|id| self.spec(id)));
@@ -430,7 +445,8 @@ struct Applied {
 impl Mirror {
     /// Applies a delta whose base is this mirror's sequence; exited processes leave the
     /// placement, newcomers are placed by [`Mirror::settle`].
-    fn apply(&mut self, delta: Delta) -> Applied {
+    fn apply(&mut self, mut delta: Delta) -> Applied {
+        self.storage.apply(&mut delta);
         self.paths.extend(delta.new_paths);
         self.families_stale |=
             !delta.added.is_empty() || !delta.info.is_empty() || !delta.exited.is_empty();
@@ -753,7 +769,8 @@ fn stream(
     loop {
         let frame: ServerFrame = framing::read_frame(&mut reader, &mut buf, MAX_FRAME)?;
         let alive = match frame {
-            ServerFrame::Snapshot(snapshot) if !laid_out => {
+            ServerFrame::Snapshot(mut snapshot) if !laid_out => {
+                mirror.take_tables(&mut snapshot);
                 let firmware = FeedEvent::Firmware(snapshot.firmware);
                 mirror.seq = snapshot.seq;
                 mirror.paths = snapshot.paths;
@@ -762,9 +779,6 @@ fn stream(
                     .into_iter()
                     .map(|p| (p.info.id, p))
                     .collect();
-                mirror.cpus = snapshot.cpus;
-                mirror.take_relations(snapshot.relations, snapshot.ends);
-                mirror.take_sky(snapshot.endpoints, snapshot.bridges);
                 laid_out = true;
                 synced = true;
                 send_all(feed, [firmware]) && send_all(feed, mirror.relayout())
@@ -815,7 +829,9 @@ fn stream(
                 mirror
                     .sky_changed()
                     .into_iter()
-                    .chain(mirror.relations_changed().into_iter().flatten()),
+                    .chain(mirror.relations_changed().into_iter().flatten())
+                    .chain(mirror.storage_changed())
+                    .chain(mirror.mapped_changed(*selected)),
             )
             || !send_all(feed, mirror.cores_changed(*selected))
         {
@@ -955,6 +971,7 @@ fn rearrange_on_key(keys: Res<ButtonInput<KeyCode>>, link: Res<Link>) {
 }
 
 mod relations;
+mod storage;
 use relations::kind;
 
 #[cfg(test)]

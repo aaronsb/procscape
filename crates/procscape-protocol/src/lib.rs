@@ -13,6 +13,7 @@ pub mod local_socket;
 mod regions;
 mod relations;
 pub mod sky;
+mod storage;
 
 use serde::{Deserialize, Serialize};
 
@@ -25,9 +26,13 @@ pub use relations::{
 pub use sky::{
     Bridge, BridgedCount, Endpoint, EndpointCount, EndpointKey, Role, Subnet, Transport,
 };
+pub use storage::{
+    BlockDevice, DiskIo, DiskKind, FileLinks, Filesystem, FsKind, Fuse, MAX_FILE_LINKS, MAX_MOUNTS,
+    Partition, ProcessFiles, Storage, StorageChange, SwapArea, SwapKind, Usage,
+};
 
 /// Protocol version carried in [`ServerFrame::Hello`]; bumped on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;
 
 /// Who may receive a collector's view (ADR-402). Every connection learns it from
 /// [`ServerFrame::Hello`].
@@ -236,6 +241,10 @@ pub struct Snapshot {
     /// The [`Ends`] of every process that has something to say (a terminal, or descriptors
     /// not fully read), sorted by identity; any other process's are [`Ends::default`].
     pub ends: Vec<(ProcessId, Ends)>,
+    /// Block devices, filesystems with their usage, swap areas and I/O totals (ADR-203).
+    pub storage: Storage,
+    /// The [`FileLinks`] of every process that has open regular files, sorted by identity.
+    pub files: ProcessFiles,
     /// The endpoint table whole, sorted by id; every id an [`Ends`] names is in it
     /// (ADR-202 decision 2).
     pub endpoints: Vec<Endpoint>,
@@ -276,6 +285,12 @@ pub struct Delta {
     pub relations_ended: Vec<RelationKey>,
     /// Processes whose [`Ends`] changed, each sent whole.
     pub ends: Vec<(ProcessId, Ends)>,
+    /// How storage changed (ADR-203).
+    pub storage: StorageChange,
+    /// Processes whose [`FileLinks`] changed, each sent whole: on scan ticks, and on any
+    /// tick for a process whose counts may no longer go out (one `--conceal` now hides).
+    /// An empty one says the process holds no regular files, or none that may be sent.
+    pub files: ProcessFiles,
     /// Endpoints entered in the table, applied before `ends`, so every id an [`Ends`]
     /// names is held.
     pub endpoints: Vec<Endpoint>,
@@ -306,6 +321,8 @@ impl Delta {
             relations: Vec::new(),
             relations_ended: Vec::new(),
             ends: Vec::new(),
+            storage: StorageChange::default(),
+            files: Vec::new(),
             endpoints: Vec::new(),
             endpoints_ended: Vec::new(),
             bridges: Vec::new(),
@@ -506,6 +523,8 @@ mod tests {
             processes: Vec::new(),
             relations,
             ends,
+            storage: storage::tests::sample(),
+            files: vec![(id(1), FileLinks::from_counts([(0x10301, 3)], 2))],
             endpoints: sample_sky().0,
             bridges: sample_sky().1,
             cpus: vec![Cpu {
@@ -545,6 +564,8 @@ mod tests {
         delta.relations = relations;
         delta.ends = ends;
         delta.exited = vec![id(9)];
+        delta.storage = StorageChange::between(&Storage::default(), &storage::tests::sample());
+        delta.files = vec![(id(1), FileLinks::default())];
         (delta.endpoints, delta.bridges) = sample_sky();
         delta.endpoints_ended = vec![1, 2];
         delta.bridges_ended = vec![7];

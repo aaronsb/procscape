@@ -40,22 +40,22 @@ pub const NOT_DRAWN: &str = "not yet drawn";
 /// Text size of the note under the legend's Strata rows.
 const NOTE_FONT: f32 = 10.0;
 
-/// What of a stratum's objects the viewer does not draw yet: none of the ground's, bedrock's
-/// (its firmware, ADR-305 §11) or the sky's (its endpoints and clouds, ADR-305 §4), and of the
-/// machine's everything but the cores (ADR-305 §8). Each object family that is built takes its
-/// objects off this list (ADR-308).
+/// What of a stratum's objects the viewer does not draw yet: none of the ground's, storage's
+/// (its disks and filesystems, ADR-305 §10), bedrock's (its firmware, ADR-305 §11) or the
+/// sky's (its endpoints and clouds, ADR-305 §4), and of the machine's everything but the cores
+/// (ADR-305 §8). Each object family that is built takes its objects off this list (ADR-308).
 #[must_use]
 fn not_drawn(stratum: Stratum) -> Option<&'static str> {
     match stratum {
-        Stratum::Ground | Stratum::Bedrock | Stratum::Sky => None,
+        Stratum::Ground | Stratum::Storage | Stratum::Bedrock | Stratum::Sky => None,
         Stratum::Machine => Some("memory, device nodes"),
-        _ => Some(stratum.holds()),
+        Stratum::Horizon => Some(stratum.holds()),
     }
 }
 
 /// Whether a family lays its own slab under its objects in this stratum, replacing the empty
-/// plate (ADR-308): the machine's, under the cores (ADR-305 §8). Bedrock's firmware stands on
-/// its plate.
+/// plate (ADR-308): the machine's, under the cores (ADR-305 §8). Storage's disks and
+/// bedrock's firmware stand on their plates.
 #[must_use]
 fn slabbed(stratum: Stratum) -> bool {
     stratum == Stratum::Machine
@@ -395,7 +395,7 @@ mod tests {
                 "horizon · network interfaces · not yet drawn",
                 "ground · processes",
                 "machine · cores, memory, device nodes · memory, device nodes not yet drawn",
-                "storage · disks, filesystems · not yet drawn",
+                "storage · disks, filesystems",
                 "bedrock · firmware, EFI variables, TPM",
             ]
         );

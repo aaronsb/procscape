@@ -29,6 +29,7 @@ mod sky;
 mod skybox;
 mod slabs;
 mod slots;
+mod storage;
 mod strata;
 mod sweep;
 mod terminals;
@@ -178,7 +179,11 @@ fn main() -> AppExit {
             camera::OrbitCameraPlugin,
             towers::TowerPlugin,
             slabs::SlabPlugin,
-            (strata::StrataPlugin, firmware::FirmwarePlugin),
+            (
+                strata::StrataPlugin,
+                storage::StoragePlugin,
+                firmware::FirmwarePlugin,
+            ),
             buses::BusPlugin,
             (terminals::TerminalPlugin, sky::SkyPlugin, beams::BeamPlugin),
             hulls::HullPlugin,

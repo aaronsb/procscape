@@ -26,6 +26,7 @@ use crate::{
     cores::Pyramid,
     firmware::Piece,
     sky::{DrawnEndpoint, DrawnSky},
+    storage::{StorageKey, layout::Placed},
     terminals::{Class, DrawnTerminal},
     towers::Extent,
 };
@@ -145,6 +146,8 @@ pub(super) enum Target {
     Object(Selection),
     /// A bus.
     Bus(BusSelection),
+    /// A disk or a filesystem on the storage stratum.
+    Storage(StorageKey),
     /// A piece of firmware.
     Firmware(Piece),
     /// A core, by its CPU's number.
@@ -259,6 +262,12 @@ pub(super) fn target_at(
         Hit::Endpoint(id) => Some(Target::Sky(SkyPick::Endpoint(id))),
         Hit::Cloud(key) => Some(Target::Sky(SkyPick::Cloud(key))),
     }
+}
+
+/// The disk or filesystem `ray` meets first on the storage stratum. A filesystem's plate
+/// stands on its disk, so it is met before the disk below it.
+pub(super) fn storage_at(ray: Ray3d, placed: &[Placed]) -> Option<StorageKey> {
+    pick(ray, placed.iter().map(|p| (p.key, p.lo, p.hi))).map(|(_, key)| key)
 }
 
 /// `id`'s selection with its terminal of `class` in focus, when its tower stands.

@@ -1,7 +1,7 @@
 //! The legend (SPEC §6, §9, §15): category swatches, the memory role colors and marks, the
 //! bus kinds, the terminals (ADR-303), the strata (ADR-308), the machine's cores and core lines
-//! (ADR-305 §8) and the firmware on bedrock (ADR-305 §11), in a small translucent panel at the
-//! bottom left.
+//! (ADR-305 §8), the storage stratum's objects and links (ADR-305 §10) and the firmware on
+//! bedrock (ADR-305 §11), in a small translucent panel at the bottom left.
 //!
 //! Off-host connections rise as beams (ADR-304 decision 6, which replaces ADR-303's edge
 //! gateway): the Terminals group's last row shows a beam's icon and counts them across the
@@ -310,6 +310,114 @@ fn arrow_row(ui: &mut egui::Ui, two_way: bool, name: &str) {
     });
 }
 
+/// A plate's swatch: its used share solid, the rest faint, as the scene draws a filesystem.
+fn plate_row(ui: &mut egui::Ui, [r, g, b]: [u8; 3], pattern: Pattern, dashed: bool, name: &str) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        let painter = ui.painter();
+        let faint = egui::Color32::from_rgba_unmultiplied(r, g, b, 70);
+        painter.rect_filled(rect, 0.0, faint);
+        let used = egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + 6.0, rect.bottom()));
+        if dashed {
+            let corners = [
+                rect.left_top(),
+                rect.right_top(),
+                rect.right_bottom(),
+                rect.left_bottom(),
+                rect.left_top(),
+            ];
+            for side in corners.windows(2) {
+                painter.extend(egui::Shape::dashed_line(
+                    side,
+                    egui::Stroke::new(1.2, color32([r, g, b])),
+                    2.5,
+                    1.5,
+                ));
+            }
+        } else {
+            fill(
+                painter,
+                used,
+                color32([r, g, b]),
+                pattern,
+                color32(pattern.ink()),
+            );
+        }
+        ui.label(egui::RichText::new(name).size(11.0));
+    });
+}
+
+/// A link's swatch: a short diagonal hairline in a process's colour, faint for a mapped
+/// file's.
+fn link_row(ui: &mut egui::Ui, alpha: u8, name: &str) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        let [r, g, b, _] = palette::CATEGORIES[10].to_srgba().to_u8_array();
+        ui.painter().line_segment(
+            [rect.left_top(), rect.right_bottom()],
+            egui::Stroke::new(1.5, egui::Color32::from_rgba_unmultiplied(r, g, b, alpha)),
+        );
+        ui.label(egui::RichText::new(name).size(11.0));
+    });
+}
+
+/// The storage stratum's rows (ADR-305 §10).
+fn storage_rows(ui: &mut egui::Ui) {
+    use crate::storage::layout::{disk_color, holder_color, plate_color, swap_color};
+    use procscape_protocol::FsKind;
+    ui.label(egui::RichText::new("Storage").strong().size(11.0));
+    row(
+        ui,
+        color32(disk_color()),
+        Pattern::Solid,
+        "disk or partition",
+    );
+    row(
+        ui,
+        color32(holder_color()),
+        Pattern::Solid,
+        "holder (LUKS, LVM, md)",
+    );
+    plate_row(
+        ui,
+        plate_color(FsKind::Local),
+        Pattern::Solid,
+        false,
+        "filesystem: used solid",
+    );
+    plate_row(
+        ui,
+        plate_color(FsKind::Memory),
+        Pattern::Solid,
+        false,
+        "in memory (tmpfs)",
+    );
+    plate_row(
+        ui,
+        plate_color(FsKind::Network),
+        Pattern::Solid,
+        true,
+        "network: not measured",
+    );
+    plate_row(
+        ui,
+        plate_color(FsKind::Fuse),
+        Pattern::Dots,
+        false,
+        "FUSE: behind a process",
+    );
+    plate_row(ui, swap_color(), Pattern::Solid, false, "swap");
+    let [r, g, b, _] = palette::CATEGORIES[1].to_srgba().to_u8_array();
+    row(
+        ui,
+        egui::Color32::from_rgba_unmultiplied(r, g, b, 160),
+        Pattern::Solid,
+        "disk I/O glow",
+    );
+    link_row(ui, 255, "file link, with its count");
+    link_row(ui, 115, "mapped-file link");
+}
+
 /// Draws the legend, its off-host row written again only when the count changes.
 fn show(
     mut contexts: EguiContexts,
@@ -381,6 +489,8 @@ fn legend(ctx: &egui::Context, off_host: &str) {
                             }
                             off_host_row(ui, off_host);
                         });
+                        ui.add_space(12.0);
+                        ui.vertical(storage_rows);
                     });
                 });
         });

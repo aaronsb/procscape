@@ -1112,7 +1112,7 @@
 <text x="662.1" y="315.8" font-size="14.0" fill="#9aa6b2" text-anchor="middle">horizon · network interfaces · not yet drawn</text>
 <text x="662.1" y="456.2" font-size="14.0" fill="#9aa6b2" text-anchor="middle">ground · processes</text>
 <text x="662.1" y="549.8" font-size="14.0" fill="#9aa6b2" text-anchor="middle">machine · cores, memory, device nodes · not yet drawn</text>
-<text x="662.1" y="643.4" font-size="14.0" fill="#9aa6b2" text-anchor="middle">storage · disks, filesystems · not yet drawn</text>
+<text x="662.1" y="643.4" font-size="14.0" fill="#9aa6b2" text-anchor="middle">storage · disks, filesystems</text>
 <text x="662.1" y="737" font-size="14.0" fill="#9aa6b2" text-anchor="middle">bedrock · firmware, EFI variables, TPM</text>
 <line x1="522.1" y1="218.7" x2="254" y2="167.8" stroke="#5f7584" stroke-width="1"/>
 <circle cx="522.1" cy="218.7" r="2.2" fill="#5f7584"/>
@@ -1262,7 +1262,7 @@
 <path d="M250,1754L208.4,1778 M260.4,1760L218.8,1784 M270.8,1766L229.2,1790 M281.2,1772L239.6,1796 M291.6,1778L250,1802 M244.8,1751L296.8,1781 M234.4,1757L286.4,1787 M224,1763L276,1793 M213.6,1769L265.6,1799 M203.2,1775L255.2,1805" fill="none" stroke="#1c3c4c" stroke-width="0.6"/>
 <text x="296.8" y="1777.1" font-size="14.0" fill="#9aa6b2" text-anchor="middle">ground · processes</text>
 <text x="296.8" y="1831.1" font-size="14.0" fill="#9aa6b2" text-anchor="middle">machine · cores, memory, device nodes · not yet drawn</text>
-<text x="296.8" y="1885.1" font-size="14.0" fill="#9aa6b2" text-anchor="middle">storage · disks, filesystems · not yet drawn</text>
+<text x="296.8" y="1885.1" font-size="14.0" fill="#9aa6b2" text-anchor="middle">storage · disks, filesystems</text>
 <text x="296.8" y="1939.1" font-size="14.0" fill="#9aa6b2" text-anchor="middle">bedrock · firmware, EFI variables, TPM</text>
 <text x="250" y="2023" font-size="12" fill="#8a9aa8" text-anchor="middle">from above: the floor stays opaque; the plates show past its near edges</text>
 <path d="M714.8,1995L673.2,1971 M725.2,1989L683.6,1965 M735.6,1983L694,1959 M746,1977L704.4,1953 M756.4,1971L714.8,1947 M766.8,1965L725.2,1941 M714.8,1995L766.8,1965 M704.4,1989L756.4,1959 M694,1983L746,1953 M683.6,1977L735.6,1947 M673.2,1971L725.2,1941" fill="none" stroke="#1c3c4c" stroke-width="0.6"/>
@@ -1273,7 +1273,7 @@
 <polygon points="714.8,1833 766.8,1803 725.2,1779 673.2,1809" fill="#9aa6b2" fill-opacity="0.153"/>
 <polyline points="714.8,1833 766.8,1803 725.2,1779 673.2,1809 714.8,1833" fill="none" stroke="#1c3c4c" stroke-width="1.2" stroke-linejoin="round"/>
 <text x="766.8" y="1908" font-size="14.0" fill="#9aa6b2" text-anchor="middle">machine · cores, memory, device nodes · not yet drawn</text>
-<text x="766.8" y="1854" font-size="14.0" fill="#9aa6b2" text-anchor="middle">storage · disks, filesystems · not yet drawn</text>
+<text x="766.8" y="1854" font-size="14.0" fill="#9aa6b2" text-anchor="middle">storage · disks, filesystems</text>
 <text x="766.8" y="1800" font-size="14.0" fill="#9aa6b2" text-anchor="middle">bedrock · firmware, EFI variables, TPM</text>
 <text x="720" y="2023" font-size="12" fill="#8a9aa8" text-anchor="middle">from below, in fly mode: only the floor's grid is drawn; the plates read as sheets</text>
 <rect x="16" y="2055" width="968" height="176.0" rx="6" fill="#06121a" stroke="#1c3c4c"/>
@@ -1286,8 +1286,8 @@
 <text x="62.8" y="2157.4" font-size="17.6" fill="#d8dee6">ground</text>
 <rect x="346.8" y="2095.8" width="14.4" height="14.4" fill="none" stroke="#1c3c4c" stroke-width="1.6"/>
 <text x="374.8" y="2109.4" font-size="17.6" fill="#666666">machine</text>
-<rect x="346.8" y="2119.8" width="14.4" height="14.4" fill="none" stroke="#1c3c4c" stroke-width="1.6"/>
-<text x="374.8" y="2133.4" font-size="17.6" fill="#666666">storage</text>
+<rect x="346.8" y="2119.8" width="14.4" height="14.4" fill="#020609" stroke="#1c3c4c" stroke-width="1.6"/>
+<text x="374.8" y="2133.4" font-size="17.6" fill="#d8dee6">storage</text>
 <rect x="346.8" y="2143.8" width="14.4" height="14.4" fill="#020609" stroke="#1c3c4c" stroke-width="1.6"/>
 <text x="374.8" y="2157.4" font-size="17.6" fill="#d8dee6">bedrock</text>
 <text x="658" y="2107.8" font-size="16.0" fill="#666666" font-style="italic">dimmed: not yet drawn</text>

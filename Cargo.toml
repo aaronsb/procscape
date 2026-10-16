@@ -19,7 +19,7 @@ procscape-protocol = { path = "crates/procscape-protocol" }
 procscape-layout = { path = "crates/procscape-layout" }
 serde = { version = "1.0.229", features = ["derive"] }
 postcard = { version = "1.1.3", features = ["use-std"] }
-rustix = { version = "1.1.5", features = ["net", "fs", "process", "param", "thread", "rand", "termios", "stdio"] }
+rustix = { version = "1.1.5", features = ["net", "fs", "process", "param", "thread", "rand", "termios", "stdio", "event"] }
 # Only for close_range(2), which rustix does not offer (ADR-402; see scripts/check-unsafe).
 libc = "0.2.190"
 bevy = "0.20.0"

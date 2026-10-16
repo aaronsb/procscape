@@ -107,7 +107,9 @@ impl Frames {
             .init_resource::<Families>()
             .init_resource::<crate::buses::Relations>()
             .init_resource::<SocketEnds>()
-            .init_resource::<FirmwareInfo>();
+            .init_resource::<FirmwareInfo>()
+            .init_resource::<crate::storage::StorageScene>()
+            .init_resource::<crate::storage::MappedCards>();
         Self { app, tx }
     }
 
