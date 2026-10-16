@@ -16,21 +16,19 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{
-        Mutex,
-        mpsc::{Receiver, TryRecvError},
-    },
+    sync::{Mutex, mpsc::Receiver},
 };
 
 use bevy::{mesh::MeshTag, prelude::*};
 use procscape_layout::{FLOOR_HEIGHT, Family, Spot, UpperFloor};
-use procscape_protocol::{Ends, ProcessId};
+use procscape_protocol::{Ends, Firmware, ProcessId};
 
 use crate::{
     buses::Relations,
     camera::OrbitCamera,
     cards::Card,
     faceted::{Faceted, FacetedMaterial},
+    firmware::FirmwareInfo,
     hulls::Families,
     routes::Relation,
     scene::FloorBounds,
@@ -83,6 +81,8 @@ pub enum FeedEvent {
     Relations(Vec<Relation>),
     /// Every process's ends that have something to say, whenever any changes.
     Ends(Vec<(ProcessId, Ends)>),
+    /// The host's firmware, with every snapshot (ADR-305 §11).
+    Firmware(Firmware),
 }
 
 /// The channel a feed writes into.
@@ -340,6 +340,43 @@ fn spawn_part(commands: &mut Commands, faceted: &Faceted, root: Entity, part: &P
         .id()
 }
 
+/// The scene's layers that a feed event replaces whole: the upper floors, the families, the
+/// relations, the ends and the firmware.
+#[derive(bevy::ecs::system::SystemParam)]
+struct Layers<'w> {
+    floors: ResMut<'w, UpperFloors>,
+    families: ResMut<'w, Families>,
+    relations: ResMut<'w, Relations>,
+    ends: ResMut<'w, SocketEnds>,
+    firmware: ResMut<'w, FirmwareInfo>,
+}
+
+impl Layers<'_> {
+    /// Replaces the layer `event` carries, changed only when it differs; gives back an event
+    /// about the towers themselves.
+    fn take(&mut self, event: FeedEvent) -> Option<FeedEvent> {
+        match event {
+            FeedEvent::Floors(upper) => {
+                self.floors.set_if_neq(UpperFloors(upper));
+            }
+            FeedEvent::Families(list) => {
+                self.families.set_if_neq(Families(list));
+            }
+            FeedEvent::Relations(list) => {
+                self.relations.set_if_neq(Relations(list));
+            }
+            FeedEvent::Ends(list) => {
+                self.ends.set_if_neq(SocketEnds(list.into_iter().collect()));
+            }
+            FeedEvent::Firmware(read) => {
+                self.firmware.set_if_neq(FirmwareInfo(Some(read)));
+            }
+            towers => return Some(towers),
+        }
+        None
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_feed(
     mut commands: Commands,
@@ -347,10 +384,7 @@ fn apply_feed(
     faceted: Res<Faceted>,
     mut towers: ResMut<Towers>,
     mut bounds: ResMut<FloorBounds>,
-    mut floors: ResMut<UpperFloors>,
-    mut families: ResMut<Families>,
-    mut relations: ResMut<Relations>,
-    mut ends: ResMut<SocketEnds>,
+    mut layers: Layers,
     mut roots: Roots,
     mut boxes: Boxes,
     mut names: Query<&mut Name, With<Tower>>,
@@ -361,8 +395,12 @@ fn apply_feed(
     let Some(feed) = feed else { return };
     let Ok(rx) = feed.0.lock() else { return };
     for _ in 0..EVENTS_PER_FRAME {
-        let (specs, glide) = match rx.try_recv() {
-            Ok(FeedEvent::Reset(specs)) => {
+        let Ok(event) = rx.try_recv() else { return };
+        let Some(event) = layers.take(event) else {
+            continue;
+        };
+        let (specs, glide) = match event {
+            FeedEvent::Reset(specs) => {
                 layouts.write(FullLayout::of(specs.iter().map(|s| s.at)));
                 let keep: HashSet<ProcessId> = specs.iter().map(|s| s.id).collect();
                 towers.placed.retain(|id, placed| {
@@ -382,8 +420,8 @@ fn apply_feed(
                 }
                 (specs, true)
             }
-            Ok(FeedEvent::Upsert(specs)) => (specs, false),
-            Ok(FeedEvent::Remove(ids)) => {
+            FeedEvent::Upsert(specs) => (specs, false),
+            FeedEvent::Remove(ids) => {
                 for id in ids {
                     if let Some(placed) = towers.placed.remove(&id) {
                         commands.entity(placed.root).despawn();
@@ -391,23 +429,8 @@ fn apply_feed(
                 }
                 continue;
             }
-            Ok(FeedEvent::Floors(upper)) => {
-                floors.set_if_neq(UpperFloors(upper));
-                continue;
-            }
-            Ok(FeedEvent::Families(list)) => {
-                families.set_if_neq(Families(list));
-                continue;
-            }
-            Ok(FeedEvent::Relations(list)) => {
-                relations.set_if_neq(Relations(list));
-                continue;
-            }
-            Ok(FeedEvent::Ends(list)) => {
-                ends.set_if_neq(SocketEnds(list.into_iter().collect()));
-                continue;
-            }
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => return,
+            // [`Layers::take`] has applied every other event.
+            _ => continue,
         };
         for spec in &specs {
             parts(spec, &mut wanted);
@@ -609,7 +632,8 @@ pub(crate) mod tests {
                 .init_resource::<UpperFloors>()
                 .init_resource::<Families>()
                 .init_resource::<crate::buses::Relations>()
-                .init_resource::<SocketEnds>();
+                .init_resource::<SocketEnds>()
+                .init_resource::<FirmwareInfo>();
             Self { app, tx }
         }
 

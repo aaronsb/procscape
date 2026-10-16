@@ -2,8 +2,9 @@
 //! collector: `kthreadd` with its kernel workers, and `systemd` with services, a desktop
 //! session, a browser and a few shells. Each user process gets a synthetic memory map shaped
 //! like a real one, synthetic relations, and synthetic ends in every terminal class, so buses
-//! and terminals show without a collector. It is laid out and fed like live data, and a
-//! thread answers selections with each process's details as the link would.
+//! and terminals show without a collector; and the machine has synthetic firmware, so bedrock
+//! shows too. It is laid out and fed like live data, and a thread answers selections with each
+//! process's details as the link would.
 
 use std::{
     collections::HashMap,
@@ -505,6 +506,7 @@ pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCo
     let ends = ends(&nodes);
     let _ = tx.send(FeedEvent::Relations(relations.clone()));
     let _ = tx.send(FeedEvent::Ends(ends.clone()));
+    let _ = tx.send(FeedEvent::Firmware(firmware()));
     let ends: HashMap<ProcessId, Ends> = ends.into_iter().collect();
 
     let records: HashMap<ProcessId, ProcessRecord> = nodes
@@ -539,7 +541,9 @@ pub fn feed(tx: &Sender<FeedEvent>, slot: DetailsSlot, commands: Receiver<LinkCo
 }
 
 mod ends;
+mod firmware;
 pub(crate) use ends::ends;
+use firmware::firmware;
 
 #[cfg(test)]
 mod tests {
@@ -591,6 +595,27 @@ mod tests {
             relations(&nodes).iter().filter(|r| r.candidate).count(),
             1,
             "one inferred relation"
+        );
+    }
+
+    #[test]
+    fn should_give_the_demo_every_piece_of_firmware() {
+        use crate::firmware::{Piece, pieces};
+        let shown: Vec<Piece> = pieces(&firmware())
+            .into_iter()
+            .map(|(piece, ..)| piece)
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                Piece::Microcode,
+                Piece::Disk(0),
+                Piece::Disk(1),
+                Piece::Gpu(0),
+                Piece::System,
+                Piece::Efi,
+                Piece::Tpm,
+            ]
         );
     }
 
