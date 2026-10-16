@@ -39,8 +39,9 @@ def beam_width(n):
 
 def beam_path(t, top, floor=0, y0=0.0):
     """A beam's centreline (beams/shape.rs `centreline`): out of the +z face at mid-height in
-    its slot, level over the terminal row, along x a JOG short of its spot's depth, along +z
-    into the spot, and up to `top`, so the riser's wide face looks toward +z."""
+    its slot, along x a JOG short of its spot's depth, along +z into the spot, and up to
+    `top`, so the riser's wide face looks toward +z. The sheets draw no terminal row its run
+    along x passes over, so none draws the stub's climb in its slot."""
     sx, sz = riser_spot(t.x, t.z, floor)
     x, y = t.x + SLOT_X, y0 + t.port_y
     return [(x, y, t.z + t.half), (x, y, sz - JOG), (sx, y, sz - JOG), (sx, y, sz), (sx, top, sz)]
