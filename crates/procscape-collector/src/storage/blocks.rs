@@ -20,6 +20,9 @@ use procscape_protocol::{BlockDevice, DiskKind, Partition, encode_dev};
 pub const MAX_SYSFS_FILE: u64 = 4096;
 /// Most block devices read.
 pub const MAX_DEVICES: usize = 1024;
+/// Most `/sys/block` entries listed, unattached loop devices among them, which take no
+/// place among [`MAX_DEVICES`].
+pub const MAX_LISTED: usize = 16 * MAX_DEVICES;
 /// Most partitions read across all devices.
 pub const MAX_PARTITIONS: usize = 4096;
 /// Most devices one device is built from.
@@ -116,19 +119,32 @@ impl Blocks {
     /// Reads every device under `root` (`/sys/block`).
     #[must_use]
     pub fn read(root: &Path) -> Self {
+        Self::read_at_most(root, MAX_DEVICES)
+    }
+
+    /// Reads at most `limit` devices under `root`. Loop devices come last and an
+    /// unattached one, with no size and nothing on it, is dropped before it counts, so
+    /// however many loop devices a user has udisks2 make, the disks are read first.
+    fn read_at_most(root: &Path, limit: usize) -> Self {
         let mut blocks = Self::default();
-        let listed = names(root, MAX_DEVICES + 1);
-        blocks.cut = listed.len() > MAX_DEVICES;
+        let mut listed = names(root, MAX_LISTED + 1);
+        blocks.cut = listed.len() > MAX_LISTED;
+        listed.truncate(MAX_LISTED);
+        listed.sort_by_cached_key(|name| (DiskKind::of(name) == DiskKind::Loop, name.clone()));
         let mut partitions_left = MAX_PARTITIONS;
-        for name in listed.into_iter().take(MAX_DEVICES) {
-            let Some(device) = read_device(&root.join(&name), &name, &mut partitions_left) else {
+        for name in listed {
+            let dir = root.join(&name);
+            if DiskKind::of(&name) == DiskKind::Loop && number(&dir.join("size")) == Some(0) {
+                continue;
+            }
+            if blocks.devices.len() == limit {
+                blocks.cut = true;
+                break;
+            }
+            let Some(device) = read_device(&dir, &name, &mut partitions_left) else {
                 continue;
             };
             blocks.cut |= device.1;
-            // An unattached loop device has no size and nothing on it.
-            if device.0.kind == DiskKind::Loop && device.0.sectors == 0 {
-                continue;
-            }
             blocks.devices.push(device.0);
         }
         blocks.cut |= partitions_left == 0;
@@ -308,6 +324,24 @@ mod tests {
             ("a".to_owned(), true),
             "cut at a character"
         );
+    }
+
+    #[test]
+    fn should_keep_the_disks_however_many_loop_devices_come_first() {
+        let fake = Fake::new("loops");
+        for i in 0..6 {
+            fake.disk(&format!("loop{i}"), &format!("7:{i}"), 0);
+        }
+        fake.disk("loop7", "7:7", 64);
+        fake.disk("sda", "8:0", 10);
+        fake.disk("sdb", "8:16", 10);
+        let blocks = Blocks::read_at_most(&fake.0, 2);
+        let names: Vec<&str> = blocks.devices.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["sda", "sdb"], "the disks before any loop device");
+        assert!(blocks.cut, "the attached loop device past the bound");
+        let all = Blocks::read_at_most(&fake.0, 3);
+        assert_eq!(all.devices.len(), 3);
+        assert!(!all.cut, "the unattached loop devices take no place");
     }
 
     #[test]
