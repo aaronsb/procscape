@@ -37,6 +37,14 @@ FLOOR_ALBEDO = "#020609"  # procscape/src/palette.rs:FLOOR
 GRID = "#1c3c4c"  # procscape/src/palette.rs:GRID
 SELECTION = "#d1ffce"  # procscape/src/palette.rs:SELECTION
 
+# The dark sky (ADR-316): overhead, just above the band's glow, and the band's peak; below the
+# band it is BACKGROUND. The glow's reach above and below the band, radians as e-folds.
+SKY_ZENITH = "#010306"  # procscape/src/palette.rs:SKY_ZENITH
+SKY_LOW = "#040c13"  # procscape/src/palette.rs:SKY_LOW
+SKY_BAND = "#0c212c"  # procscape/src/palette.rs:SKY_BAND
+GLOW_UP = 0.07  # procscape/src/sky.rs:GLOW_UP
+GLOW_DOWN = 0.018  # procscape/src/sky.rs:GLOW_DOWN
+
 # Pattern inks in Pattern order: solid, diagonal, dots, crosshatch, vertical. Order mirrored from
 # procscape/src/faceted.rs Pattern::bits, not checked by drift.py (#58).
 PATTERN_INKS = [  # procscape/src/faceted.rs:fn ink
