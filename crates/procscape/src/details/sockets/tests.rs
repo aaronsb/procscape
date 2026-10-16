@@ -240,3 +240,36 @@ fn should_count_a_processs_buses_by_kind_and_name_the_inferred() {
         ]
     );
 }
+
+#[test]
+fn should_give_a_beam_its_off_host_count_and_say_its_endpoints_are_not_read() {
+    let ends = Ends {
+        off_host: 12,
+        tables_cut: true,
+        ..Ends::default()
+    };
+    assert_eq!(
+        beam_text(&Sockets::new(ends, []), 12),
+        (
+            vec![("Connections", "12".to_owned())],
+            vec![
+                "Descriptors read in the last scan.".to_owned(),
+                ENDPOINTS.to_owned(),
+                TABLES_CUT.to_owned()
+            ]
+        )
+    );
+    // Drawn at its held count of 37 after the count fell to none: no count is claimed.
+    assert_eq!(
+        beam_text(&Sockets::new(Ends::default(), []), 37),
+        (
+            vec![],
+            vec![
+                "Descriptors read in the last scan.".to_owned(),
+                "None in the last scan: its beam holds its last count, 37, for up to 5 s."
+                    .to_owned(),
+                ENDPOINTS.to_owned()
+            ]
+        )
+    );
+}

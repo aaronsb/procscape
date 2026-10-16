@@ -40,7 +40,7 @@ pub struct MeshData {
 }
 
 /// Centreline radius of a bend that climbs: a drop, a riser or a hump.
-const FLATWISE_RADIUS: f32 = 0.2;
+pub(crate) const FLATWISE_RADIUS: f32 = 0.2;
 /// Straight pieces each curve is drawn with.
 const WEDGES: u16 = 5;
 // At least two, so a corner (under 180°) turns less than 90° between samples, which
@@ -138,6 +138,12 @@ fn reaches(points: &[Vec3], radii: &[f32]) -> Vec<f32> {
 /// [`reaches`]). `counts[i]` is the buses on the segment from point `i`, and `radii[i]` the
 /// radius for point `i`'s corner if non-zero.
 pub(crate) fn samples(points: &[Vec3], counts: &[u32], radii: &[f32]) -> Vec<Sample> {
+    samples_scaled(points, counts, radii, 1.0)
+}
+
+/// [`samples`] for a band whose cross-section is `scale` times the one its counts give: a
+/// beam's, which grows with its sockets but stays one band (ADR-305 §4).
+fn samples_scaled(points: &[Vec3], counts: &[u32], radii: &[f32], scale: f32) -> Vec<Sample> {
     let len = points.len();
     if len < 2 {
         return Vec::new();
@@ -147,8 +153,8 @@ pub(crate) fn samples(points: &[Vec3], counts: &[u32], radii: &[f32]) -> Vec<Sam
     let sample = |at, tangent, c: u32| Sample {
         at,
         tangent,
-        width: width_of(c),
-        height: height_of(c),
+        width: width_of(c) * scale,
+        height: height_of(c) * scale,
         lanes: c,
         along: 0.0,
         bend: None,
@@ -178,8 +184,8 @@ pub(crate) fn samples(points: &[Vec3], counts: &[u32], radii: &[f32]) -> Vec<Sam
                 (d0 * cos + across * sin).normalize(),
                 if f < 0.5 { c0 } else { c1 },
             );
-            s.width = width_of(c0) + (width_of(c1) - width_of(c0)) * f;
-            s.height = height_of(c0) + (height_of(c1) - height_of(c0)) * f;
+            s.width = (width_of(c0) + (width_of(c1) - width_of(c0)) * f) * scale;
+            s.height = (height_of(c0) + (height_of(c1) - height_of(c0)) * f) * scale;
             s.bend = Some(((across * cos - d0 * sin).normalize(), radius));
             out.push(s);
         }
@@ -258,7 +264,14 @@ impl MeshData {
     /// segment as wide and thick as the buses it carries (`counts[i]` from point `i`), and
     /// each corner rounded with `radii[i]` where that is set.
     pub fn sweep(&mut self, points: &[Vec3], counts: &[u32], radii: &[f32]) {
-        let samples = samples(points, counts, radii);
+        self.sweep_scaled(points, counts, radii, 1.0);
+    }
+
+    /// [`MeshData::sweep`] with the cross-section `scale` times the one the counts give, and
+    /// the distance along still measured in the band's own width, so its pattern and marks
+    /// grow with it.
+    pub fn sweep_scaled(&mut self, points: &[Vec3], counts: &[u32], radii: &[f32], scale: f32) {
+        let samples = samples_scaled(points, counts, radii, scale);
         if samples.len() < 2 {
             return;
         }

@@ -3,10 +3,11 @@
 //!
 //! Each [`Panel`] slot opens its own panel, and they stand open together. Selecting a tower
 //! opens its process's panel, the details of SPEC §15; selecting a terminal opens that
-//! terminal's panel and selects its process (ADR-303 decision 8 as ADR-309 amends it);
-//! selecting a bus opens the bus's panel ([`bus`]) beside it. The hairline's anchor is read
-//! every frame from the geometry as drawn: the centre of the tower's lid, the top of the
-//! terminal's end-piece, or the point on the bus's centreline where it was clicked. Each panel
+//! terminal's panel and selects its process (ADR-303 decision 8 as ADR-309 amends it), and
+//! selecting a beam opens its panel the same way (ADR-305 §4); selecting a bus opens the bus's
+//! panel ([`bus`]) beside it. The hairline's anchor is read every frame from the geometry as
+//! drawn: the centre of the tower's lid, the top of the terminal's end-piece, the foot of the
+//! beam's riser, or the point on the bus's centreline where it was clicked. Each panel
 //! floats beside its anchor ([`place`]), in slot order, keeping off the panels placed before
 //! it; `I` or a panel's own button docks them all in one column at the window's top right, in
 //! slot order, where they keep their hairlines.
@@ -17,8 +18,8 @@
 //! edge toward it, its hairline ending in an arrowhead that points where the object went.
 //!
 //! A panel shows only what the collector reported: the process's details, the terminal's
-//! counts, ports and notes from the same read, or the bus's relation and, where the clicked
-//! stretch carries several buses, which.
+//! counts, ports and notes from the same read, the beam's off-host count, or the bus's
+//! relation and, where the clicked stretch carries several buses, which.
 
 use std::collections::HashMap;
 
@@ -27,9 +28,10 @@ use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use procscape_protocol::ProcessId;
 
 use crate::{
+    beams::{DrawnBeam, DrawnBeams},
     buses::lines::{self, BusLine, BusLines},
     camera::{OrbitCamera, keyboard_free, not_flying},
-    details,
+    details::{self, Part},
     link::Link,
     palette,
     routes::BusKey,
@@ -124,6 +126,8 @@ pub enum Subject {
     Process,
     /// One of its terminals, drawn at this count.
     Terminal { class: Class, count: u32 },
+    /// Its beam, drawn at this count.
+    Beam { count: u32 },
     /// The selected bus.
     Bus(BusKey),
 }
@@ -136,6 +140,7 @@ impl Subject {
             Self::Process => 0,
             Self::Terminal { .. } => 1,
             Self::Bus(_) => 2,
+            Self::Beam { .. } => 3,
         }
     }
 }
@@ -147,10 +152,12 @@ pub struct Inspected {
     /// What the panel is about.
     pub subject: Subject,
     /// Where the object is drawn: the centre of the tower's lid, the top of the terminal's
-    /// end-piece, or the point on the bus's centreline it was clicked at.
+    /// end-piece, the foot of the beam's riser, or the point on the bus's centreline it was
+    /// clicked at.
     pub anchor: Vec3,
     /// The box the panel keeps off, by its lowest and highest corners: the tower as drawn,
-    /// for a terminal its end-piece with it, and for a bus its band around the anchor.
+    /// for a terminal its end-piece with it, for a beam its stub and riser up to the collar
+    /// with it, and for a bus its band around the anchor.
     pub bounds: (Vec3, Vec3),
     /// The process's category, or the bus's.
     pub category: usize,
@@ -179,8 +186,8 @@ pub fn inspected_bus(line: &BusLine, at: Vec3) -> Inspected {
     }
 }
 
-/// The panel `selection` opens, its tower standing at `ground` with `size`: the terminal in
-/// focus while it is drawn, else the process's own.
+/// The panel `selection` opens, its tower standing at `ground` with `size`: the terminal or
+/// the beam in focus while it is drawn, else the process's own.
 #[must_use]
 pub fn inspected(
     selection: Selection,
@@ -188,28 +195,37 @@ pub fn inspected(
     size: Extent,
     category: usize,
     terminals: &[DrawnTerminal],
+    beams: &[DrawnBeam],
 ) -> Inspected {
+    let tower = tower_box(ground, size);
+    let around = |(lo, hi): (Vec3, Vec3)| (lo.min(tower.0), hi.max(tower.1));
     let terminal = match selection.focus {
-        Focus::Process => None,
         Focus::Terminal(class) => terminals
             .iter()
             .find(|t| t.id == selection.id && t.class == class),
+        Focus::Process | Focus::Beam => None,
     };
-    let tower = tower_box(ground, size);
-    match terminal {
-        Some(t) => {
-            let (lo, hi) = t.bounds();
-            Inspected {
-                subject: Subject::Terminal {
-                    class: t.class,
-                    count: t.count,
-                },
-                anchor: t.top(),
-                bounds: (lo.min(tower.0), hi.max(tower.1)),
-                category: t.category,
-            }
-        }
-        None => Inspected {
+    let beam = match selection.focus {
+        Focus::Beam => beams.iter().find(|b| b.id == selection.id),
+        Focus::Process | Focus::Terminal(_) => None,
+    };
+    match (terminal, beam) {
+        (Some(t), _) => Inspected {
+            subject: Subject::Terminal {
+                class: t.class,
+                count: t.count,
+            },
+            anchor: t.top(),
+            bounds: around(t.bounds()),
+            category: t.category,
+        },
+        (None, Some(b)) => Inspected {
+            subject: Subject::Beam { count: b.count },
+            anchor: b.foot(),
+            bounds: around(b.bounds()),
+            category: b.category,
+        },
+        (None, None) => Inspected {
             subject: Subject::Process,
             anchor: ground + Vec3::Y * size.height,
             bounds: tower,
@@ -278,6 +294,7 @@ fn color32(color: Color, alpha: f32) -> egui::Color32 {
 fn title(subject: Subject, name: &str, pid: u32) -> String {
     match subject {
         Subject::Terminal { class, .. } => format!("{} · {name} · {pid}", class.label()),
+        Subject::Beam { .. } => format!("off host · {name} · {pid}"),
         Subject::Process | Subject::Bus(_) => format!("{name} · {pid}"),
     }
 }
@@ -293,8 +310,8 @@ enum Tie {
 
 /// What the panel's body draws.
 enum Body {
-    /// The process's details, or with a terminal that terminal's section.
-    Process(ProcessId, Option<(Class, u32)>),
+    /// The process's details, or with a terminal or its beam that part's section.
+    Process(ProcessId, Option<Part>),
     /// The bus's panel, as [`BusPanelCache`] holds it.
     Bus,
 }
@@ -311,7 +328,7 @@ struct Opened {
 fn opened_process(
     selection: Selection,
     towers: &Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
-    terminals: &[DrawnTerminal],
+    (terminals, beams): (&[DrawnTerminal], &[DrawnBeam]),
 ) -> Option<Opened> {
     let (tower, extent, name, at) = towers.get(selection.root).ok()?;
     let shown = inspected(
@@ -320,15 +337,17 @@ fn opened_process(
         *extent,
         tower.category,
         terminals,
+        beams,
     );
-    let terminal = match shown.subject {
-        Subject::Terminal { class, count } => Some((class, count)),
+    let part = match shown.subject {
+        Subject::Terminal { class, count } => Some(Part::Terminal(class, count)),
+        Subject::Beam { count } => Some(Part::Beam(count)),
         Subject::Process | Subject::Bus(_) => None,
     };
     Some(Opened {
         title: title(shown.subject, name.as_str(), selection.id.pid),
         shown,
-        body: Body::Process(selection.id, terminal),
+        body: Body::Process(selection.id, part),
         tie: Tie::Object(selection),
     })
 }
@@ -390,15 +409,13 @@ fn opened(
     selected: &Selected,
     cache: &BusPanelCache,
     towers: &Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
-    terminals: &[DrawnTerminal],
+    drawn: (&[DrawnTerminal], &[DrawnBeam]),
 ) -> Vec<(Panel, Opened)> {
     Panel::ALL
         .into_iter()
         .filter_map(|panel| {
             let opened = match panel {
-                Panel::Process => selected
-                    .0
-                    .and_then(|s| opened_process(s, towers, terminals)),
+                Panel::Process => selected.0.and_then(|s| opened_process(s, towers, drawn)),
                 Panel::Bus => cache.0.as_ref().map(|(_, shown, title, tie)| Opened {
                     shown: *shown,
                     title: title.clone(),
@@ -433,12 +450,12 @@ fn show(
     link: Res<Link>,
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
     towers: Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
-    terminals: Res<DrawnTerminals>,
+    (terminals, beams): (Res<DrawnTerminals>, Res<DrawnBeams>),
     mut requests: MessageWriter<SelectRequest>,
     mut held: Local<HashMap<Panel, (Tie, Side)>>,
 ) -> Result {
     reserved.0.clear();
-    let opened = opened(&selected, &cache, &towers, &terminals.0);
+    let opened = opened(&selected, &cache, &towers, (&terminals.0, &beams.0));
     held.retain(|panel, _| opened.iter().any(|(p, _)| p == panel));
     if opened.is_empty() {
         return Ok(());
@@ -500,7 +517,7 @@ fn show(
         };
         let mut carried = None;
         let (response, open, toggle) = window(ctx, frame, |ui| match &opened.body {
-            Body::Process(id, terminal) => details::contents(ui, &link, *id, *terminal),
+            Body::Process(id, part) => details::contents(ui, &link, *id, *part),
             Body::Bus => {
                 if let Some((panel, ..)) = &cache.0 {
                     carried = bus::contents(ui, panel, &mut filter.0);

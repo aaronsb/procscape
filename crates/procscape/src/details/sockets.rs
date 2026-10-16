@@ -7,7 +7,7 @@
 //! whether its namespace's tables were cut.
 //!
 //! A terminal's own inspector (ADR-309) shows the part of this section that is about its
-//! class: [`terminal`].
+//! class, [`terminal`]; a beam's shows the part about its off-host connections, [`beam`].
 
 use bevy_egui::egui;
 use procscape_protocol::{Ends, FdState, PortScope};
@@ -148,6 +148,7 @@ const UNPLACED: &str =
     "Unplaced: its network namespace, or that namespace's tables, could not be read.";
 const TABLES_CUT: &str =
     "Its namespace's TCP and UDP tables were cut: network counts may be short.";
+const ENDPOINTS: &str = "Which remote addresses and ports they reach is not read yet.";
 
 /// Whether the collector read the process's descriptors in its last scan: `Read` is complete,
 /// and `Cut` is read up to its limit, so a class found empty there may hold sockets it never reached.
@@ -212,18 +213,7 @@ fn terminal_text(
                 rows.push(("By kind", kinds));
             }
         }
-        None => out.push(if descriptors_read(s) {
-            let found = if s.ends.fds == FdState::Cut {
-                "None found in the last scan, which stopped at the collector's limit"
-            } else {
-                "None in the last scan"
-            };
-            format!(
-                "{found}: its end-piece holds its last count, {drawn}, for up to {LINGER_SECONDS} s."
-            )
-        } else {
-            format!("Its end-piece holds its last count, {drawn}, for up to {LINGER_SECONDS} s.")
-        }),
+        None => out.push(held(s, "end-piece", drawn)),
     }
     let present = !rows.is_empty();
     match class {
@@ -246,6 +236,57 @@ fn terminal_text(
         out.push(TABLES_CUT.to_owned());
     }
     (rows, out)
+}
+
+/// What the section says of a drawn `piece` holding its last count, `drawn`, once the last
+/// scan found none: that the scan found none only where it read the descriptors, and
+/// otherwise only that the count is held.
+fn held(s: &Sockets, piece: &str, drawn: u32) -> String {
+    let holds = format!("holds its last count, {drawn}, for up to {LINGER_SECONDS} s.");
+    if !descriptors_read(s) {
+        return format!("Its {piece} {holds}");
+    }
+    let found = if s.ends.fds == FdState::Cut {
+        "None found in the last scan, which stopped at the collector's limit"
+    } else {
+        "None in the last scan"
+    };
+    format!("{found}: its {piece} {holds}")
+}
+
+/// A beam's section: its off-host connections in the last scan, and what the section's notes
+/// say of them, in order. `drawn` is the count the beam stands for, which it holds a while
+/// after the count falls to none.
+fn beam_text(s: &Sockets, drawn: u32) -> (Vec<(&'static str, String)>, Vec<String>) {
+    let e = &s.ends;
+    let mut rows = Vec::new();
+    let mut out = vec![read(s).to_owned()];
+    if e.off_host > 0 {
+        rows.push(("Connections", e.off_host.to_string()));
+    } else {
+        out.push(held(s, "beam", drawn));
+    }
+    out.push(ENDPOINTS.to_owned());
+    if e.tables_cut {
+        out.push(TABLES_CUT.to_owned());
+    }
+    (rows, out)
+}
+
+/// A beam's section in its inspector: its count of connections off the host, and what the
+/// collector says of them.
+pub(super) fn beam(ui: &mut egui::Ui, s: &Sockets, drawn: u32) {
+    let (rows, notes) = beam_text(s, drawn);
+    egui::Grid::new("beam").num_columns(2).show(ui, |ui| {
+        for (label, value) in rows {
+            ui.weak(label);
+            ui.label(value);
+            ui.end_row();
+        }
+    });
+    for note in notes {
+        ui.weak(note);
+    }
 }
 
 /// A terminal's section in its inspector: its count and counts by kind, its listening ports

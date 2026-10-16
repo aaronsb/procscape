@@ -2,10 +2,9 @@
 //! bus kinds, the terminals (ADR-303), and the strata (ADR-308), in a small translucent panel at
 //! the bottom left.
 //!
-//! Off-host connections have no shape yet: ADR-303's edge gateway may be replaced by the
-//! strata decision pending in PR #62 (branch adr/landscape-strata), which sends them up to
-//! endpoints in the sky as ADR-304 there (adr-cite-ignore: not on this branch). Until that
-//! is decided the legend counts them across the landscape and the details panel per process.
+//! Off-host connections rise as beams (ADR-304 decision 6, which replaces ADR-303's edge
+//! gateway): the Terminals group's last row shows a beam's icon and counts them across the
+//! landscape, as each beam's collar counts its process's.
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
@@ -193,11 +192,26 @@ pub(crate) fn terminal_row(ui: &mut egui::Ui, class: Class) {
     });
 }
 
-/// The off-host row: no icon, since off-host connections have no shape yet (see the module
-/// docs), so the row keeps the icon's space empty.
+/// Paints a beam's icon in `rect` as it is seen from the default view: an upright band in the
+/// network kind's dots, through a steel collar near its top.
+fn beam_icon(painter: &egui::Painter, rect: egui::Rect) {
+    let ground = MARK_GROUND.to_array();
+    let ink = color32(buses::ink([ground[0], ground[1], ground[2]]));
+    let band = egui::Rect::from_center_size(rect.center(), egui::vec2(4.0, rect.height()));
+    fill(painter, band, MARK_GROUND, buses::pattern(Kind::Inet), ink);
+    let [r, g, b, _] = palette::STEEL.to_srgba().to_u8_array();
+    let collar = egui::Rect::from_min_size(
+        rect.left_top() + egui::vec2(0.0, 1.5),
+        egui::vec2(rect.width(), 2.5),
+    );
+    painter.rect_filled(collar, 0.0, color32([r, g, b]));
+}
+
+/// The off-host row: a beam's icon, since off-host connections rise as beams.
 pub(crate) fn off_host_row(ui: &mut egui::Ui, name: &str) {
     ui.horizontal(|ui| {
-        ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        beam_icon(ui.painter(), rect);
         ui.label(egui::RichText::new(name).size(11.0));
     });
 }
