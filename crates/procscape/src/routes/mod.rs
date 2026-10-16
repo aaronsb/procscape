@@ -347,12 +347,55 @@ impl<'a> Plan<'a> {
     }
 
     /// Assigns every tray's lanes from the routes' current trays.
+    /// A row a route climbs from shares its lanes with the rows on the same gap line on
+    /// every floor (a riser shaft): the riser climbs through those floors and lands on the
+    /// top one at its row's offset, so rows it passes or lands beside must lie in other
+    /// lanes. Rows on gap lines no route climbs from keep their own floor's lanes.
     fn lay_out(&mut self, trunk_at: usize) {
-        self.lanes = self
-            .trays()
-            .iter()
-            .map(|(line, stretches)| (*line, assign(&mut stretches.clone(), trunk_at)))
-            .collect();
+        let trays = self.trays();
+        let mut shafts: HashMap<i64, Vec<Line>> = HashMap::new();
+        for (line, stretches) in &trays {
+            if line.along_x && stretches.iter().any(|s| s.floors.0 != s.floors.1) {
+                shafts.entry(line.at).or_default();
+            }
+        }
+        for line in trays.keys() {
+            if line.along_x
+                && let Some(members) = shafts.get_mut(&line.at)
+            {
+                members.push(*line);
+            }
+        }
+        let mut lanes: HashMap<Line, Lanes> = HashMap::new();
+        for (line, stretches) in &trays {
+            if !(line.along_x && shafts.contains_key(&line.at)) {
+                lanes.insert(*line, assign(&mut stretches.clone(), trunk_at));
+            }
+        }
+        for members in shafts.values() {
+            let mut all: Vec<Stretch> = members.iter().flat_map(|l| trays[l].clone()).collect();
+            let shared = assign(&mut all, trunk_at);
+            for line in members {
+                lanes.insert(*line, shared.clone());
+            }
+        }
+        self.lanes = lanes;
+    }
+
+    /// How far a riser beside column `line` stands off the column's line: clear of the
+    /// widest tray on that gap line across `floors`, and a riser's run beyond.
+    fn riser_offset(&self, line: Line, floors: (u32, u32)) -> f32 {
+        let widest = (floors.0..=floors.1)
+            .filter_map(|floor| {
+                self.lanes.get(&Line {
+                    floor,
+                    along_x: false,
+                    at: line.at,
+                })
+            })
+            .map(|l| l.span)
+            .fold(0.0, f32::max);
+        widest * 0.5 + RISER_RUN
     }
 
     /// Joins each chain of colliding trays into one tray at the chain's mean line, so a
@@ -403,13 +446,26 @@ impl<'a> Plan<'a> {
         let mut trays: HashMap<Line, Vec<Stretch>> = HashMap::new();
         for (i, r) in self.routes.iter().enumerate() {
             let (za, zb) = (self.ports[&(i, 0)].0, self.ports[&(i, 1)].0);
-            for (leg, (line, entry, exit, from_high)) in (0..).zip(legs(&self.lines(i), za, zb)) {
+            let lines = self.lines(i);
+            for (leg, (line, entry, exit, from_high)) in (0..).zip(legs(&lines, za, zb)) {
+                // A row a riser climbs from or lands on runs on every floor the riser passes.
+                let k = usize::from(leg);
+                let floors = if line.along_x {
+                    let near = [k.wrapping_sub(1), k, k + 1];
+                    let floors = near.iter().filter_map(|&n| lines.get(n)).map(|l| l.floor);
+                    (
+                        floors.clone().min().unwrap_or(line.floor),
+                        floors.max().unwrap_or(line.floor),
+                    )
+                } else {
+                    (line.floor, line.floor)
+                };
                 trays.entry(line).or_default().push(Stretch::new(
                     (i, leg),
                     r.group,
-                    entry,
-                    exit,
+                    (entry, exit),
                     from_high,
+                    floors,
                 ));
             }
         }
@@ -465,7 +521,9 @@ impl<'a> Plan<'a> {
                 let corner = Vec3::new(at[k - 1], plane(prev), at[k]);
                 points.push(corner);
                 if prev.floor != next.floor {
-                    let riser = at[k - 1] + travel(at[k - 1], at[k + 1]) * RISER_RUN;
+                    let floors = (prev.floor.min(next.floor), prev.floor.max(next.floor));
+                    let riser = prev.coord()
+                        + travel(at[k - 1], at[k + 1]) * self.riser_offset(prev, floors);
                     points.extend([
                         Vec3::new(riser, plane(prev), at[k]),
                         Vec3::new(riser, plane(next), at[k]),
@@ -473,7 +531,9 @@ impl<'a> Plan<'a> {
                 }
             } else {
                 if prev.floor != next.floor {
-                    let riser = at[k] - travel(at[k - 2], at[k]) * RISER_RUN;
+                    let floors = (prev.floor.min(next.floor), prev.floor.max(next.floor));
+                    let riser =
+                        next.coord() - travel(at[k - 2], at[k]) * self.riser_offset(next, floors);
                     points.extend([
                         Vec3::new(riser, plane(prev), at[k - 1]),
                         Vec3::new(riser, plane(next), at[k - 1]),
