@@ -7,7 +7,10 @@
 //!   ([`mountinfo`]), held open and polled each scan with no wait. A reported change sets a
 //!   pending flag, which only a re-read clears; a re-read waits until the lesser of 100
 //!   times the last one's cost and [`MAX_REREAD_WAIT`] has passed. Usage is measured each
-//!   scan for local and memory filesystems only, by [`walk`].
+//!   scan for local and memory filesystems only, by [`walk`], on a thread of its own with a
+//!   deadline ([`usage`]), and never while a change to the table is pending. A filesystem
+//!   on a loop or network block device, or on a holder built from one, is not measured:
+//!   a user can serve its I/O.
 //! - **Swap areas** from `/proc/swaps` each scan, and each disk's I/O totals from
 //!   `/proc/diskstats` each tick ([`stats`]).
 //! - **File links**: each process's regular files, counted by the descriptor scan by mount
@@ -22,6 +25,7 @@
 pub mod blocks;
 pub mod mountinfo;
 pub mod stats;
+pub mod usage;
 pub mod walk;
 
 use std::{
@@ -30,6 +34,7 @@ use std::{
     fs::File,
     io::{BufReader, Read, Seek, SeekFrom},
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -42,6 +47,7 @@ use self::{
     blocks::{Blocks, bounded},
     mountinfo::{Mount, MountTable, is_under},
     stats::{MAX_DISKSTATS_FILE, MAX_SWAPS_FILE},
+    usage::{Held, Target, Usages, WALK_TRIES, Watch},
     walk::Reach,
 };
 
@@ -60,8 +66,8 @@ pub const MAX_TEXT: usize = 1 << 20;
 pub const MAX_REREAD_WAIT: Duration = Duration::from_secs(30);
 /// A re-read waits this many times what the last one cost.
 pub const REREAD_SPACING: u32 = 100;
-/// Most mounts of one filesystem the usage walk tries before giving up on it.
-const WALK_TRIES: usize = 4;
+/// Why a filesystem on a device a user can serve is not measured.
+const USER_SERVED: &str = "on a loop or network block device, whose I/O a user may serve";
 
 /// Whose usage the walk may measure (ADR-203 decision 9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,8 +107,12 @@ pub struct StorageReport {
     pub mounts_us: Option<f64>,
     /// A change is waiting for the rate limit.
     pub pending: bool,
-    /// The usage walk, µs.
+    /// The usage walk, µs: the scan's wait for it.
     pub walk_us: f64,
+    /// Why no walk ran this scan, if none did.
+    pub walk_held: Option<Held>,
+    /// Filesystems whose walk overran and that are not walked until their mounts change.
+    pub stuck: usize,
     /// Filesystems measured.
     pub measured: usize,
     /// Filesystems refused, by device, with why.
@@ -125,7 +135,7 @@ impl fmt::Display for StorageReport {
             |v: Option<f64>| v.map_or_else(|| "not read".to_owned(), |v| format!("{v:.0} µs"));
         write!(
             f,
-            "  storage reads: /sys/block {} · /proc/partitions {:.0} µs · mountinfo poll {:.1} µs, read {}{} · usage walk {:.0} µs ({} measured, {} refused) · /proc/swaps {:.0} µs · /proc/diskstats {:.0} µs · file links {:.0} µs",
+            "  storage reads: /sys/block {} · /proc/partitions {:.0} µs · mountinfo poll {:.1} µs, read {}{} · usage walk {:.0} µs{} ({} measured, {} refused, {} stuck) · /proc/swaps {:.0} µs · /proc/diskstats {:.0} µs · file links {:.0} µs",
             opt(self.blocks_us),
             self.partitions_us,
             self.poll_us,
@@ -136,8 +146,11 @@ impl fmt::Display for StorageReport {
                 ""
             },
             self.walk_us,
+            self.walk_held
+                .map_or_else(String::new, |h| format!(" {}", h.label())),
             self.measured,
             self.refused.len(),
+            self.stuck,
             self.swaps_us,
             self.diskstats_us,
             self.files_us,
@@ -152,14 +165,18 @@ pub struct StorageState {
     blocks: Option<Blocks>,
     partitions: Option<Vec<u8>>,
     /// `/proc/self/mountinfo`, held open to be polled.
-    mountinfo: Option<File>,
-    table: MountTable,
+    watch: Option<Watch>,
+    table: Arc<MountTable>,
+    /// How many changes the held table had reported when the table was last read.
+    read_at: u64,
     /// The table must be read again: never read, or a change was reported.
     pending: bool,
     /// When the next re-read may run.
     next_read: Option<Instant>,
     own_uid: u32,
     policy: UsagePolicy,
+    /// The walk thread and what it last measured.
+    usages: Usages,
     /// Storage as last sent.
     sent: Storage,
     /// Each process's file links as last sent, the empty ones left out.
@@ -176,12 +193,14 @@ impl StorageState {
             sys_block: PathBuf::from("/sys/block"),
             blocks: None,
             partitions: None,
-            mountinfo: None,
-            table: MountTable::default(),
+            watch: None,
+            table: Arc::new(MountTable::default()),
+            read_at: 0,
             pending: true,
             next_read: None,
             own_uid,
             policy,
+            usages: Usages::new(),
             sent: Storage::default(),
             files: HashMap::new(),
             report: StorageReport::default(),
@@ -257,26 +276,14 @@ impl StorageState {
     /// limit allows.
     fn poll_mounts(&mut self) {
         let t = Instant::now();
-        if self.mountinfo.is_none() {
-            self.mountinfo = File::open("/proc/self/mountinfo").ok();
+        if self.watch.is_none() {
+            self.watch = Watch::open();
             self.pending = true;
         }
-        if let Some(file) = &self.mountinfo {
-            let mut fds = [rustix::event::PollFd::new(
-                file,
-                rustix::event::PollFlags::PRI | rustix::event::PollFlags::ERR,
-            )];
-            let zero = rustix::event::Timespec {
-                tv_sec: 0,
-                tv_nsec: 0,
-            };
-            if rustix::event::poll(&mut fds, Some(&zero)).is_ok_and(|n| n > 0)
-                && fds[0]
-                    .revents()
-                    .intersects(rustix::event::PollFlags::PRI | rustix::event::PollFlags::ERR)
-            {
-                self.pending = true;
-            }
+        if let Some(watch) = &self.watch
+            && watch.poll() != self.read_at
+        {
+            self.pending = true;
         }
         self.report.poll_us = us(t);
         let now = Instant::now();
@@ -284,28 +291,34 @@ impl StorageState {
             self.report.pending = self.pending;
             return;
         }
-        let Some(file) = self.mountinfo.as_mut() else {
+        let Some(watch) = &self.watch else {
             return;
         };
+        // The count before reading: a change made during the read leaves it pending.
+        let at = watch.poll();
         let t = Instant::now();
+        let mut file = watch.file();
         let read = file
             .seek(SeekFrom::Start(0))
-            .and_then(|_| MountTable::read(BufReader::new(&*file), self.own_uid));
+            .and_then(|_| MountTable::read(BufReader::new(file), self.own_uid));
         let cost = t.elapsed();
         self.report.mounts_us = Some(us(t));
         self.next_read = Some(now + spacing(cost));
         if let Ok(table) = read {
-            self.table = table;
+            self.table = Arc::new(table);
+            self.read_at = at;
             self.pending = false;
         }
     }
 
     /// Every filesystem from the table, one per superblock, in the order the bounds fill
-    /// them: every kind but FUSE, then the user's own FUSE mounts, then other users'.
+    /// them: every kind but FUSE, then the user's own FUSE mounts, then other users'. Each
+    /// local and memory filesystem carries its usage as the walk thread last measured it.
     fn filesystems(&mut self, blocks: &Blocks) -> Vec<Filesystem> {
+        let table = Arc::clone(&self.table);
         let mut groups: Vec<(u32, Vec<&Mount>)> = Vec::new();
         let mut at: HashMap<u32, usize> = HashMap::new();
-        for mount in self.table.mounts.iter().filter(|m| m.kind.is_some()) {
+        for mount in table.mounts.iter().filter(|m| m.kind.is_some()) {
             let i = *at.entry(mount.dev).or_insert_with(|| {
                 groups.push((mount.dev, Vec::new()));
                 groups.len() - 1
@@ -321,20 +334,56 @@ impl StorageState {
         groups.sort_by_key(|(_, mounts)| rank(mounts));
         groups.truncate(MAX_FILESYSTEMS);
         let mut text_left = MAX_TEXT;
+        let described: Vec<Filesystem> = groups
+            .iter()
+            .map(|(dev, mounts)| describe(*dev, mounts, blocks, &table, &mut text_left))
+            .collect();
+        let walked = |f: &Filesystem| {
+            f.kind.measured() && !f.on.is_some_and(|on| blocks.served_by_a_user(on))
+        };
+        let reach = match self.policy {
+            UsagePolicy::Any => Some(None),
+            UsagePolicy::Reachable(reach) => Some(Some(reach)),
+            UsagePolicy::Withheld => None,
+        };
+        let t = Instant::now();
+        if let Some(reach) = reach {
+            let targets = groups
+                .iter()
+                .zip(&described)
+                .filter(|(_, f)| walked(f))
+                .map(|((dev, mounts), _)| Target {
+                    dev: *dev,
+                    mounts: mounts.iter().take(WALK_TRIES).map(|&m| m.clone()).collect(),
+                })
+                .collect();
+            let watch = (self.watch.as_ref(), self.read_at, self.pending);
+            self.report.walk_held = self.usages.measure(&table, targets, reach, watch);
+            self.report.stuck = self.usages.stuck();
+        }
+        self.report.walk_us = us(t);
         let mut refused = Vec::new();
         let mut measured = 0;
-        let out: Vec<Filesystem> = groups
-            .iter()
-            .map(|(dev, mounts)| {
-                let mut fs = describe(*dev, mounts, blocks, &self.table, &mut text_left);
-                if fs.kind.measured() {
-                    match self.usage(mounts) {
-                        Ok(usage) => {
-                            measured += 1;
-                            fs.usage = Some(usage);
-                        }
-                        Err(why) => refused.push((*dev, why)),
+        let out = described
+            .into_iter()
+            .map(|mut fs| {
+                if !fs.kind.measured() {
+                    return fs;
+                }
+                let result = if reach.is_none() {
+                    Some(Err("withheld under --conceal: no user to judge by"))
+                } else if walked(&fs) {
+                    self.usages.usage(fs.dev)
+                } else {
+                    Some(Err(USER_SERVED))
+                };
+                match result {
+                    Some(Ok(usage)) => {
+                        measured += 1;
+                        fs.usage = Some(usage);
                     }
+                    Some(Err(why)) => refused.push((fs.dev, why)),
+                    None => {}
                 }
                 fs
             })
@@ -342,23 +391,6 @@ impl StorageState {
         self.report.measured = measured;
         self.report.refused = refused;
         out
-    }
-
-    /// One filesystem's usage through the first of its mounts the walk measures.
-    fn usage(&self, mounts: &[&Mount]) -> Result<procscape_protocol::Usage, &'static str> {
-        let reach = match self.policy {
-            UsagePolicy::Any => None,
-            UsagePolicy::Reachable(reach) => Some(reach),
-            UsagePolicy::Withheld => return Err("withheld under --conceal: no user to judge by"),
-        };
-        let mut why = "no mount to walk";
-        for mount in mounts.iter().take(WALK_TRIES) {
-            match walk::measure(&self.table, mount, reach) {
-                Ok(usage) => return Ok(usage),
-                Err(e) => why = e,
-            }
-        }
-        Err(why)
     }
 
     /// Swap areas, each on its device or partition, or a swap file on the filesystem

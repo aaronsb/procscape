@@ -1,17 +1,27 @@
 //! A filesystem's usage, measured by a walk that looks names up only inside local and
-//! memory mounts (ADR-203 decision 3).
+//! memory mounts, and devtmpfs (ADR-203 decision 3).
 //!
 //! The walk starts at `/` and takes a mount point one component at a time, each opened
 //! with `openat2(O_PATH | O_NOFOLLOW, RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS)` relative
 //! to the directory before it. Before each lookup it reads that directory's mount id from
 //! `/proc/self/fdinfo`, which calls into no filesystem, and looks the name up only when that
-//! mount is a local or memory mount in the table. Where the table has a mount at the next
-//! component, the walk judges it by the topmost mount there, the one a lookup lands on, and
-//! steps onto it only when that is local or memory too: never onto a network, FUSE or autofs
-//! mount, nor a trigger with nothing on top. A FUSE mount slipped onto a component after the
-//! table was read is met at its root, which makes no call into FUSE, and refused at the next
-//! step as a mount the table does not hold. At the end the descriptor's mount must be the
-//! measured mount's own; then `fstatfs`.
+//! mount is one the walk may pass through: a local or memory mount in the table, or
+//! devtmpfs, the kernel's own shmem-backed `/dev`, which no user can mount and which has no
+//! userspace revalidation, so `/dev/shm` can be reached. Only local and memory filesystems
+//! are measured and sent; devtmpfs is passed through, never measured or sent. Where the
+//! table has a mount at the next component, the walk judges it by the topmost mount there,
+//! the one a lookup lands on, and steps onto it only when the walk may pass through that
+//! too: never onto a network, FUSE or autofs mount, nor a trigger with nothing on top. A
+//! FUSE mount slipped onto a component after the table was read is met at its root, which
+//! makes no call into FUSE, and refused at the next step as a mount the table does not
+//! hold. At the end the descriptor's mount must be the measured mount's own; then
+//! `fstatfs`.
+//!
+//! Mount ids are reused, so a stale table could name a mount slipped in since it was read.
+//! Before each lookup and before `fstatfs` the walk asks whether the mount table has
+//! changed since the table it judges by was read (the caller polls the held `mountinfo`),
+//! and gives up at once if it has: a mount exists before the walk can stand on it, so its
+//! change is reported before the step that would meet it.
 //!
 //! Each open is `O_PATH` without `O_DIRECTORY` on one component, so it carries no
 //! `LOOKUP_OPEN` and mounts no automount.
@@ -41,9 +51,18 @@ use super::mountinfo::{Mount, MountTable};
 /// Why a filesystem was not measured.
 pub type Refusal = &'static str;
 
-/// Whether a mount's filesystem may be looked into: local or memory.
+/// Why a walk gave up because the mount table changed under it.
+pub const TABLE_CHANGED: Refusal = "the mount table changed during the walk";
+
+/// Whether a mount's filesystem is measured: local or memory.
 fn measured(mount: &Mount) -> bool {
     mount.kind.is_some_and(FsKind::measured)
+}
+
+/// Whether the walk may look names up inside a mount, or step onto it: a measured one, or
+/// devtmpfs, passed through to reach `/dev/shm` and never measured itself.
+fn walkable(mount: &Mount) -> bool {
+    measured(mount) || mount.fstype == b"devtmpfs"
 }
 
 /// Whether the walk may look up the next component, reaching `next`, from a directory on
@@ -55,15 +74,15 @@ pub fn judge(table: &MountTable, here: u64, next: &[u8]) -> Result<(), Refusal> 
     let mount = table
         .get(here)
         .ok_or("a directory on a mount the table does not hold")?;
-    if !measured(mount) {
-        return Err("a name inside a mount that is not local or memory");
+    if !walkable(mount) {
+        return Err("a name inside a mount that is not local, memory or devtmpfs");
     }
     if table.has_point(next) {
         let top = table
             .topmost(next)
             .ok_or("a mount point with no single topmost mount")?;
-        if !measured(top) {
-            return Err("a mount point whose topmost mount is not local or memory");
+        if !walkable(top) {
+            return Err("a mount point whose topmost mount is not local, memory or devtmpfs");
         }
     }
     Ok(())
@@ -148,11 +167,17 @@ impl Reach {
 }
 
 /// Measures `target`'s filesystem through its mount point, walking from `/`; with `reach`,
-/// only when that user could reach it.
+/// only when that user could reach it. `changed` says whether the mount table has changed
+/// since `table` was read; it is asked before each lookup and before `fstatfs`.
 ///
 /// # Errors
-/// Why it was refused.
-pub fn measure(table: &MountTable, target: &Mount, reach: Option<Reach>) -> Result<Usage, Refusal> {
+/// Why it was refused; [`TABLE_CHANGED`] when `changed` said so.
+pub fn measure(
+    table: &MountTable,
+    target: &Mount,
+    reach: Option<Reach>,
+    changed: &dyn Fn() -> bool,
+) -> Result<Usage, Refusal> {
     if !measured(target) {
         return Err("not a local or memory filesystem");
     }
@@ -164,6 +189,9 @@ pub fn measure(table: &MountTable, target: &Mount, reach: Option<Reach>) -> Resu
     for name in components(&target.point)? {
         let here = mount_id(&dir).ok_or("a directory's mount could not be read")?;
         let next = [path.as_slice(), b"/", name].concat();
+        if changed() {
+            return Err(TABLE_CHANGED);
+        }
         judge(table, here, &next)?;
         if let Some(reach) = reach {
             reach.check(&dir)?;
@@ -174,6 +202,9 @@ pub fn measure(table: &MountTable, target: &Mount, reach: Option<Reach>) -> Resu
     }
     if mount_id(&dir) != Some(target.id) {
         return Err("the walk landed on another mount");
+    }
+    if changed() {
+        return Err(TABLE_CHANGED);
     }
     let st = rustix::fs::fstatfs(&dir).map_err(|_| "statfs failed")?;
     let unit = u64::try_from(st.f_frsize)
@@ -221,7 +252,25 @@ mod tests {
             at(8, 1, b"/boot", b"autofs"),
             at(9, 1, b"/proc", b"proc"),
             at(10, 1, b"/tmp", b"tmpfs"),
+            at(11, 1, b"/dev", b"devtmpfs"),
+            at(12, 11, b"/dev/shm", b"tmpfs"),
+            at(13, 11, b"/dev/hugepages", b"hugetlbfs"),
         ])
+    }
+
+    #[test]
+    fn should_pass_through_devtmpfs_to_reach_dev_shm_and_no_further() {
+        let t = table();
+        assert_eq!(judge(&t, 1, b"/dev"), Ok(()), "onto devtmpfs");
+        assert_eq!(judge(&t, 11, b"/dev/shm"), Ok(()), "inside it, onto tmpfs");
+        assert!(
+            judge(&t, 11, b"/dev/hugepages").is_err(),
+            "onto a pseudo filesystem"
+        );
+        assert!(
+            !measured(t.get(11).unwrap()),
+            "devtmpfs itself is never measured"
+        );
     }
 
     #[test]
@@ -299,7 +348,7 @@ mod tests {
     fn should_measure_the_root_filesystem_of_this_host() {
         let t = live();
         let root = t.topmost(b"/").expect("a root mount").clone();
-        match measure(&t, &root, None) {
+        match measure(&t, &root, None, &|| false) {
             Ok(usage) => {
                 assert!(usage.size > 0 && usage.used <= usage.size, "{usage:?}");
             }
@@ -315,9 +364,41 @@ mod tests {
         root.kind = Some(FsKind::Local);
         root.id = u64::MAX;
         assert_eq!(
-            measure(&t, &root, None),
+            measure(&t, &root, None, &|| false),
             Err("the walk landed on another mount")
         );
+    }
+
+    #[test]
+    fn should_give_up_when_the_mount_table_changes_during_the_walk() {
+        let t = live();
+        // A mount below the root that this host lets the walk measure.
+        let Some(tmp) = t
+            .mounts
+            .iter()
+            .find(|m| m.point.len() > 1 && measure(&t, m, None, &|| false).is_ok())
+            .cloned()
+        else {
+            return;
+        };
+        let asked = std::cell::Cell::new(0);
+        let after_first = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 1
+        };
+        assert_eq!(
+            measure(&t, &tmp, None, &after_first),
+            Err(TABLE_CHANGED),
+            "a change reported after the first step stops the walk"
+        );
+        let root = t.topmost(b"/").unwrap().clone();
+        if measured(&root) {
+            assert_eq!(
+                measure(&t, &root, None, &|| true),
+                Err(TABLE_CHANGED),
+                "asked again before statfs"
+            );
+        }
     }
 
     #[test]

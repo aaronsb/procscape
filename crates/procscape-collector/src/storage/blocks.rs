@@ -116,6 +116,33 @@ impl Blocks {
             .map(|d| d.dev)
     }
 
+    /// Whether a user may serve the I/O of the device or partition `dev`: it lies on a loop
+    /// device, whose backing file may sit on a user's FUSE mount, or a network block
+    /// device, or on a holder built from one, however deep.
+    #[must_use]
+    pub fn served_by_a_user(&self, dev: u32) -> bool {
+        let mut todo = vec![dev];
+        let mut seen = Vec::new();
+        while let Some(dev) = todo.pop() {
+            if seen.contains(&dev) || seen.len() > MAX_DEVICES {
+                continue;
+            }
+            seen.push(dev);
+            let Some(device) = self
+                .devices
+                .iter()
+                .find(|d| d.dev == dev || d.partitions.iter().any(|p| p.dev == dev))
+            else {
+                continue;
+            };
+            if matches!(device.kind, DiskKind::Loop | DiskKind::Nbd) {
+                return true;
+            }
+            todo.extend(&device.slaves);
+        }
+        false
+    }
+
     /// Reads every device under `root` (`/sys/block`).
     #[must_use]
     pub fn read(root: &Path) -> Self {
@@ -342,6 +369,35 @@ mod tests {
         let all = Blocks::read_at_most(&fake.0, 3);
         assert_eq!(all.devices.len(), 3);
         assert!(!all.cut, "the unattached loop devices take no place");
+    }
+
+    #[test]
+    fn should_tell_a_device_a_user_may_serve_through_its_holders() {
+        let fake = Fake::new("served");
+        fake.disk("loop0", "7:0", 64);
+        fake.partition("loop0", "loop0p1", "259:9", 2, 60);
+        fake.disk("nbd0", "43:0", 64);
+        fake.disk("sda", "8:0", 64);
+        fake.partition("sda", "sda1", "8:1", 2, 60);
+        fake.disk("dm-0", "254:0", 60);
+        fake.file("dm-0/slaves/loop0p1/dev", "259:9\n");
+        fake.disk("dm-1", "254:1", 60);
+        fake.file("dm-1/slaves/dm-0/dev", "254:0\n");
+        fake.disk("dm-2", "254:2", 60);
+        fake.file("dm-2/slaves/sda1/dev", "8:1\n");
+        let blocks = Blocks::read(&fake.0);
+        for served in [(7, 0), (259, 9), (43, 0), (254, 0), (254, 1)] {
+            assert!(
+                blocks.served_by_a_user(encode_dev(served.0, served.1)),
+                "{served:?}"
+            );
+        }
+        for disk in [(8, 0), (8, 1), (254, 2), (9, 9)] {
+            assert!(
+                !blocks.served_by_a_user(encode_dev(disk.0, disk.1)),
+                "{disk:?}"
+            );
+        }
     }
 
     #[test]

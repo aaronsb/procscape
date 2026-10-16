@@ -160,7 +160,7 @@ fn should_bound_mount_point_text_and_replace_invalid_utf8() {
 /// A state over `mounts`, whose usage is never measured, so nothing walks the host.
 fn state(mounts: Vec<Mount>) -> StorageState {
     let mut state = StorageState::new(1000, UsagePolicy::Withheld);
-    state.table = MountTable::of(mounts);
+    state.table = std::sync::Arc::new(MountTable::of(mounts));
     state
 }
 
@@ -301,6 +301,39 @@ fn should_latch_a_reported_change_until_the_rate_limit_lets_it_be_read() {
     s.tick(true);
     assert!(s.report.mounts_us.is_some());
     assert!(!s.pending, "only a re-read clears it");
+}
+
+#[test]
+fn should_walk_nothing_while_a_change_to_the_mount_table_is_pending() {
+    let mut s = StorageState::new(rustix::process::getuid().as_raw(), UsagePolicy::Any);
+    s.tick(true);
+    assert_eq!(s.report.walk_held, None, "the first scan walks");
+    let measured: Vec<(u32, Option<procscape_protocol::Usage>)> = s
+        .sent
+        .filesystems
+        .iter()
+        .map(|f| (f.dev, f.usage))
+        .collect();
+    s.pending = true;
+    s.next_read = Some(Instant::now() + Duration::from_mins(1));
+    s.tick(true);
+    assert_eq!(s.report.walk_held, Some(super::usage::Held::Pending));
+    let kept: Vec<(u32, Option<procscape_protocol::Usage>)> = s
+        .sent
+        .filesystems
+        .iter()
+        .map(|f| (f.dev, f.usage))
+        .collect();
+    assert_eq!(
+        kept.iter().map(|k| k.0).collect::<Vec<_>>(),
+        measured.iter().map(|m| m.0).collect::<Vec<_>>()
+    );
+    assert!(
+        kept.iter()
+            .zip(&measured)
+            .all(|(k, m)| k.1.is_some() == m.1.is_some()),
+        "each filesystem keeps its last usage"
+    );
 }
 
 #[test]
