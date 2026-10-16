@@ -2,7 +2,9 @@
 //! is sent: every relation as a bus, only when what routing sees changes, and the ends when
 //! any change.
 
-use procscape_protocol::{Bridge, Endpoint, Ends, ProcessId, Relation, RelationKind};
+use procscape_protocol::{
+    Bridge, Endpoint, Ends, ProcessId, Relation, RelationKind, sky::MAX_ENDPOINTS,
+};
 
 use super::Mirror;
 use crate::{
@@ -46,6 +48,7 @@ impl Mirror {
 
     /// Takes a snapshot's endpoint table and bridges in place of the mirrored ones.
     pub(super) fn take_sky(&mut self, endpoints: Vec<Endpoint>, bridges: Vec<Bridge>) {
+        let endpoints = endpoints.into_iter().take(MAX_ENDPOINTS).collect();
         self.sky = SkyTable::new(endpoints, bridges);
         self.sky_stale = true;
     }
@@ -63,11 +66,17 @@ impl Mirror {
             || !ended.is_empty()
             || !bridges.is_empty()
             || !bridges_ended.is_empty();
+        // Entered before ended: an id in both was entered and ended within the tick. The
+        // table holds at most what the collector's may, so a stream that broke that promise
+        // cannot grow it without bound.
+        for e in endpoints {
+            if sky.endpoints.len() < MAX_ENDPOINTS || sky.endpoints.contains_key(&e.id) {
+                sky.endpoints.insert(e.id, e.key);
+            }
+        }
         for id in ended {
             sky.endpoints.remove(id);
         }
-        sky.endpoints
-            .extend(endpoints.into_iter().map(|e| (e.id, e.key)));
         sky.bridges.retain(|b| {
             !bridges_ended.contains(&b.index) && !bridges.iter().any(|n| n.index == b.index)
         });

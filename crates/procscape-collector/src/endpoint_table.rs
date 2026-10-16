@@ -2,11 +2,15 @@
 //! process connected to it, kept while any process's ends name it.
 //!
 //! A complete scan (or the own-only pass after a cut one) gives each process its connections
-//! by endpoint key. The table keeps the ids of keys still in use and of those that ends left
-//! standing still name, drops the rest, and enters new keys while it has room, the user's own
-//! processes' first (ADR-201). Each process then carries its endpoints as ids with counts,
-//! the busiest first, at most [`MAX_ENDPOINTS_PER_PROCESS`], and counts the rest, those past
-//! that cap and those the full table could not enter, as left. Between scans an endpoint
+//! by endpoint key. Each process first keeps its [`MAX_ENDPOINTS_PER_PROCESS`] busiest keys,
+//! ties broken by key, and counts the rest as left; only keys some process keeps are in use,
+//! so no key enters the table that no ends would name. The table keeps the ids of keys in use
+//! and of those that ends left standing still name, drops the rest, and enters new keys while
+//! it has room, the user's own processes' first (ADR-201). When an own key finds the table
+//! full, it evicts another user's entry in use, the one with the fewest connections and then
+//! the newest, whose processes count it as left. Each process then carries its endpoints as
+//! ids with counts, the busiest first, and counts those the full table could not enter as
+//! left too. Between scans an endpoint
 //! leaves in the tick that the last ends naming it go, as a process exits or, under
 //! `--conceal`, stops being the user's own; so every id an [`Ends`] names is in the table
 //! once a delta is applied.
@@ -20,6 +24,9 @@ use procscape_protocol::{
 
 /// One process's connections by endpoint key, and whether it is wholly the user's own.
 pub type Counted<'a> = (ProcessId, bool, &'a HashMap<EndpointKey, u32>);
+
+/// A process's kept keys with their connections, and how many it leaves past them.
+type Kept = (ProcessId, Vec<(EndpointKey, u32)>, usize);
 
 /// The endpoint table.
 #[derive(Debug)]
@@ -94,6 +101,11 @@ impl EndpointTable {
         if self.by_id.len() >= self.cap {
             return None;
         }
+        Some(self.enter_unchecked(key, delta))
+    }
+
+    /// Enters `key` under a fresh id, sending it.
+    fn enter_unchecked(&mut self, key: EndpointKey, delta: &mut Delta) -> u32 {
         // Ids are kept while in use and never reused at once: the next free one past the
         // last given, wrapping, of which a table this small always has one.
         while self.by_id.contains_key(&self.next) {
@@ -104,7 +116,7 @@ impl EndpointTable {
         self.by_id.insert(id, key);
         self.by_key.insert(key, id);
         delta.endpoints.push(Endpoint { id, key });
-        Some(id)
+        id
     }
 
     /// Takes a pass's connections by endpoint key for the processes in `counted`, keeping
@@ -117,11 +129,23 @@ impl EndpointTable {
         standing: &HashSet<u32>,
         delta: &mut Delta,
     ) -> HashMap<ProcessId, (Vec<EndpointCount>, u32)> {
-        // Every key in use, with whether an own process uses it and its connections in all.
+        // Each process's busiest keys, ties by key, and how many it leaves past them.
+        let kept: Vec<Kept> = counted
+            .iter()
+            .map(|&(id, _, keys)| {
+                let mut list: Vec<(EndpointKey, u32)> =
+                    keys.iter().map(|(k, &n)| (*k, n)).collect();
+                list.sort_unstable_by_key(|&(k, n)| (std::cmp::Reverse(n), k));
+                let past = list.len().saturating_sub(MAX_ENDPOINTS_PER_PROCESS);
+                list.truncate(MAX_ENDPOINTS_PER_PROCESS);
+                (id, list, past)
+            })
+            .collect();
+        // Every key kept, with whether an own process keeps it and its connections in all.
         let mut used: HashMap<EndpointKey, (bool, u64)> = HashMap::new();
-        for &(_, own, keys) in counted {
-            for (key, &n) in keys {
-                let entry = used.entry(*key).or_default();
+        for (&(_, own, _), (_, list, _)) in counted.iter().zip(&kept) {
+            for &(key, n) in list {
+                let entry = used.entry(key).or_default();
                 entry.0 |= own;
                 entry.1 += u64::from(n);
             }
@@ -136,27 +160,46 @@ impl EndpointTable {
             .map(|(key, &(own, n))| (*key, own, n))
             .collect();
         fresh.sort_unstable_by_key(|&(key, own, n)| (!own, std::cmp::Reverse(n), key));
-        for (key, ..) in fresh {
-            if self.enter(key, delta).is_none() {
+        // Another user's entries in use that an own key may evict, the fewest connections and
+        // then the newest first: never one that standing ends name, which this pass cannot
+        // update.
+        let mut evictable: Vec<(u64, std::cmp::Reverse<u32>)> = self
+            .by_id
+            .iter()
+            .filter(|(id, _)| !standing.contains(id))
+            .filter_map(|(&id, key)| match used.get(key) {
+                Some(&(false, n)) => Some((n, std::cmp::Reverse(id))),
+                _ => None,
+            })
+            .collect();
+        evictable.sort_unstable();
+        let mut evictable = evictable.into_iter();
+        for (key, own, _) in fresh {
+            if self.enter(key, delta).is_some() {
+                continue;
+            }
+            if !own {
                 break;
             }
+            let Some((_, std::cmp::Reverse(victim))) = evictable.next() else {
+                break;
+            };
+            self.drop_id(victim, delta);
+            self.enter_unchecked(key, delta);
         }
-        counted
-            .iter()
-            .map(|&(id, _, keys)| {
+        kept.into_iter()
+            .map(|(id, keys, past)| {
                 let mut list: Vec<EndpointCount> = keys
                     .iter()
-                    .filter_map(|(key, &count)| {
+                    .filter_map(|&(key, count)| {
                         Some(EndpointCount {
-                            id: *self.by_key.get(key)?,
+                            id: *self.by_key.get(&key)?,
                             count,
                         })
                     })
                     .collect();
                 let unentered = keys.len() - list.len();
                 list.sort_unstable_by_key(|e| (std::cmp::Reverse(e.count), e.id));
-                let past = list.len().saturating_sub(MAX_ENDPOINTS_PER_PROCESS);
-                list.truncate(MAX_ENDPOINTS_PER_PROCESS);
                 let left = u32::try_from(unentered + past).unwrap_or(u32::MAX);
                 (id, (list, left))
             })
@@ -312,22 +355,98 @@ mod tests {
         assert!(list.windows(2).all(|w| w[0].count >= w[1].count));
         assert_eq!(
             table.len(),
-            100,
-            "the table holds every one; the process carries 64"
+            MAX_ENDPOINTS_PER_PROCESS,
+            "the table holds only what some process carries"
+        );
+    }
+
+    /// The security review's H1: one process with 100 endpoints over several scans enters its
+    /// 64 once, never enters and ends an id in one delta, and sends nothing while it holds.
+    #[test]
+    fn should_never_enter_and_end_one_id_in_a_scan_past_a_processs_64() {
+        let mut table = EndpointTable::default();
+        let many: HashMap<EndpointKey, u32> = (0..100u16).map(|n| (key(3, 2000 + n), 1)).collect();
+        for scan in 0..4u64 {
+            let mut delta = Delta::empty(scan, 0);
+            let got = table.assign(&[(id(1), true, &many)], &HashSet::new(), &mut delta);
+            let ends = Ends {
+                endpoints: got[&id(1)].0.clone(),
+                ..Ends::default()
+            };
+            table.prune([&ends], &mut delta);
+            let entered: HashSet<u32> = delta.endpoints.iter().map(|e| e.id).collect();
+            assert!(
+                delta.endpoints_ended.iter().all(|id| !entered.contains(id)),
+                "scan {scan}: {delta:?}"
+            );
+            assert_eq!(table.len(), MAX_ENDPOINTS_PER_PROCESS, "scan {scan}");
+            if scan == 0 {
+                assert_eq!(delta.endpoints.len(), MAX_ENDPOINTS_PER_PROCESS);
+            } else {
+                assert!(delta.endpoints.is_empty() && delta.endpoints_ended.is_empty());
+            }
+            assert_eq!(got[&id(1)].1, 100 - 64);
+        }
+    }
+
+    /// The security review's M1: a table full of another user's entries in use makes room for
+    /// the user's own new endpoints, evicting the fewest connections first.
+    #[test]
+    fn should_evict_another_users_quietest_entries_for_the_users_own() {
+        let mut table = EndpointTable::with_cap(3);
+        let theirs = counts(&[(key(1, 1), 50), (key(2, 1), 40), (key(3, 1), 30)]);
+        table.assign(
+            &[(id(9), false, &theirs)],
+            &HashSet::new(),
+            &mut Delta::empty(0, 0),
+        );
+        assert_eq!(table.len(), 3);
+        let mine = counts(&[(key(4, 1), 1)]);
+        let mut delta = Delta::empty(1, 0);
+        let got = table.assign(
+            &[(id(9), false, &theirs), (id(1), true, &mine)],
+            &HashSet::new(),
+            &mut delta,
+        );
+        assert_eq!(table.len(), 3);
+        assert_eq!(got[&id(1)].0.len(), 1, "the own endpoint is entered");
+        assert_eq!(delta.endpoints_ended.len(), 1);
+        let evicted = delta.endpoints_ended[0];
+        assert!(table.key(evicted).is_none());
+        let theirs_got = &got[&id(9)];
+        assert_eq!(theirs_got.0.len(), 2);
+        assert_eq!(theirs_got.1, 1, "the evicted one is counted left");
+        assert!(
+            theirs_got
+                .0
+                .iter()
+                .all(|e| table.key(e.id) != Some(key(3, 1))),
+            "the quietest, 30 connections, went"
         );
     }
 
     #[test]
     fn should_hold_at_most_its_cap() {
+        // 80 processes of 64 endpoints each: 5,120 kept, more than the table holds.
         let mut table = EndpointTable::default();
-        let many: HashMap<EndpointKey, u32> = (0..5000u16).map(|n| (key(2, n), 1)).collect();
-        let got = table.assign(
-            &[(id(1), true, &many)],
-            &HashSet::new(),
-            &mut Delta::empty(0, 0),
-        );
+        let sets: Vec<HashMap<EndpointKey, u32>> = (0..80u16)
+            .map(|p| (0..64u16).map(|n| (key(2, p * 64 + n), 1)).collect())
+            .collect();
+        let counted: Vec<Counted<'_>> = sets
+            .iter()
+            .enumerate()
+            .map(|(p, keys)| (id(u32::try_from(p).unwrap() + 1), true, keys))
+            .collect();
+        let got = table.assign(&counted, &HashSet::new(), &mut Delta::empty(0, 0));
         assert_eq!(table.len(), MAX_ENDPOINTS);
-        assert_eq!(got[&id(1)].1, 5000 - 64, "past the 64 and not entered");
+        let carried: usize = got.values().map(|(list, _)| list.len()).sum();
+        let left: u32 = got.values().map(|(_, left)| *left).sum();
+        assert_eq!(carried, MAX_ENDPOINTS);
+        assert_eq!(
+            left as usize,
+            80 * 64 - MAX_ENDPOINTS,
+            "not entered, counted left"
+        );
     }
 
     #[test]

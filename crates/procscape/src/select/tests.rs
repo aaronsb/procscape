@@ -1181,3 +1181,73 @@ fn should_name_a_renamed_end_in_the_bus_panel() {
         "the panel names it anew"
     );
 }
+
+/// A sky on a deck at 100 with one service endpoint of id 5 on port 443.
+fn one_endpoint_sky() -> DrawnSky {
+    use procscape_protocol::{EndpointKey, Role, Transport};
+    let key = EndpointKey {
+        role: Role::Service,
+        transport: Transport::Tcp,
+        addr: std::net::IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 7)),
+        port: 443,
+    };
+    let mut book = crate::sky::book::Book::default();
+    book.update(&std::collections::BTreeMap::from([(5, key)]), 0.0);
+    crate::sky::laid(&book, &std::collections::HashMap::new(), 100.0)
+}
+
+#[test]
+fn should_pick_an_endpoint_over_its_own_cloud_square_from_below() {
+    let sky = one_endpoint_sky();
+    let vertex = sky.endpoint(5).unwrap().vertex;
+    let up = down_from(vertex - Vec3::Y * 50.0, vertex + Vec3::Y);
+    assert_eq!(
+        target_at(up, 1e-3, &[], &[], &[], &[], &sky),
+        Some(Target::Sky(SkyPick::Endpoint(5)))
+    );
+}
+
+#[test]
+fn should_pick_a_cloud_by_its_square_on_the_deck() {
+    let sky = one_endpoint_sky();
+    let cloud = &sky.clouds[0];
+    let corner = cloud.squares[0].cell.as_vec2() * sky.square + Vec2::splat(0.3);
+    let at = Vec3::new(corner.x, sky.deck, corner.y);
+    let down = down_from(at + Vec3::Y * 40.0, at);
+    assert_eq!(
+        target_at(down, 1e-3, &[], &[], &[], &[], &sky),
+        Some(Target::Sky(SkyPick::Cloud(cloud.key)))
+    );
+}
+
+#[test]
+fn should_close_the_sky_panel_on_escape_before_the_process_selection() {
+    let (mut app, selection) = selected_app();
+    app.insert_resource(one_endpoint_sky());
+    app.world_mut()
+        .write_message(SelectRequest::Sky(SkyPick::Endpoint(5)));
+    app.update();
+    let picked = |app: &App| app.world().resource::<SelectedSky>().0;
+    assert_eq!(picked(&app), Some(SkyPick::Endpoint(5)));
+    press_escape(&mut app);
+    assert_eq!(picked(&app), None, "the sky's panel closes first");
+    assert_eq!(selected_process(&app), Some(selection));
+    press_escape(&mut app);
+    assert_eq!(selected_process(&app), None);
+}
+
+#[test]
+fn should_forget_a_selected_endpoint_once_it_is_no_longer_drawn() {
+    let mut app = app();
+    app.insert_resource(one_endpoint_sky());
+    app.world_mut()
+        .write_message(SelectRequest::Sky(SkyPick::Endpoint(5)));
+    app.update();
+    assert_eq!(
+        app.world().resource::<SelectedSky>().0,
+        Some(SkyPick::Endpoint(5))
+    );
+    app.insert_resource(DrawnSky::default());
+    app.update();
+    assert_eq!(app.world().resource::<SelectedSky>().0, None);
+}

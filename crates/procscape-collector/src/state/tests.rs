@@ -1313,3 +1313,62 @@ fn should_end_the_endpoints_of_a_process_the_tick_it_stops_being_the_users_own()
     assert_eq!(delta.endpoints_ended.len(), 1);
     assert!(state.snapshot().endpoints.is_empty());
 }
+
+/// Seventy connections from one process, each to its own remote address.
+fn seventy() -> impl FnOnce(&crate::scan::Namespaces, &mut ScanReport) -> Sources {
+    use crate::nettables::{Addr, Endpoint, NsTables, Row};
+    use procscape_protocol::PortProto;
+    move |_, _| Sources {
+        unix: Vec::new(),
+        tables: vec![NsTables {
+            netns: 1,
+            rows: (0..70u8)
+                .map(|n| Row {
+                    proto: PortProto::Tcp,
+                    local: Endpoint {
+                        addr: Addr::V4([192, 168, 1, 5]),
+                        port: 41_000 + u16::from(n),
+                    },
+                    remote: Endpoint {
+                        addr: Addr::V4([203, 0, 113, n]),
+                        port: 443,
+                    },
+                    state: 1,
+                    inode: 100 + u64::from(n),
+                })
+                .collect(),
+            cut: false,
+        }],
+        bridges: Vec::new(),
+    }
+}
+
+/// The reviews' H1 at tick level: a process with 70 endpoints enters its 64 and ends none,
+/// and a second scan of the same connections sends nothing of the table.
+#[test]
+fn should_enter_a_processs_64_endpoints_once_and_keep_them_across_scans() {
+    let sockets: Vec<u64> = (100..170).collect();
+    let mut state = State::new(1, false);
+    let delta = state.advance(
+        vec![holder(&state, 1, true, &sockets, true)],
+        true,
+        0.0,
+        seventy(),
+    );
+    assert_eq!(delta.endpoints.len(), 64);
+    assert!(
+        delta.endpoints_ended.is_empty(),
+        "{:?}",
+        delta.endpoints_ended
+    );
+    assert_eq!(state.ends_of(id(1)).endpoints_left, 6);
+    assert_eq!(state.snapshot().endpoints.len(), 64);
+    let delta = state.advance(
+        vec![holder(&state, 1, true, &sockets, true)],
+        true,
+        0.0,
+        seventy(),
+    );
+    assert!(delta.endpoints.is_empty() && delta.endpoints_ended.is_empty());
+    assert!(named_in(&state));
+}

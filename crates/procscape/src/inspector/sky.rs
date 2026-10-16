@@ -9,7 +9,10 @@
 use bevy_egui::egui;
 use procscape_protocol::{ProcessId, Role};
 
-use crate::sky::{CloudKey, DrawnCloud, DrawnEndpoint, book::IDLE_SECONDS};
+use crate::sky::{
+    CloudKey, DrawnCloud, DrawnEndpoint,
+    book::{HOLD_SECONDS, IDLE_SECONDS},
+};
 
 /// An endpoint panel's title.
 #[must_use]
@@ -73,7 +76,9 @@ pub fn endpoint_text(
         .collect();
     let mut notes = Vec::new();
     if e.gone {
-        notes.push("Gone from the last scan: it holds its vertex for 5 s.".to_owned());
+        notes.push(format!(
+            "Gone from the last scan: it holds its vertex for {HOLD_SECONDS:.0} s."
+        ));
     }
     if k.role == Role::Client {
         notes.push("A client's own port changes with every connection and is not kept.".to_owned());
