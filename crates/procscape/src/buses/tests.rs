@@ -1014,6 +1014,47 @@ fn should_take_levels_only_on_a_busy_floor_with_levels_auto() {
 }
 
 #[test]
+fn should_climb_straight_between_a_busy_floor_and_a_quiet_one() {
+    // A bus from the crowded floor 0, cruising at a level, up to the quiet floor 1's tray
+    // plane: it changes height in its riser, which stays vertical, and never folds back.
+    let (ends, mut relations) = busy_and_quiet();
+    let (from, to) = (relations[0].a, relations[150].b);
+    relations.push(Relation {
+        a: from,
+        b: to,
+        kind: Kind::Unix,
+        candidate: false,
+    });
+    let routing = routes::route(&ends, &relations, routes::Style::default());
+    assert!(routing.busy().contains(&0) && !routing.busy().contains(&1));
+    let strand = routing
+        .strands
+        .iter()
+        .find(|s| s.relation == relations.len() - 1)
+        .expect("the climbing bus is routed");
+    let floor = procscape_layout::FLOOR_HEIGHT;
+    let risers: Vec<_> = strand
+        .points
+        .windows(2)
+        .filter(|w| (w[1].y - w[0].y).abs() > floor * 0.5)
+        .collect();
+    assert_eq!(
+        risers.len(),
+        1,
+        "one climb between the floors: {:?}",
+        strand.points
+    );
+    for w in risers {
+        assert!(
+            (w[0].x - w[1].x).abs() < 1e-3 && (w[0].z - w[1].z).abs() < 1e-3,
+            "the riser stands vertical: {w:?}"
+        );
+    }
+    let folded = sweep::fold_steps(&strand.points, &strand.counts, &strand.radii);
+    assert!(folded.is_empty(), "{folded:?}");
+}
+
+#[test]
 fn should_keep_a_busy_floor_busy_between_the_thresholds() {
     let (ends, relations) = busy_and_quiet();
     let style = routes::Style::default();

@@ -10,10 +10,14 @@ use super::{
     hops::{crossings, runs},
 };
 
-/// Crossings per unit of tray length at which a floor turns busy: one every two units.
-pub const BUSY_AT: f32 = 0.5;
-/// Crossings per unit of tray length below which a busy floor turns quiet again.
-pub const QUIET_BELOW: f32 = 0.3;
+/// Crossings per unit of tray length at which a floor turns busy: one every five units.
+/// Tuned on measured floors (ADR-314 §2 left 0.5 as a guess): the demo and dense fixtures'
+/// floors stay at 0.10 or less, and every floor of a live capture that crosses at all sits
+/// at 0.28 or more, where humps on a quiet floor ran into the bands beside them.
+pub const BUSY_AT: f32 = 0.2;
+/// Crossings per unit of tray length below which a busy floor turns quiet again: about the
+/// same ratio below [`BUSY_AT`] as ADR-314's 0.3 below 0.5.
+pub const QUIET_BELOW: f32 = 0.12;
 /// Humps on one run, within [`WASHBOARD_RUN`] of its length, that make a washboard. Hops
 /// close enough to merge into one hump, as over the lanes of one tray, count once.
 const WASHBOARD_HUMPS: usize = 3;
@@ -132,13 +136,13 @@ mod tests {
 
     #[test]
     fn should_turn_busy_at_the_threshold_and_quiet_only_below_the_lower_one() {
-        // A quiet floor turns busy at 0.5, not before.
-        assert!(!busy(0.49, false, false));
-        assert!(busy(0.5, false, false));
-        // A busy floor stays busy between the two thresholds, and turns quiet below 0.3.
-        assert!(busy(0.4, false, true));
-        assert!(busy(0.3, false, true));
-        assert!(!busy(0.29, false, true));
+        // A quiet floor turns busy at 0.2, not before.
+        assert!(!busy(0.19, false, false));
+        assert!(busy(0.2, false, false));
+        // A busy floor stays busy between the two thresholds, and turns quiet below 0.12.
+        assert!(busy(0.15, false, true));
+        assert!(busy(0.12, false, true));
+        assert!(!busy(0.11, false, true));
         // A washboard makes a floor busy whatever its density.
         assert!(busy(0.0, true, false));
         assert!(busy(0.1, true, true));
