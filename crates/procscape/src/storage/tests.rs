@@ -101,7 +101,7 @@ fn should_draw_a_plates_used_share_solid_and_the_rest_clear() {
     let on_root: Vec<&layout::Part> = l
         .parts
         .iter()
-        .filter(|p| (p.centre.y - (root.lo.y + PLATE * 0.5)).abs() < 1e-4)
+        .filter(|p| (p.centre.y - p.size.y * 0.5 - root.lo.y).abs() < 1e-4)
         .filter(|p| p.centre.x > root.lo.x && p.centre.x < root.hi.x)
         .filter(|p| p.centre.z > root.lo.z && p.centre.z < root.hi.z)
         .collect();
@@ -117,6 +117,12 @@ fn should_draw_a_plates_used_share_solid_and_the_rest_clear() {
         .sum();
     let share = solid / (solid + clear);
     assert!((share - 412.0 / 914.0).abs() < 0.01, "{share}");
+    let (core, sheet): (Vec<&layout::Part>, Vec<&layout::Part>) =
+        on_root.iter().partition(|p| p.finish == Finish::Solid);
+    assert!(
+        sheet.iter().all(|s| s.size.y < core[0].size.y),
+        "the free share is a thinner sheet than the used core"
+    );
 }
 
 #[test]

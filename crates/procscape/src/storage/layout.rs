@@ -30,6 +30,8 @@ pub const STRIPE: f32 = 0.15;
 pub const HOLDER: f32 = 0.45;
 /// A filesystem plate's thickness.
 pub const PLATE: f32 = 0.3;
+/// A plate's free share stands this share of its thickness.
+const FREE_SHEET: f32 = 0.3;
 /// A disk of one TiB stands this wide; others by the cube root of their size.
 pub const SIDE_PER_TIB: f32 = 14.0;
 /// The narrowest and widest disk.
@@ -207,7 +209,7 @@ fn stripe_color(i: usize) -> [u8; 3] {
     mix(
         storage(),
         palette::FLOOR,
-        if i.is_multiple_of(2) { 0.3 } else { 0.38 },
+        if i.is_multiple_of(2) { 0.36 } else { 0.41 },
     )
 }
 
@@ -440,6 +442,22 @@ fn plate(out: &mut Layout, fs: &Filesystem, under: Support) -> Support {
     } else {
         Pattern::Solid
     };
+    // The free share is a thin translucent sheet beside the solid core of the used share, so
+    // the plate reads as a bar of how full it is; a plate not measured is all sheet.
+    let free_color = mix(
+        Color::srgb_u8(color[0], color[1], color[2]),
+        Color::WHITE,
+        0.35,
+    );
+    let sheet = |from: f32| {
+        Part::spanning(
+            Vec3::new(from, lo.y, lo.z),
+            Vec3::new(hi.x, lo.y + PLATE * FREE_SHEET, hi.z),
+            free_color,
+            Finish::Clear,
+            pattern,
+        )
+    };
     match fs.usage {
         Some(usage) => {
             let used = usage.used_share();
@@ -450,14 +468,10 @@ fn plate(out: &mut Layout, fs: &Filesystem, under: Support) -> Support {
                     .push(Part::spanning(lo, core_hi, color, Finish::Solid, pattern));
             }
             if used < 1.0 {
-                let free_lo = Vec3::new(split, lo.y, lo.z);
-                out.parts
-                    .push(Part::spanning(free_lo, hi, color, Finish::Clear, pattern));
+                out.parts.push(sheet(split));
             }
         }
-        None => out
-            .parts
-            .push(Part::spanning(lo, hi, color, Finish::Clear, pattern)),
+        None => out.parts.push(sheet(lo.x)),
     }
     if matches!(fs.kind, FsKind::Network | FsKind::Fuse) {
         out.dashed.push((lo, hi, color));
@@ -598,7 +612,7 @@ fn lay_swaps(
         if used < 1.0 {
             out.parts.push(Part::spanning(
                 Vec3::new(split, lo.y, lo.z),
-                hi,
+                Vec3::new(hi.x, lo.y + PLATE * FREE_SHEET, hi.z),
                 swap_color(),
                 Finish::Clear,
                 Pattern::Solid,
