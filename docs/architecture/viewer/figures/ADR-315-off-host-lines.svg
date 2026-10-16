@@ -521,8 +521,9 @@
 <circle cx="435.2" cy="410.1" r="2.2" fill="#5f7584"/>
 <text x="900" y="324" font-size="12" fill="#d8dee6">the stub: out of the +z face at mid-height, in the slot</text>
 <text x="900" y="339.6" font-size="12" fill="#d8dee6">past the terminal row, along +z to the riser spot's</text>
-<text x="900" y="355.2" font-size="12" fill="#d8dee6">depth, then along x to the spot. A line has no width</text>
-<text x="900" y="370.8" font-size="12" fill="#d8dee6">to keep flatwise, so it needs no jog and no climb.</text>
+<text x="900" y="355.2" font-size="12" fill="#d8dee6">depth, then along x to the spot. A line has no face</text>
+<text x="900" y="370.8" font-size="12" fill="#d8dee6">to keep, so the jog goes; it still climbs in its slot</text>
+<text x="900" y="386.4" font-size="12" fill="#d8dee6">where the run along x passes over a taller terminal.</text>
 <line x1="339.4" y1="276.4" x2="896" y2="424.8" stroke="#5f7584" stroke-width="1"/>
 <circle cx="339.4" cy="276.4" r="2.2" fill="#5f7584"/>
 <text x="900" y="429" font-size="12" fill="#d8dee6">the riser: straight up from its riser spot (ADR-304),</text>

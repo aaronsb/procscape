@@ -70,7 +70,9 @@ The sky family is already decided and is being built: endpoints as steel objects
 1. **What becomes a line.** A connection whose far end is off the host: ADR-200's `off_host` count per process, and ADR-202's service and client endpoints once they are drawn. Everything else stays a bus routed by ADR-301 and ADR-314. That covers unix sockets, pipes, shared resources, TCP and UDP between processes on this host (loopback included), and the links from a process to a local bridge's gate (ADR-304 decision 7).
 
 2. **Its path.** One polyline per process below the horizon, and one curve per endpoint above it.
-   - **Stub.** It leaves the tower's +z face at mid-height, in the slot past the +x end of ADR-303's terminal row, as before. It runs level along +z to its riser spot's depth, then along x to the spot. This is ADR-304 decision 6's order as first written. The revision of 2026-10-15 reordered it only because a band's flatwise climb keeps the width axis of its last level leg, and a line has no width axis. The run along x lies at the spot's depth, 5.65 or 5.95 from the cell's centre, beyond the terminals' 5.4, so it never passes over an end-piece and needs no climb.
+   - **Stub.** It leaves the tower's +z face at mid-height, in the slot past the +x end of ADR-303's terminal row, as built in #101. It runs level along +z to its riser spot's depth, then along x to the spot, where it turns up into the riser.
+     - **The jog goes.** ADR-304's revision of 2026-10-15 stopped the run along x 0.7 short of the spot's depth and turned into +z for the last stretch. That served only a band, whose flatwise climb keeps the width axis of its last level leg. A line has no face to keep, so its run along x lies at the spot's own depth, 5.65 or 5.95 from the cell's centre.
+     - **The climb stays.** The run along x can still pass over the terminal row. In front of a wide tower a large end-piece reaches past the spot's depth: an unpaired box of 16 reaches 6.05 from the cell's centre. Where the run along x passes over an end-piece taller than the stub's mid-height, the stub climbs in its slot, past the row's +x end where no end-piece stands, to 0.1 over the row's tallest end-piece, before it turns along x. This is main's rule from that revision, as built in #101.
    - **Riser.** Straight up from the riser spot through the centre of its collar on the horizon. The spots stay as ADR-304 decision 6 fixes them.
    - **Fan** (with ADR-202). One curve per endpoint, from the collar's centre to the endpoint: a cubic whose control points lie a third of the rise above the collar and a third below the endpoint. Every curve leaves its collar straight up, as a continuation of the riser, and reaches its endpoint from straight below, through its cloud's plane. Curves from one collar stay together near it and spread toward their clouds. Each curve is drawn as 16 straight segments.
    - The path is not routed and keeps ADR-304's exemption from the rule against overlap. Where the second spot row's stub crosses the first row's risers in a block of 13 or more floors, it crosses them as one line crosses another.
@@ -90,7 +92,7 @@ The sky family is already decided and is being built: endpoints as steel objects
 
 6. **Drawing and cost.** All lines are one retained gizmo asset, rebuilt only when a line's shape, width or colour changes, as the beam meshes are now. The terminals' dashed boxes already draw this way. An estimate, unmeasured: 300 processes off the host with 3,000 endpoints between them make about 50,000 segments, within what Bevy's instanced line gizmos draw each frame. Picking is linear in segments, as for buses. Nothing is routed, so ADR-314's pass is untouched.
 
-7. **What changes in ADR-304 decision 6.** Its "Up, a beam" item is amended as decisions 2 to 5 here say. The band of ADR-301's cross-section, the bus colour, the network dots, ADR-302's two-way marks, the 0.3 to 0.6 width and the lanes within 0.6 give way to the steel line. The fan's straight hairline in the category colour gives way to a steel curve. The stub's order returns to the one first published, so the revision of 2026-10-15 no longer applies to what is drawn, and stays in that record as written. The riser spots, the collar and its label, the hold, the exemption from routing and from the rule against overlap, and "verticals and buses never share floor" stand. The "Down, hairlines" item is unchanged.
+7. **What changes in ADR-304 decision 6.** Its "Up, a beam" item is amended as decisions 2 to 5 here say. The band of ADR-301's cross-section, the bus colour, the network dots, ADR-302's two-way marks, the 0.3 to 0.6 width and the lanes within 0.6 give way to the steel line. The fan's straight hairline in the category colour gives way to a steel curve. Of ADR-304's revision of 2026-10-15, the jog into +z goes, since it served only a band's flatwise face, and the climb in the slot over a taller end-piece stays. The riser spots, the collar and its label, the hold, the exemption from routing and from the rule against overlap, and "verticals and buses never share floor" stand. The "Down, hairlines" item is unchanged.
 
 ## Consequences
 
@@ -98,7 +100,7 @@ The sky family is already decided and is being built: endpoints as steel objects
 
 - From any distance, a line leaving the floor in steel is a connection leaving the host, and a coloured band on the floor is one staying on it.
 - The path from tower to endpoint is one language, steel lines ending at steel objects, so the sky's form starts at the tower that uses it.
-- The stub loses its jog and its climb over the terminal row, and the beam's mesh sweep goes, so the beams module gets simpler.
+- The stub loses its jog into +z, and the beam's mesh sweep goes, so the beams module gets simpler.
 - Off-host connections stay out of ADR-301 and ADR-314's routing, as the operator asked, and add no work to it.
 
 ### Negative
@@ -111,7 +113,7 @@ The sky family is already decided and is being built: endpoints as steel objects
 ### Neutral
 
 - ADR-305 is to be updated in the same change that builds this record:
-  - §4 **Beam**: the stub, riser and collar as decision 2 says, steel, 1.5 px stepping to 3 px, no lanes, dots or marks. The stub's text loses the jog and the climb.
+  - §4 **Beam**: the stub, riser and collar as decision 2 says, steel, 1.5 px stepping to 3 px, no lanes, dots or marks. The stub's text loses the jog and keeps the climb in its slot.
   - §4 **Fan**: a steel curve, 1.5 px, leaving the collar vertically and meeting its endpoint from below.
   - §12 **Shapes**: Beam becomes "steel line, riser and fan: [own] ADR-304's hairline, in the sky's steel".
   - §14's second hop: "line with a count, one curve per endpoint" in place of "beam with a count, trunk-ruled per endpoint".

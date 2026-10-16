@@ -66,8 +66,9 @@ def ground_overview(svg, y):
     callout(svg, v.p(path[1][0], path[1][1], (path[1][2] + path[0][2]) / 2), (900, y + 240),
             ["the stub: out of the +z face at mid-height, in the slot",
              "past the terminal row, along +z to the riser spot's",
-             "depth, then along x to the spot. A line has no width",
-             "to keep flatwise, so it needs no jog and no climb."])
+             "depth, then along x to the spot. A line has no face",
+             "to keep, so the jog goes; it still climbs in its slot",
+             "where the run along x passes over a taller terminal."])
     callout(svg, v.p(sx, a.port_y + 7, sz), (900, y + 345),
             ["the riser: straight up from its riser spot (ADR-304),",
              "steel, a constant width on screen; not a band, no",
