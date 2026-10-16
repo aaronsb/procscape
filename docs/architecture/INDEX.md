@@ -49,6 +49,7 @@ _Layout, rendering, interaction_
 | [ADR-312](./viewer/ADR-312-camera-moves-name-a-desired-pose-for-one-pursuer-and-an-inspection-walk-moves-the-selection-along-relations.md) | Camera moves name a desired pose for one pursuer, and an inspection walk moves the selection along relations | accepted |
 | [ADR-313](./viewer/ADR-313-every-drawn-object-has-a-stable-identity-and-one-that-disappears-is-ghosted-then-revived-or-dropped.md) | Every drawn object has a stable identity, and one that disappears is ghosted, then revived or dropped | accepted |
 | [ADR-314](./viewer/ADR-314-buses-follow-desire-paths-hump-where-crossings-are-few-and-take-flight-levels-where-they-are-dense-change-height-on-a-lattice-of-grades-keep-out-of-other-towers-boxes-and-route-on-their-own-clock.md) | Buses follow desire paths, hump where crossings are few and take flight levels where they are dense, change height on a lattice of grades, keep out of other towers' boxes, and route on their own clock | accepted |
+| [ADR-316](./viewer/ADR-316-the-landscape-stands-under-a-sky-lit-along-the-horizon-dark-unless-the-reader-chooses-twilight-or-light.md) | The landscape stands under a sky lit along the horizon, dark unless the reader chooses twilight or light | proposed |
 
 ## Security
 _Privilege, exposure of other users' data, the local socket_
