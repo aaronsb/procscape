@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# Build and run procscape: the collector and a viewer it serves.
+#
+#   scripts/run [--dev] [--no-build] [COLLECTOR ARGS...]        your own processes (ADR-402)
+#   scripts/run --system [--no-build] [COLLECTOR ARGS...]       every user's processes, via sudo
+#   sudo scripts/run [--no-build] [COLLECTOR ARGS...]           the same
+#
+# Without sudo the collector runs as you and sees what you can see: it serves its default
+# socket in the background and the viewer connects to it; quitting the viewer stops the
+# collector.
+#
+# Under sudo the binaries are built as the invoking user into target/install, installed
+# root-owned to /usr/local/bin (a privileged collector runs only from a path the user cannot
+# write, and serves only an installed viewer), and the installed collector starts the
+# installed viewer as that user. --dev is refused there, and target/install only ever holds
+# builds without it. sudo strips the display variables; --system asks sudo to keep them,
+# and a plain sudo run takes them back from the invoking user's own shell.
+#
+# Remaining arguments go to the collector, e.g. --conceal or --interval 2.
+set -euo pipefail
+unset CDPATH
+
+repo=$(dirname -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")")
+prefix=/usr/local/bin
+dev=0
+build=1
+system=0
+passed=()
+while [[ ${1:-} == --dev || ${1:-} == --no-build || ${1:-} == --system ]]; do
+    case $1 in
+        --dev) dev=1 ;;
+        --no-build) build=0; passed+=(--no-build) ;;
+        --system) system=1 ;;
+    esac
+    shift
+done
+
+die() { echo "scripts/run: $*" >&2; exit 1; }
+
+if ((system)) && [[ $EUID -ne 0 ]]; then
+    ((dev == 0)) || die "--dev cannot be combined with --system"
+    exec sudo --preserve-env=WAYLAND_DISPLAY,DISPLAY,XAUTHORITY -- "$repo/scripts/run" "${passed[@]}" "$@"
+fi
+
+# Under a plain sudo the display variables are gone. Take them from the nearest ancestor
+# process the invoking user owns (their shell), which root may read. /proc/PID/environ holds
+# the environment that process started with, not what it exported since.
+display_from_user() {
+    local pid=$PPID var value
+    while [[ $pid =~ ^[0-9]+$ ]] && ((pid > 1)); do
+        if [[ $(stat -c %u "/proc/$pid" 2>/dev/null) == "${SUDO_UID:-}" ]]; then
+            for var in WAYLAND_DISPLAY DISPLAY XAUTHORITY; do
+                [[ -n ${!var:-} ]] && continue
+                value=$(tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | sed -n "s/^$var=//p" | head -n1 || true)
+                if [[ -n $value ]]; then export "$var=$value"; fi
+            done
+            return 0
+        fi
+        # PPid from status: a process name with spaces cannot shift it, unlike stat's field 4.
+        pid=$(awk '/^PPid:/ {print $2}' "/proc/$pid/status" 2>/dev/null || true)
+    done
+    return 0
+}
+
+if [[ $EUID -eq 0 ]]; then
+    user=${SUDO_USER:-}
+    [[ -n $user && $user != root ]] || die "run this with sudo from your own account, so the viewer runs as you"
+    ((dev == 0)) || die "--dev is refused with sudo: the dev socket would serve the privileged view to any program of $user"
+    out=$repo/target/install
+    if ((build)); then
+        home=$(getent passwd "$user" | cut -d: -f6) || die "cannot find $user's home directory"
+        cargo=$home/.cargo/bin/cargo
+        [[ -x $cargo ]] || cargo=$(command -v cargo) || die "cargo not found for $user"
+        echo "scripts/run: building as $user" >&2
+        sudo -u "$user" -H -- env PATH="$(dirname -- "$cargo"):/usr/bin:/bin" \
+            "$cargo" build --release -q --manifest-path "$repo/Cargo.toml" --target-dir "$out" \
+            -p procscape-collector -p procscape
+    fi
+    for bin in procscape-collector procscape; do
+        [[ -x $out/release/$bin ]] || die "$out/release/$bin is missing; run without --no-build"
+    done
+    # The viewer is 0711, unreadable to the user, so the kernel starts it non-dumpable (README).
+    install -o root -g root -m 755 "$out/release/procscape-collector" "$prefix/"
+    install -o root -g root -m 711 "$out/release/procscape" "$prefix/"
+    echo "scripts/run: installed procscape-collector and procscape to $prefix" >&2
+    [[ -n ${WAYLAND_DISPLAY:-}${DISPLAY:-} ]] || display_from_user
+    [[ -n ${WAYLAND_DISPLAY:-}${DISPLAY:-} ]] ||
+        echo "scripts/run: found no WAYLAND_DISPLAY or DISPLAY for $user; the viewer may not open a window" >&2
+    exec "$prefix/procscape-collector" --viewer "$prefix/procscape" "$@"
+fi
+
+out=$repo/target
+features=()
+if ((dev)); then
+    out=$repo/target/dev-run
+    features=(--features procscape/dev)
+fi
+if ((build)); then
+    cargo build --release -q --manifest-path "$repo/Cargo.toml" --target-dir "$out" \
+        -p procscape-collector -p procscape "${features[@]}"
+fi
+
+socket=${PROCSCAPE_SOCKET:-${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is not set}/procscape/collector.sock}
+# A socket left by an earlier run is replaced when the collector binds; wait for a new one.
+before=$(stat -c %i -- "$socket" 2>/dev/null || true)
+"$out/release/procscape-collector" "$@" &
+collector=$!
+trap 'rc=$?; kill "$collector" 2>/dev/null || true; wait "$collector" 2>/dev/null || true; exit "$rc"' EXIT
+ready=0
+for _ in $(seq 100); do
+    kill -0 "$collector" 2>/dev/null || die "the collector exited before it listened"
+    now=$(stat -c %i -- "$socket" 2>/dev/null || true)
+    if [[ -S $socket && $now != "$before" ]]; then ready=1; break; fi
+    sleep 0.1
+done
+((ready)) || die "the collector did not listen on $socket within 10 s"
+"$out/release/procscape"
