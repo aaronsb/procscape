@@ -104,7 +104,7 @@ fn should_fade_between_its_distances() {
 #[test]
 fn should_label_terminals_within_reach_after_others_and_the_selected_ones_anywhere() {
     // An end-piece 0.5 tall on the floor: its label's anchor stands 0.3 over its top.
-    let terminal = DrawnTerminal {
+    let terminal = crate::terminals::DrawnTerminal {
         id: procscape_protocol::ProcessId {
             pid: 7,
             start_ticks: 1,
@@ -116,7 +116,8 @@ fn should_label_terminals_within_reach_after_others_and_the_selected_ones_anywhe
         base: Vec3::ZERO,
         size: Vec3::new(1.0, 0.5, 1.0),
     };
-    let at = |x: f32, selected: bool| terminal_label(&terminal, Vec3::new(x, 0.8, 0.0), selected);
+    let at =
+        |x: f32, selected: bool| terminal_label(terminal.top(), Vec3::new(x, 0.8, 0.0), selected);
     let (anchor, depth) = at(44.0, false).expect("within reach");
     assert!(
         anchor.abs_diff_eq(Vec3::new(0.0, 0.8, 0.0), 1e-6),
@@ -128,6 +129,37 @@ fn should_label_terminals_within_reach_after_others_and_the_selected_ones_anywhe
     let (_, depth) = at(500.0, true).expect("the selected process's, anywhere");
     assert_eq!(depth.tier, Tier::SelectedTerminals);
     assert!((depth.distance - 500.0).abs() < 1e-3);
+}
+
+#[test]
+fn should_label_a_collar_with_its_count_as_a_terminal_is_labelled() {
+    // A beam rising to a horizon at 54, its collar's top at 54.15.
+    let beam = crate::beams::DrawnBeam {
+        id: procscape_protocol::ProcessId {
+            pid: 7,
+            start_ticks: 1,
+        },
+        count: 37,
+        text: "off host ×37".into(),
+        category: 3,
+        line: vec![
+            Vec3::new(0.0, 4.0, 2.0),
+            Vec3::new(0.0, 4.0, 5.65),
+            Vec3::new(0.0, 54.15, 5.65),
+        ],
+        size: Vec2::new(0.6, 0.2),
+    };
+    assert_eq!(beam.text, "off host ×37");
+    let eye = Vec3::new(44.0, 54.45, 5.65);
+    let (anchor, depth) = terminal_label(beam.top(), eye, false).expect("within reach");
+    assert!(
+        anchor.abs_diff_eq(Vec3::new(0.0, 54.45, 5.65), 1e-4),
+        "{anchor}"
+    );
+    assert_eq!(depth.tier, Tier::Terminals);
+    assert_eq!(terminal_label(beam.top(), eye + Vec3::X * 2.0, false), None);
+    let (_, depth) = terminal_label(beam.top(), eye * 10.0, true).expect("selected: anywhere");
+    assert_eq!(depth.tier, Tier::SelectedTerminals);
 }
 
 #[test]

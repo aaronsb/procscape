@@ -9,11 +9,9 @@
 //! end-piece grows a step with each doubling of its count, and a class that empties holds
 //! its last count for [`LINGER_SECONDS`] so a socket gone for one scan does not blink.
 //!
-//! Off-host connections get no shape here: the details panel and the legend count them.
-//! ADR-303 decision 5 sends them as buses to an edge gateway. The strata decision pending in
-//! PR #62 (branch adr/landscape-strata), ADR-304 there (adr-cite-ignore: not on this branch),
-//! would send them up to endpoints in the sky instead; nothing is built for either until
-//! that record is decided.
+//! Off-host connections get no shape here: ADR-304 decision 6 replaces ADR-303's edge gateway
+//! with a beam rising from the tower to the horizon ([`crate::beams`]), whose stub leaves the
+//! face in the slot past the +x end of this row. The details panel and the legend count them.
 //!
 //! Terminals are placed after routing, in time linear in their number, and keep a band's
 //! gap from every band and rail in front of the face: where one comes closer the floor run
@@ -33,8 +31,8 @@ mod draw;
 mod linger;
 mod place;
 
-pub use class::{Class, Terminal, terminals};
-use class::{Shape, scale};
+use class::Shape;
+pub use class::{Class, Terminal, scale, terminals};
 pub use draw::{CLOUD_GREY, TerminalStats};
 use draw::{Clearance, Drawn, follow, setup};
 pub use linger::LINGER_SECONDS;
@@ -45,7 +43,7 @@ use linger::Lingering;
 pub struct SocketEnds(pub HashMap<ProcessId, Ends>);
 
 /// The off-host connections of every process, for the legend: ADR-303's gateway would have
-/// carried this count, and its replacement is not decided yet.
+/// carried this count; each process's own stands on its beam's collar.
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OffHost {
     /// Connections to other machines.
@@ -101,6 +99,11 @@ impl DrawnTerminal {
 #[derive(Resource, Default, Debug)]
 pub struct DrawnTerminals(pub Vec<DrawnTerminal>);
 
+/// The system set that keeps the terminals and places their rows; what stands beside a row,
+/// a beam's stub, runs after it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TerminalsPlaced;
+
 /// Builds the terminals from the ends and draws them.
 pub struct TerminalPlugin;
 
@@ -114,7 +117,13 @@ impl Plugin for TerminalPlugin {
             .init_resource::<Clearance>()
             .init_resource::<Drawn>()
             .add_systems(Startup, setup)
-            .add_systems(Update, (track, follow).chain().after(buses::BusesRouted));
+            .add_systems(
+                Update,
+                (track, follow)
+                    .chain()
+                    .after(buses::BusesRouted)
+                    .in_set(TerminalsPlaced),
+            );
     }
 }
 

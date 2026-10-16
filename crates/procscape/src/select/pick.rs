@@ -1,10 +1,11 @@
 //! What a click lands on: a press that stays in place becomes a click, and the click's ray
-//! meets a tower, a terminal's end-piece or a bus.
+//! meets a tower, a terminal's end-piece, a beam or a bus.
 //!
 //! Picking tests the pointer's ray against each tower's box: its footprint by its widest box,
 //! from its floor to the top of its lid as drawn ([`Extent`]), wherever it stands now, so a
 //! tower on an upper floor or mid-glide picks where it is drawn; against each terminal's
-//! end-piece as drawn ([`DrawnTerminal::bounds`]); and against each bus's centreline as drawn
+//! end-piece as drawn ([`DrawnTerminal::bounds`]); against each beam's riser and collar
+//! ([`DrawnBeam::riser`], [`DrawnBeam::collar`]); and against each bus's centreline as drawn
 //! ([`lines::hit`]). A box around the camera is skipped: the tower it belongs to is not drawn
 //! from inside. The ray passes through the translucent slabs of upper floors.
 
@@ -14,6 +15,7 @@ use procscape_protocol::ProcessId;
 
 use super::{BusSelection, Focus, SelectRequest, Selection};
 use crate::{
+    beams::DrawnBeam,
     buses::lines::{self, BusLine},
     camera::FlyCamera,
     terminals::{Class, DrawnTerminal},
@@ -128,26 +130,28 @@ pub(super) type Standing = (Entity, ProcessId, Vec3, Extent);
 /// What a click selects.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Target {
-    /// A tower, or a terminal with its process.
+    /// A tower, or a terminal or a beam with its process.
     Object(Selection),
     /// A bus.
     Bus(BusSelection),
 }
 
-/// What a click along `ray` selects: the tower, terminal end-piece or bus it meets first, a
-/// pixel reaching `per_px` at unit distance. A terminal selects its process, with the
-/// terminal in focus.
+/// What a click along `ray` selects: the tower, terminal end-piece, beam or bus it meets
+/// first, a pixel reaching `per_px` at unit distance. A terminal or a beam selects its
+/// process, with itself in focus.
 pub(super) fn target_at(
     ray: Ray3d,
     per_px: f32,
     towers: &[Standing],
     terminals: &[DrawnTerminal],
+    beams: &[DrawnBeam],
     buses: &[BusLine],
 ) -> Option<Target> {
     #[derive(Clone, Copy)]
     enum Hit {
         Tower(Entity, ProcessId),
         Terminal(ProcessId, Class),
+        Beam(ProcessId),
     }
     let boxes = towers
         .iter()
@@ -158,16 +162,20 @@ pub(super) fn target_at(
         .chain(terminals.iter().map(|t| {
             let (lo, hi) = t.bounds();
             (Hit::Terminal(t.id, t.class), lo, hi)
+        }))
+        .chain(beams.iter().flat_map(|b| {
+            let ((lo, hi), (low, high)) = (b.riser(), b.collar());
+            [(Hit::Beam(b.id), lo, hi), (Hit::Beam(b.id), low, high)]
         }));
     let object = pick(ray, boxes);
     let bus = lines::hit(ray, per_px, buses);
     // A band the ray meets wins if it is nearer than the box; a near miss beside a band
     // only where the ray meets no box at all.
-    let beats = |b: &lines::Hit| match object {
+    let nearer = |b: &lines::Hit| match object {
         None => true,
         Some((t, _)) => b.on_band && b.depth < t,
     };
-    if let Some(bus) = bus.filter(beats) {
+    if let Some(bus) = bus.filter(nearer) {
         return Some(Target::Bus(BusSelection::clicked(
             buses[bus.line].key,
             bus.at,
@@ -180,6 +188,7 @@ pub(super) fn target_at(
             focus: Focus::Process,
         })),
         Hit::Terminal(id, class) => terminal_selection(towers, id, class).map(Target::Object),
+        Hit::Beam(id) => beam_selection(towers, id).map(Target::Object),
     }
 }
 
@@ -194,6 +203,16 @@ pub(super) fn terminal_selection(
         id,
         root,
         focus: Focus::Terminal(class),
+    })
+}
+
+/// `id`'s selection with its beam in focus, when its tower stands.
+pub(super) fn beam_selection(towers: &[Standing], id: ProcessId) -> Option<Selection> {
+    let &(root, ..) = towers.iter().find(|t| t.1 == id)?;
+    Some(Selection {
+        id,
+        root,
+        focus: Focus::Beam,
     })
 }
 

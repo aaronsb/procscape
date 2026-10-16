@@ -16,7 +16,7 @@
 //! | `orbit <yaw> <pitch> <distance> [<x> <y> <z>]` | sets the camera; target optional |
 //! | `fly <x> <y> <z> <yaw> <pitch>`, `fly on` or `fly off` | enters fly mode at that pose or from the current view (as `F` does), or returns to orbit; fly pitch is look elevation, negative looking down (the opposite sense to `orbit`'s) |
 //! | `look <pid> [<distance>]` | points the camera at that process's tower, from 40 away by default |
-//! | `select <pid> [listening\|unpaired\|unplaced]`, `select bus <pid> <pid> [unix\|pipe\|inet\|shared]` or `select none` | selects that process's tower, or its terminal of that class, or the bus between two processes tied at the middle of its route, opening its panel beside any other (ADR-309); or clears every selection; an error when no tower has that pid, no such terminal is drawn or no such bus is routed |
+//! | `select <pid> [listening\|unpaired\|unplaced\|beam]`, `select bus <pid> <pid> [unix\|pipe\|inet\|shared]` or `select none` | selects that process's tower, its terminal of that class or its beam, or the bus between two processes tied at the middle of its route, opening its panel beside any other (ADR-309); or clears every selection; an error when no tower has that pid, no such terminal or beam is drawn or no such bus is routed |
 //! | `click <x> <y>` | picks at that viewport point, in logical pixels, as a click there would, without a real click's egui and fly-mode checks |
 //! | `filter [<text>]` | narrows the bus panel's list to the buses whose text holds that text, ignoring case, or with none shows them all; a new bus selection clears it, so `wait` a frame after `select` or `click` first |
 //! | `rearrange` | asks the collector link for a fresh layout |
@@ -55,6 +55,7 @@ use procscape_protocol::local_socket::{self, Bound};
 
 use crate::{
     ViewTarget,
+    beams::DrawnBeams,
     buses::{BusStyle, RouteStats, lines::BusLines},
     camera::{FLY_PITCH_LIMIT, FlyCamera, FlyRequest, OrbitCamera, apply_orbit},
     inspector::BusFilter,
@@ -542,7 +543,7 @@ fn parse_fly(args: &str) -> Result<FlyRequest, String> {
 fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
     if verb == "select" {
         let usage = || {
-            "usage: select <pid> [listening|unpaired|unplaced] \
+            "usage: select <pid> [listening|unpaired|unplaced|beam] \
              | select bus <pid> <pid> [unix|pipe|inet|shared] | select none"
                 .to_owned()
         };
@@ -559,6 +560,7 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
             ["bus", p, q] => Ok(SelectRequest::Bus(pid(p)?, pid(q)?, None)),
             ["bus", p, q, k] => Ok(SelectRequest::Bus(pid(p)?, pid(q)?, Some(kind(k)?))),
             [p] => pid(p).map(SelectRequest::Pid),
+            [p, "beam"] => pid(p).map(SelectRequest::Beam),
             [p, class] => {
                 let class = Class::ALL
                     .into_iter()
@@ -581,12 +583,12 @@ fn parse_select(verb: &str, args: &str) -> Result<SelectRequest, String> {
     }
 }
 
-/// `request` when what it names stands: a tower for its pid, the terminal it asks for, or a
-/// bus routed between its pids.
+/// `request` when what it names stands: a tower for its pid, the terminal or the beam it asks
+/// for, or a bus routed between its pids.
 fn present(
     request: SelectRequest,
     towers: &Query<(&Tower, &Transform)>,
-    drawn: &DrawnTerminals,
+    (drawn, beams): (&DrawnTerminals, &DrawnBeams),
     buses: &BusLines,
 ) -> Result<SelectRequest, String> {
     match request {
@@ -597,6 +599,9 @@ fn present(
             if !drawn.0.iter().any(|t| t.id.pid == pid && t.class == class) =>
         {
             Err(format!("no {} terminal drawn for pid {pid}", class.label()))
+        }
+        SelectRequest::Beam(pid) if !beams.0.iter().any(|b| b.id.pid == pid) => {
+            Err(format!("no beam drawn for pid {pid}"))
         }
         SelectRequest::Bus(p, q, kind) if bus_between(&buses.0, p, q, kind).is_none() => {
             Err(format!("no bus routed between pids {p} and {q}"))
@@ -642,6 +647,16 @@ fn capture(
     );
 }
 
+/// What the requests read of what is drawn: the last routing pass, what drawing terminals
+/// cost, the terminals and beams as drawn, and every bus's centreline.
+type Drawing<'w> = (
+    Res<'w, RouteStats>,
+    Res<'w, TerminalStats>,
+    Res<'w, DrawnTerminals>,
+    Res<'w, DrawnBeams>,
+    Res<'w, BusLines>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn handle_requests(
     mut commands: Commands,
@@ -659,12 +674,7 @@ fn handle_requests(
     mut select: MessageWriter<SelectRequest>,
     (selected, selected_bus, mut filter): (Res<Selected>, Res<SelectedBus>, ResMut<BusFilter>),
     mut buses: ResMut<BusStyle>,
-    (routing, terminals, drawn, lines): (
-        Res<RouteStats>,
-        Res<TerminalStats>,
-        Res<DrawnTerminals>,
-        Res<BusLines>,
-    ),
+    (routing, terminals, drawn, beams, lines): Drawing,
 ) {
     if requests.stop.load(Ordering::SeqCst) {
         waits.0.clear();
@@ -734,7 +744,9 @@ fn handle_requests(
                 Err(e) => error_reply(&e),
             }),
             ("select" | "click", args) => Some(
-                match parse_select(verb, args).and_then(|r| present(r, &towers, &drawn, &lines)) {
+                match parse_select(verb, args)
+                    .and_then(|r| present(r, &towers, (&drawn, &beams), &lines))
+                {
                     Ok(request) => {
                         select.write(request);
                         ok_reply()

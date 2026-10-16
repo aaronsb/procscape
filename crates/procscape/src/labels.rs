@@ -1,14 +1,16 @@
 //! Labels (SPEC §8, §14): a process's name over its lid, `family ×N` over each hull, each
-//! terminal's ports or count over its end-piece (ADR-303), and each stratum's name at the
-//! corner of the strata frame (ADR-308).
+//! terminal's ports or count over its end-piece (ADR-303), each beam's `off host ×N` over its
+//! collar (ADR-304 decision 10), and each stratum's name at the corner of the strata frame
+//! (ADR-308).
 //!
 //! Labels are drawn in screen space with egui each frame. A process label fades out between
 //! 90 and 140 units from the camera; a tower inside a hull shows its label only within 45,
 //! since the hull's label names it. Hull labels reach farther, and stratum labels never fade,
 //! though one the floor hides from above, or too wide for the view, is not drawn. A terminal
-//! is labelled within 45 of the camera, and every terminal of the selected process at any
-//! distance. The selected tower's label is always drawn in full and placed first, then its
-//! terminals'. Otherwise process and hull labels are placed before terminal labels, and the
+//! or a collar is labelled within 45 of the camera, and every terminal and the collar of the
+//! selected process at any distance. The selected tower's label is always drawn in full and
+//! placed first, then its terminals' and its collar's. Otherwise process and hull labels are
+//! placed before terminal and collar labels, and the
 //! strata frame's after every other, so the frame never displaces a label; among each, nearer
 //! labels win: a label that would overlap one already placed is skipped, and the same text is
 //! drawn at most once per 120 pixels. The inspector's panel is placed before every label and
@@ -24,8 +26,10 @@ use std::{
 
 use bevy::{camera::CameraUpdateSystems, prelude::*, transform::TransformSystems};
 use bevy_egui::{EguiContexts, EguiPostUpdateSet, EguiPrimaryContextPass, egui};
+use procscape_protocol::ProcessId;
 
 use crate::{
+    beams::{DrawnBeam, DrawnBeams},
     camera::OrbitCamera,
     hulls::HullLabels,
     inspector::{InspectorPass, Reserved},
@@ -178,12 +182,12 @@ fn tower_label(distance: f32, selected: bool, hulled: bool) -> Option<(Depth, f3
     (alpha > 0.0 && (distance < MEMBER_REACH || !hulled)).then_some((depth, alpha))
 }
 
-/// A terminal label's anchor, over its end-piece, and its placement depth seen from `eye`,
-/// or `None` when it is not drawn: the selected process's are placed right after its tower's
-/// label, at any distance; others within [`TERMINAL_REACH`], after every process and hull
-/// label.
-fn terminal_label(terminal: &DrawnTerminal, eye: Vec3, selected: bool) -> Option<(Vec3, Depth)> {
-    let anchor = terminal.top() + Vec3::Y * TERMINAL_LIFT;
+/// A terminal's or a collar's label: its anchor, `top` lifted by [`TERMINAL_LIFT`], and its
+/// placement depth seen from `eye`, or `None` when it is not drawn: the selected process's are
+/// placed right after its tower's label, at any distance; others within [`TERMINAL_REACH`],
+/// after every process and hull label.
+fn terminal_label(top: Vec3, eye: Vec3, selected: bool) -> Option<(Vec3, Depth)> {
+    let anchor = top + Vec3::Y * TERMINAL_LIFT;
     let distance = eye.distance(anchor);
     let tier = if selected {
         Tier::SelectedTerminals
@@ -193,6 +197,18 @@ fn terminal_label(terminal: &DrawnTerminal, eye: Vec3, selected: bool) -> Option
         return None;
     };
     Some((anchor, Depth { tier, distance }))
+}
+
+/// Every terminal's and collar's label, labelled alike: its process, the top of its
+/// end-piece or collar, its text and its category.
+fn parts<'a>(
+    terminals: &'a [DrawnTerminal],
+    beams: &'a [DrawnBeam],
+) -> impl Iterator<Item = (ProcessId, Vec3, &'a str, usize)> {
+    let terminals = terminals
+        .iter()
+        .map(|t| (t.id, t.top(), &*t.text, t.category));
+    terminals.chain(beams.iter().map(|b| (b.id, b.top(), &*b.text, b.category)))
 }
 
 /// Where a stratum label's anchor, its bottom centre, may stand for a label of `size` to
@@ -239,6 +255,7 @@ fn draw(
     towers: Query<(&Tower, &Extent, &Name, &GlobalTransform)>,
     hulls: Res<HullLabels>,
     terminals: Res<DrawnTerminals>,
+    beams: Res<DrawnBeams>,
     selected: Res<Selected>,
     reserved: Res<Reserved>,
     bounds: Res<FloorBounds>,
@@ -325,11 +342,11 @@ fn draw(
             consider(text, anchor, depth, color, alpha, HULL_FONT);
         }
     }
-    for l in &terminals.0 {
-        let chosen = selected.0.is_some_and(|s| s.id == l.id);
-        if let Some((anchor, depth)) = terminal_label(l, eye, chosen) {
-            let color = palette::CATEGORIES[l.category];
-            consider(&l.text, anchor, depth, color, 1.0, TERMINAL_FONT);
+    for (id, top, text, category) in parts(&terminals.0, &beams.0) {
+        let chosen = selected.0.is_some_and(|s| s.id == id);
+        if let Some((anchor, depth)) = terminal_label(top, eye, chosen) {
+            let color = palette::CATEGORIES[category];
+            consider(text, anchor, depth, color, 1.0, TERMINAL_FONT);
         }
     }
     let project = |p: Vec3| camera.world_to_viewport(view, p).ok();

@@ -1,9 +1,9 @@
-//! Selecting a tower, a terminal or a bus (SPEC §15, ADR-309, ADR-311).
+//! Selecting a tower, a terminal, a beam or a bus (SPEC §15, ADR-309, ADR-311).
 //!
 //! A left click whose pointer stays within 5 pixels of where it was pressed selects the
-//! nearest tower, terminal end-piece or bus under the pointer ([`pick`]); a drag orbits
-//! instead. A terminal selects its process with the terminal in [`Focus`], so its own panel
-//! opens (ADR-309). A bus is selected in a slot of its own ([`SelectedBus`], [`bus`]), at the
+//! nearest tower, terminal end-piece, beam or bus under the pointer ([`pick`]); a drag orbits
+//! instead. A terminal or a beam selects its process with itself in [`Focus`], so its own
+//! panel opens (ADR-309). A bus is selected in a slot of its own ([`SelectedBus`], [`bus`]), at the
 //! point on its centreline the click was nearest, where its panel's hairline ends. Each
 //! [`Panel`] keeps its own selection, so the process's and the bus's panels stand open
 //! together (ADR-311, which amends ADR-309's one panel at a time). A click on empty floor
@@ -25,6 +25,7 @@ use bevy::{gizmos::retained::Gizmo, prelude::*};
 use procscape_protocol::ProcessId;
 
 use crate::{
+    beams::{DrawnBeam, DrawnBeams},
     buses::{
         BusesRouted,
         lines::{self, BusLines},
@@ -32,7 +33,7 @@ use crate::{
     camera::{CameraControl, OrbitCamera, keyboard_free, not_flying},
     palette,
     routes::{BusKey, Kind},
-    terminals::{Class, DrawnTerminals},
+    terminals::{Class, DrawnTerminal, DrawnTerminals},
     towers::{Extent, FeedApplied, Tower},
 };
 
@@ -43,7 +44,7 @@ mod pick;
 use bus::HeldBuses;
 pub(crate) use bus::bus_between;
 pub use bus::{BusSelection, SelectedBus};
-use pick::{Standing, Target, click, pixel_reach, target_at, terminal_selection};
+use pick::{Standing, Target, beam_selection, click, pixel_reach, target_at, terminal_selection};
 pub(crate) use pick::{enter, tower_box};
 
 /// How far the outline stands off the tower on every side.
@@ -65,7 +66,7 @@ pub struct Selection {
     pub id: ProcessId,
     /// Its tower's root.
     pub root: Entity,
-    /// The object whose panel opens: the process's tower, or one of its terminals.
+    /// The object whose panel opens: the process's tower, one of its terminals, or its beam.
     pub focus: Focus,
 }
 
@@ -77,12 +78,14 @@ pub enum Focus {
     Process,
     /// The process's terminal of this class: that terminal's panel.
     Terminal(Class),
+    /// The process's beam: its off-host connections' panel.
+    Beam,
 }
 
 /// A panel slot: each holds its own selection, and its panel stands open beside the others'.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Panel {
-    /// The selected process, or one of its terminals ([`Selected`]).
+    /// The selected process, one of its terminals or its beam ([`Selected`]).
     Process,
     /// The selected bus ([`SelectedBus`]).
     Bus,
@@ -98,7 +101,7 @@ impl Panel {
 /// A change to the selection.
 #[derive(Message, Debug, Clone, Copy, PartialEq)]
 pub enum SelectRequest {
-    /// Select the tower, terminal or bus under this viewport point, in logical pixels, in its
+    /// Select the tower, terminal, beam or bus under this viewport point, in logical pixels, in its
     /// slot, or clear every slot when there is none.
     At(Vec2),
     /// Select the tower of the process with this PID; nothing changes when none stands.
@@ -108,6 +111,9 @@ pub enum SelectRequest {
     /// none is drawn.
     #[cfg_attr(not(feature = "dev"), allow(dead_code))] // only the dev socket selects by PID
     Terminal(u32, Class),
+    /// Select the beam of the process with this PID; nothing changes when none is drawn.
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))] // only the dev socket selects by PID
+    Beam(u32),
     /// Select the bus between the processes with these PIDs, in either order, of this kind or
     /// else the first routed, tied at the middle of its route; nothing changes when none is
     /// routed.
@@ -145,6 +151,7 @@ impl Plugin for SelectPlugin {
             .init_resource::<SelectedBus>()
             .init_resource::<HeldBuses>()
             .init_resource::<DrawnTerminals>()
+            .init_resource::<DrawnBeams>()
             .add_message::<SelectRequest>()
             .add_systems(Startup, spawn_outline)
             .add_systems(
@@ -198,6 +205,7 @@ fn apply_requests(
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
     towers: Query<(Entity, &Tower, &Extent, &GlobalTransform)>,
     terminals: Res<DrawnTerminals>,
+    beams: Res<DrawnBeams>,
     buses: Res<BusLines>,
     mut clicks: Local<u32>,
     mut held: ResMut<HeldBuses>,
@@ -218,7 +226,7 @@ fn apply_requests(
                     continue;
                 };
                 let per_px = pixel_reach(camera, view, at, ray);
-                match target_at(ray, per_px, &standing(), &terminals.0, &buses.0) {
+                match target_at(ray, per_px, &standing(), &terminals.0, &beams.0, &buses.0) {
                     Some(Target::Bus(bus)) => {
                         *clicks = clicks.wrapping_add(1);
                         Some(Target::Bus(BusSelection {
@@ -240,12 +248,8 @@ fn apply_requests(
                     focus: Focus::Process,
                 }))
             }
-            SelectRequest::Terminal(pid, class) => {
-                let drawn = terminals
-                    .0
-                    .iter()
-                    .find(|t| t.id.pid == pid && t.class == class);
-                let Some(next) = drawn.and_then(|t| terminal_selection(&standing(), t.id, class))
+            SelectRequest::Terminal(..) | SelectRequest::Beam(_) => {
+                let Some(next) = part_selection(*request, &standing(), &terminals.0, &beams.0)
                 else {
                     continue;
                 };
@@ -298,6 +302,29 @@ fn apply_requests(
                 }
             }
         }
+    }
+}
+
+/// The selection a request for a process's terminal or beam names, while that part is drawn
+/// and its tower stands.
+fn part_selection(
+    request: SelectRequest,
+    towers: &[Standing],
+    terminals: &[DrawnTerminal],
+    beams: &[DrawnBeam],
+) -> Option<Selection> {
+    match request {
+        SelectRequest::Terminal(pid, class) => {
+            let t = terminals
+                .iter()
+                .find(|t| t.id.pid == pid && t.class == class)?;
+            terminal_selection(towers, t.id, class)
+        }
+        SelectRequest::Beam(pid) => {
+            let b = beams.iter().find(|b| b.id.pid == pid)?;
+            beam_selection(towers, b.id)
+        }
+        _ => None,
     }
 }
 

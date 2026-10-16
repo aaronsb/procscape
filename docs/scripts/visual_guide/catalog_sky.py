@@ -8,7 +8,7 @@ from .model import Tower, sample_map, scene, trunk_width
 from .draw import band, draw_tower
 from .kit import REF
 from .adr_sheets import portal
-from .solids import STEEL, ball, cloud, cup, frame as square_frame, hairline, plate, vertex
+from .solids import STEEL, ball, cloud, collar, cup, frame as square_frame, hairline, plate, vertex
 from .family import family_sheet, note
 
 BEAM_COLOURS = ["shell & dev", "apps", "network"]
@@ -16,7 +16,7 @@ BEAM_COLOURS = ["shell & dev", "apps", "network"]
 
 def beam_from(v, x, z, y0, y1, category, lanes):
     band(v, [(x, y0, z), (x, y1, z)], bus_colour(category), "dots", trunk_width(lanes), lanes=lanes, rounded=False)
-    square_frame(v, x, y1, z, 1.2, 0.25, STEEL)
+    collar(v, x, y1, z, STEEL)
 
 
 def sky_overview(svg, y):

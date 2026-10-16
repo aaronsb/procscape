@@ -49,7 +49,7 @@ fn should_anchor_a_tower_at_its_lid_and_a_terminal_at_its_end_pieces_top() {
     let ground = Vec3::new(10.0, 18.0, 4.0);
     let terminals = [listening()];
     assert_eq!(
-        inspected(selection(Focus::Process), ground, tower, 5, &terminals),
+        inspected(selection(Focus::Process), ground, tower, 5, &terminals, &[]),
         Inspected {
             subject: Subject::Process,
             anchor: Vec3::new(10.0, 26.0, 4.0),
@@ -63,7 +63,8 @@ fn should_anchor_a_tower_at_its_lid_and_a_terminal_at_its_end_pieces_top() {
             ground,
             tower,
             5,
-            &terminals
+            &terminals,
+            &[]
         ),
         Inspected {
             subject: Subject::Terminal {
@@ -82,11 +83,57 @@ fn should_anchor_a_tower_at_its_lid_and_a_terminal_at_its_end_pieces_top() {
             ground,
             tower,
             5,
-            &terminals
+            &terminals,
+            &[]
         )
         .subject,
         Subject::Process,
         "a terminal no longer drawn gives way to its process's panel"
+    );
+}
+
+#[test]
+fn should_anchor_a_beam_at_the_foot_of_its_riser() {
+    let tower = Extent {
+        width: 2.0,
+        height: 8.0,
+    };
+    let ground = Vec3::new(10.0, 18.0, 4.0);
+    let beam = crate::beams::DrawnBeam {
+        id: selection(Focus::Beam).id,
+        count: 37,
+        text: "off host ×37".into(),
+        category: 3,
+        line: vec![
+            Vec3::new(10.0, 22.0, 5.3),
+            Vec3::new(10.0, 22.0, 9.65),
+            Vec3::new(10.0, 90.15, 9.65),
+        ],
+        size: Vec2::new(0.6, 0.2),
+    };
+    let shown = inspected(
+        selection(Focus::Beam),
+        ground,
+        tower,
+        5,
+        &[],
+        std::slice::from_ref(&beam),
+    );
+    assert_eq!(shown.subject, Subject::Beam { count: 37 });
+    assert_eq!(shown.anchor, Vec3::new(10.0, 22.0, 9.65));
+    assert_eq!(shown.category, 3);
+    // It keeps off the tower, the stub, the riser and the collar.
+    assert!(shown.bounds.0.abs_diff_eq(Vec3::new(9.0, 18.0, 3.0), 1e-4));
+    assert!(
+        shown
+            .bounds
+            .1
+            .abs_diff_eq(Vec3::new(11.0, 90.45, 10.25), 1e-4)
+    );
+    assert_eq!(
+        inspected(selection(Focus::Beam), ground, tower, 5, &[], &[]).subject,
+        Subject::Process,
+        "a beam no longer drawn gives way to its process's panel"
     );
 }
 

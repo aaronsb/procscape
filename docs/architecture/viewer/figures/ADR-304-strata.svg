@@ -2,6 +2,7 @@
 <defs>
 <pattern id="p-dots-7a877a-0_538" width="0.538" height="0.538" patternUnits="userSpaceOnUse"><circle cx="0" cy="0" r="0.1183" fill="#7a877a"/><circle cx="0" cy="0.538" r="0.1183" fill="#7a877a"/><circle cx="0.538" cy="0" r="0.1183" fill="#7a877a"/><circle cx="0.538" cy="0.538" r="0.1183" fill="#7a877a"/></pattern>
 <pattern id="p-dots-a8b9a8-0_538" width="0.538" height="0.538" patternUnits="userSpaceOnUse"><circle cx="0" cy="0" r="0.1183" fill="#a8b9a8"/><circle cx="0" cy="0.538" r="0.1183" fill="#a8b9a8"/><circle cx="0.538" cy="0" r="0.1183" fill="#a8b9a8"/><circle cx="0.538" cy="0.538" r="0.1183" fill="#a8b9a8"/></pattern>
+<pattern id="p-dots-91a091-0_538" width="0.538" height="0.538" patternUnits="userSpaceOnUse"><circle cx="0" cy="0" r="0.1183" fill="#91a091"/><circle cx="0" cy="0.538" r="0.1183" fill="#91a091"/><circle cx="0.538" cy="0" r="0.1183" fill="#91a091"/><circle cx="0.538" cy="0.538" r="0.1183" fill="#91a091"/></pattern>
 </defs>
 <rect width="1440" height="2010" fill="#03090e"/>
 <text x="24" y="36" font-size="22" fill="#d8dee6" font-weight="bold">ADR-304 concept sheet: the landscape's strata</text>
@@ -1199,18 +1200,20 @@
 <polygon points="371.8,1160.2 369.4,1161.6 367,1160.2 367,1157.4 369.4,1156.1 371.8,1157.4" fill="none" stroke="#1c4063" stroke-width="0.8" opacity="0.7"/>
 <path d="M371.8,1160.2L373.8,1161.3 M369.4,1161.6L369.4,1163.9 M367,1160.2L365.1,1161.3 M367,1157.4L365.1,1156.3 M369.4,1156.1L369.4,1153.8 M371.8,1157.4L373.8,1156.3" stroke="#1c4063" stroke-width="0.8" opacity="0.7"/>
 <path d="M378.8,1163L370.5,1167.8 M378.8,1163L378.8,1148.6 M378.8,1163L387.1,1167.8 M370.5,1167.8L370.5,1153.4 M370.5,1167.8L378.8,1172.6 M378.8,1148.6L370.5,1153.4 M378.8,1148.6L387.1,1153.4 M370.5,1153.4L378.8,1158.2 M387.1,1167.8L378.8,1172.6 M387.1,1167.8L387.1,1153.4 M378.8,1172.6L378.8,1158.2 M387.1,1153.4L378.8,1158.2" fill="none" stroke="#a3aec1" stroke-width="1.6" stroke-dasharray="6 4"/>
-<polygon points="397.8,1135.7 363.8,1155.3 363.8,1161.8 403.4,1138.9" fill="#467e49"/>
-<polygon points="0.269,0 0.269,3.277 -0.269,3.815 -0.269,0" transform="matrix(-10.392 -6 -10.392 6 400.6 1137.27)" fill="url(#p-dots-a8b9a8-0_538)"/>
-<polygon points="363.8,1155.3 308.4,1123.3 302.8,1126.6 363.8,1161.8" fill="#467e49"/>
-<polygon points="0.269,3.815 0.269,9.146 -0.269,9.146 -0.269,3.277" transform="matrix(10.392 -6 -10.392 -6 363.75 1158.54) translate(0 -3.546)" fill="url(#p-dots-a8b9a8-0_538)"/>
-<polygon points="308.4,1123.3 308.4,1027.3 302.8,1030.6 302.8,1126.6" fill="#315b33"/>
-<polygon points="0.269,9.146 0.269,17.146 -0.269,17.146 -0.269,9.146" transform="matrix(10.392 -6 0 -12 305.56 1124.94) translate(0 -9.146)" fill="url(#p-dots-7a877a-0_538)"/>
-<polyline points="401.5,1137.8 363.8,1159.6 304.6,1125.5 304.6,1029.5" fill="none" stroke="#2e5630" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="399.7,1136.7 363.8,1157.5 306.5,1124.4 306.5,1028.4" fill="none" stroke="#2e5630" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="397.8,1135.7 363.8,1155.3 308.4,1123.3 308.4,1027.3" fill="none" stroke="#2e5630" stroke-width="0.9" stroke-linejoin="round"/>
-<polyline points="403.4,1138.9 363.8,1161.8 302.8,1126.6 302.8,1030.6" fill="none" stroke="#2e5630" stroke-width="0.9" stroke-linejoin="round"/>
+<polygon points="397.8,1135.7 371,1151.1 371,1157.6 403.4,1138.9" fill="#467e49"/>
+<polygon points="0.269,0 0.269,2.577 -0.269,3.115 -0.269,0" transform="matrix(-10.392 -6 -10.392 6 400.6 1137.27)" fill="url(#p-dots-a8b9a8-0_538)"/>
+<polygon points="371,1151.1 312.8,1117.5 312.8,1124 371,1157.6" fill="#467e49"/>
+<polygon points="0.269,3.115 0.269,8.715 -0.269,8.177 -0.269,2.577" transform="matrix(10.392 -6 -10.392 -6 371.03 1154.34) translate(0 -2.846)" fill="url(#p-dots-a8b9a8-0_538)"/>
+<polygon points="312.8,1117.5 302.8,1123.3 308.4,1126.6 312.8,1124" fill="#467e49"/>
+<polygon points="0.269,8.177 0.269,9.146 -0.269,9.146 -0.269,8.715" transform="matrix(-10.392 -6 -10.392 6 312.83 1120.74) translate(0 -8.446)" fill="url(#p-dots-a8b9a8-0_538)"/>
+<polygon points="302.8,1123.3 302.8,1027.3 308.4,1030.6 308.4,1126.6" fill="#3b6c3e"/>
+<polygon points="0.269,9.146 0.269,17.146 -0.269,17.146 -0.269,9.146" transform="matrix(-10.392 -6 0 -12 305.56 1124.94) translate(0 -9.146)" fill="url(#p-dots-91a091-0_538)"/>
+<polyline points="401.5,1137.8 371,1155.4 312.8,1121.8 306.5,1125.5 306.5,1029.5" fill="none" stroke="#2e5630" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="399.7,1136.7 371,1153.3 312.8,1119.7 304.6,1124.4 304.6,1028.4" fill="none" stroke="#2e5630" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="397.8,1135.7 371,1151.1 312.8,1117.5 302.8,1123.3 302.8,1027.3" fill="none" stroke="#2e5630" stroke-width="0.9" stroke-linejoin="round"/>
+<polyline points="403.4,1138.9 371,1157.6 312.8,1124 308.4,1126.6 308.4,1030.6" fill="none" stroke="#2e5630" stroke-width="0.9" stroke-linejoin="round"/>
 <line x1="397.8" y1="1135.7" x2="403.4" y2="1138.9" stroke="#2e5630" stroke-width="0.9"/>
-<line x1="308.4" y1="1027.3" x2="302.8" y2="1030.6" stroke="#2e5630" stroke-width="0.9"/>
+<line x1="302.8" y1="1027.3" x2="308.4" y2="1030.6" stroke="#2e5630" stroke-width="0.9"/>
 <text x="305.6" y="1020.9" font-size="11" fill="#8a9aa8" text-anchor="middle">on up to the horizon</text>
 <line x1="382.2" y1="1147.9" x2="496" y2="1011.8" stroke="#5f7584" stroke-width="1"/>
 <circle cx="382.2" cy="1147.9" r="2.2" fill="#5f7584"/>

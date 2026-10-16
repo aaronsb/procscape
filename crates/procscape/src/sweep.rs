@@ -40,7 +40,7 @@ pub struct MeshData {
 }
 
 /// Centreline radius of a bend that climbs: a drop, a riser or a hump.
-const FLATWISE_RADIUS: f32 = 0.2;
+pub(crate) const FLATWISE_RADIUS: f32 = 0.2;
 /// Straight pieces each curve is drawn with.
 const WEDGES: u16 = 5;
 // At least two, so a corner (under 180°) turns less than 90° between samples, which
@@ -138,6 +138,12 @@ fn reaches(points: &[Vec3], radii: &[f32]) -> Vec<f32> {
 /// [`reaches`]). `counts[i]` is the buses on the segment from point `i`, and `radii[i]` the
 /// radius for point `i`'s corner if non-zero.
 pub(crate) fn samples(points: &[Vec3], counts: &[u32], radii: &[f32]) -> Vec<Sample> {
+    samples_scaled(points, counts, radii, 1.0)
+}
+
+/// [`samples`] for a band whose cross-section is `scale` times the one its counts give: a
+/// beam's, which grows with its sockets but stays one band (ADR-305 §4).
+fn samples_scaled(points: &[Vec3], counts: &[u32], radii: &[f32], scale: f32) -> Vec<Sample> {
     let len = points.len();
     if len < 2 {
         return Vec::new();
@@ -147,8 +153,8 @@ pub(crate) fn samples(points: &[Vec3], counts: &[u32], radii: &[f32]) -> Vec<Sam
     let sample = |at, tangent, c: u32| Sample {
         at,
         tangent,
-        width: width_of(c),
-        height: height_of(c),
+        width: width_of(c) * scale,
+        height: height_of(c) * scale,
         lanes: c,
         along: 0.0,
         bend: None,
@@ -178,8 +184,8 @@ pub(crate) fn samples(points: &[Vec3], counts: &[u32], radii: &[f32]) -> Vec<Sam
                 (d0 * cos + across * sin).normalize(),
                 if f < 0.5 { c0 } else { c1 },
             );
-            s.width = width_of(c0) + (width_of(c1) - width_of(c0)) * f;
-            s.height = height_of(c0) + (height_of(c1) - height_of(c0)) * f;
+            s.width = (width_of(c0) + (width_of(c1) - width_of(c0)) * f) * scale;
+            s.height = (height_of(c0) + (height_of(c1) - height_of(c0)) * f) * scale;
             s.bend = Some(((across * cos - d0 * sin).normalize(), radius));
             out.push(s);
         }
@@ -258,7 +264,14 @@ impl MeshData {
     /// segment as wide and thick as the buses it carries (`counts[i]` from point `i`), and
     /// each corner rounded with `radii[i]` where that is set.
     pub fn sweep(&mut self, points: &[Vec3], counts: &[u32], radii: &[f32]) {
-        let samples = samples(points, counts, radii);
+        self.sweep_scaled(points, counts, radii, 1.0);
+    }
+
+    /// [`MeshData::sweep`] with the cross-section `scale` times the one the counts give, and
+    /// the distance along still measured in the band's own width, so its pattern and marks
+    /// grow with it.
+    pub fn sweep_scaled(&mut self, points: &[Vec3], counts: &[u32], radii: &[f32], scale: f32) {
+        let samples = samples_scaled(points, counts, radii, scale);
         if samples.len() < 2 {
             return;
         }
@@ -626,6 +639,46 @@ mod tests {
             assert!(near(w, Vec3::NEG_Z), "and never turns: {w:?}");
             assert!(n.dot(w).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn should_scale_a_beams_cross_section_and_keep_its_riser_facing_z() {
+        // A beam's centreline: out of a face along +z, along x, into its spot along +z, up.
+        let points = [
+            Vec3::new(1.5, 4.0, 1.3),
+            Vec3::new(1.5, 4.0, 4.95),
+            Vec3::new(-4.4, 4.0, 4.95),
+            Vec3::new(-4.4, 4.0, 5.65),
+            Vec3::new(-4.4, 20.0, 5.65),
+        ];
+        let mut mesh = MeshData::default();
+        mesh.sweep_scaled(&points, &[1; 4], &[], 2.0);
+        // Above the climb's bend, the riser's cross-section: width along x, thickness along z.
+        let riser: Vec<Vec3> = mesh
+            .positions
+            .iter()
+            .map(|p| Vec3::from_array(*p))
+            .filter(|p| p.y > 5.0)
+            .collect();
+        assert!(!riser.is_empty());
+        let (lo, hi) = riser.iter().fold(
+            (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+            |(lo, hi), p| (lo.min(*p), hi.max(*p)),
+        );
+        assert!(((hi.x - lo.x) - 0.6).abs() < 1e-4, "x-span {}", hi.x - lo.x);
+        assert!(((hi.z - lo.z) - 0.2).abs() < 1e-4, "z-span {}", hi.z - lo.z);
+        // The distance along is in the band's own width, so twice as wide is half as far.
+        let at = |scale| {
+            samples_scaled(&points, &[1; 4], &[], scale)
+                .last()
+                .map_or(0.0, |s| s.along)
+        };
+        assert!(
+            (at(2.0) * 2.0 - at(1.0)).abs() < 1e-3,
+            "{} {}",
+            at(2.0),
+            at(1.0)
+        );
     }
 
     #[test]

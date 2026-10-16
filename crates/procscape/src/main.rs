@@ -3,6 +3,7 @@
 // Bevy systems take their parameters by value, and scene math turns counts into f32 freely.
 #![allow(clippy::needless_pass_by_value, clippy::cast_precision_loss)]
 
+mod beams;
 mod buses;
 mod camera;
 mod cards;
@@ -176,6 +177,7 @@ fn main() -> AppExit {
             strata::StrataPlugin,
             buses::BusPlugin,
             terminals::TerminalPlugin,
+            beams::BeamPlugin,
             hulls::HullPlugin,
             bevy_egui::EguiPlugin::default(),
             legend::LegendPlugin,

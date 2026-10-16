@@ -326,15 +326,19 @@ fn follow(selected: Res<Selected>, link: Res<Link>) {
         .send(LinkCommand::Select(selected.0.map(|s| s.id)));
 }
 
-/// What the inspector's panel holds for process `id`: its facts, or with `terminal` that
-/// terminal's section, given by its class and the count it is drawn at. Until `id`'s details
-/// arrive it says they are being read, or that the collector is unavailable.
-pub(crate) fn contents(
-    ui: &mut egui::Ui,
-    link: &Link,
-    id: ProcessId,
-    terminal: Option<(Class, u32)>,
-) {
+/// A part of a process with an inspector panel of its own, and the count it is drawn at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// One of its terminals, by class.
+    Terminal(Class, u32),
+    /// Its beam.
+    Beam(u32),
+}
+
+/// What the inspector's panel holds for process `id`: its facts, or with `part` that part's
+/// section. Until `id`'s details arrive it says they are being read, or that the collector is
+/// unavailable.
+pub(crate) fn contents(ui: &mut egui::Ui, link: &Link, id: ProcessId, part: Option<Part>) {
     // The status lock is taken and released before the slot's, so the panel never holds both.
     let unavailable = match &*link.status.lock().unwrap_or_else(PoisonError::into_inner) {
         LinkStatus::Down(reason) => Some(format!("Collector unavailable: {reason}")),
@@ -342,11 +346,12 @@ pub(crate) fn contents(
     };
     let slot = link.details.lock();
     ui.set_width(PANEL_WIDTH);
-    match (shown(slot.as_ref(), id), terminal) {
+    match (shown(slot.as_ref(), id), part) {
         (Some(details), None) => facts(ui, details),
-        (Some(details), Some((class, drawn))) => {
+        (Some(details), Some(Part::Terminal(class, drawn))) => {
             sockets::terminal(ui, &details.sockets, class, drawn);
         }
+        (Some(details), Some(Part::Beam(drawn))) => sockets::beam(ui, &details.sockets, drawn),
         (None, _) => {
             ui.weak(unavailable.as_deref().unwrap_or("Reading…"));
         }

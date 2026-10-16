@@ -9,6 +9,7 @@ from .values import (
 from .colour import card_colour, lit, shaded
 from .svg import num, text_width
 from .values import CAT, CARD_GAP, CARD_GAP_SHARE, FOOTPRINT, SOLID_HEIGHT, SOLID_WIDTH
+from .values import COLLAR, COLLAR_BAR, COLLAR_THICK, JOG, SPOT_DX, SPOT_ROW, SPOT_X0, SPOT_Z
 from .adr_sheets import STEEL
 # The strata (ADR-304 decision 3), for F = the highest floor index.
 P = 18.0
@@ -17,9 +18,8 @@ OBJECT_BAND = 16.0
 SUB = GRID_CELL / 4  # a cloud square's ruling
 
 
-# Riser spots (ADR-304 decision 6): fixed in the cell's coordinates, beyond the widest
-# selection box (3.6) and ADR-303's terminals (to 5.4), two rows of twelve along x.
-SPOT_Z, SPOT_ROW, SPOT_X0, SPOT_DX = 5.65, 0.3, -4.4, 0.8
+# Riser spots (ADR-304 decision 6) are fixed in the cell's coordinates, beyond the widest
+# selection box (3.6) and ADR-303's terminals (to 5.4), two rows of twelve along x (values.py).
 BEAM_MAX = 0.6
 SLOT_X = 1.2  # the beam's slot at the +x end of a tower's terminal row, on the sheets
 
@@ -30,14 +30,28 @@ def riser_spot(cx, cz, floor=0):
 
 
 def beam_width(n):
-    """A beam's width: ADR-301's trunk width for `n` lanes, at most 0.6."""
+    """A beam's width in the form ADR-202's endpoints give it: ADR-301's trunk width for `n`
+    lanes, at most 0.6. The viewer's single band before that steps by ADR-303's doubling rule
+    instead (beams/shape.rs `width`), reaching 0.6 at 16 sockets rather than 4 lanes."""
     from .model import trunk_width
     return min(BEAM_MAX, trunk_width(n))
 
 
 def beam_path(t, top, floor=0, y0=0.0):
-    """A beam's centreline: out of the +z face at mid-height in its slot, level over the
-    terminal row to its spot's depth, along x to the spot, and up to `top`."""
+    """A beam's centreline (beams/shape.rs `centreline`): out of the +z face at mid-height in
+    its slot, along x a JOG short of its spot's depth, along +z into the spot, and up to
+    `top`, so the riser's wide face looks toward +z. The sheets draw no terminal row its run
+    along x passes over, so none draws the stub's climb in its slot."""
+    sx, sz = riser_spot(t.x, t.z, floor)
+    x, y = t.x + SLOT_X, y0 + t.port_y
+    return [(x, y, t.z + t.half), (x, y, sz - JOG), (sx, y, sz - JOG), (sx, y, sz), (sx, top, sz)]
+
+
+def beam_path_as_first_decided(t, top, floor=0, y0=0.0):
+    """A beam's centreline in ADR-304 decision 6's order as first published: along +z to the
+    spot's depth, along x to the spot, and up. ADR-304's revision of 2026-10-15 corrects it
+    (`beam_path`); ADR-307's figure, frozen with that record, still draws this one, since a
+    figure changes only when its own record's decision is amended."""
     sx, sz = riser_spot(t.x, t.z, floor)
     x, y = t.x + SLOT_X, y0 + t.port_y
     return [(x, y, t.z + t.half), (x, y, sz), (sx, y, sz), (sx, top, sz)]
@@ -149,6 +163,11 @@ def cup(v, x, y, z, k, colour):
            lit(colour, Z_LIGHT), edge, 0.9)
     v.poly([(x - t, y + h, z - t), (x + t, y + h, z - t), (x + t, y + h, z + t), (x - t, y + h, z + t)],
            "#05121c", edge, 0.9)
+
+
+def collar(v, x, y, z, colour):
+    """A beam's collar around (x, z), lying on the plane at `y` (beams/shape.rs)."""
+    frame(v, x, y, z, COLLAR, COLLAR_BAR, colour, COLLAR_THICK)
 
 
 def frame(v, x, y, z, size, bar, colour, thick=0.15):

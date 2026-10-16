@@ -118,6 +118,10 @@ fn should_parse_select_and_click_and_refuse_the_rest() {
         parse_select("select", "42 Unplaced"),
         Ok(SelectRequest::Terminal(42, Class::Unplaced))
     );
+    assert_eq!(
+        parse_select("select", "42 beam"),
+        Ok(SelectRequest::Beam(42))
+    );
     assert_eq!(parse_select("select", "none"), Ok(SelectRequest::Clear));
     assert_eq!(
         parse_select("select", "bus 42 7"),

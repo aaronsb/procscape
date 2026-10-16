@@ -7,7 +7,7 @@ from .svg import Svg, View, callout, frame, header, num
 from .model import Tower, sample_map, scene, trunk_width
 from .draw import band, draw_tower
 from .kit import REF, card_point
-from .solids import STEEL, ball, beam_path, beam_width, callout40, cloud, hairline, panel, vertex
+from .solids import STEEL, ball, beam_path_as_first_decided, beam_width, callout40, cloud, hairline, panel, vertex
 from .adr_sheets import portal
 
 
@@ -40,7 +40,7 @@ def overview(svg, y):
     for t in ts:
         draw_tower(v, t)
     t = ts[0]
-    path = beam_path(t, t.port_y + 18)
+    path = beam_path_as_first_decided(t, t.port_y + 18)  # frozen with ADR-307
     band(v, path, bus_colour("shell & dev"), "dots", beam_width(3), lanes=3, rounded=False)
     spot_x, spot = path[-1][0], path[-1][2]
     origin = (-6.0, 1.0)
