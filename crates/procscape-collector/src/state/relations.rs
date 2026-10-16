@@ -2,12 +2,20 @@
 //! descriptors were found to be, the bound on what pairing consumes, removal between
 //! scans, and the scan that replaces the relation table.
 
-use std::time::Instant;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
-use procscape_protocol::{Delta, Ends, FdState, ProcessId, Relation};
+use procscape_protocol::{
+    Bridge, BridgedCount, Delta, EndpointCount, Ends, FdState, ProcessId, Relation,
+    sky::MAX_BRIDGES,
+};
 
 use super::{Entry, State};
 use crate::{
+    bridges,
+    endpoint_table::{self, Counted},
     fds::{self, FdCounts, FdRead},
     nettables::NsTables,
     procfs::Identity,
@@ -38,18 +46,21 @@ impl Default for Limits {
     }
 }
 
-/// What a scan reads once: the unix sockets and each network namespace's tables.
+/// What a scan reads once: the unix sockets, each network namespace's tables and the
+/// host's bridges.
 #[derive(Debug, Default)]
 pub struct Sources {
     /// The unix sockets of the collector's namespace.
     pub unix: Vec<UnixSocket>,
     /// The tables of every namespace read.
     pub tables: Vec<NsTables>,
+    /// The bridges on the host, sorted by index (ADR-202 decision 3).
+    pub bridges: Vec<Bridge>,
 }
 
 impl Sources {
-    /// Dumps the unix sockets and reads the tables of `namespaces`, timing both into
-    /// `report`.
+    /// Dumps the unix sockets, reads the tables of `namespaces` and the host's bridges,
+    /// timing each into `report`.
     pub fn live(namespaces: &Namespaces, report: &mut ScanReport) -> Self {
         let t = Instant::now();
         let unix = sockdiag::dump_unix().unwrap_or_else(|e| {
@@ -62,9 +73,13 @@ impl Sources {
         let t = Instant::now();
         let (tables, stats) = scan::read_tables(namespaces);
         (report.tables_ms, report.tables) = (scan::ms(t), stats);
+        let t = Instant::now();
+        let bridges = bridges::read();
+        report.bridges_ms = scan::ms(t);
         Self {
             unix: unix.sockets,
             tables,
+            bridges,
         }
     }
 }
@@ -207,14 +222,28 @@ impl State {
             })
             .collect();
         let sent = self.table.keys();
-        let paired = relations::pair(&holdings, &sources.unix, &sources.tables, self.caps, &sent);
+        let paired = relations::pair(
+            &holdings,
+            &sources.unix,
+            &sources.tables,
+            &sources.bridges,
+            self.caps,
+            &sent,
+        );
         (report.pair_ops, report.pair_cut) = (paired.ops, paired.cut);
         (report.busiest, report.left_out) = (paired.busiest, paired.left_out);
         report.relations_cut = paired.relations_cut;
         // The user's own relations are not frozen by another user's input.
         let fallback = (paired.cut && !conceal).then(|| {
             let own_only: Vec<Holdings<'_>> = holdings.iter().map(|h| h.visible(h.own)).collect();
-            relations::pair(&own_only, &sources.unix, &sources.tables, self.caps, &sent)
+            relations::pair(
+                &own_only,
+                &sources.unix,
+                &sources.tables,
+                &sources.bridges,
+                self.caps,
+                &sent,
+            )
         });
         if let Some(fallback) = &fallback {
             report.own_fallback = true;
@@ -233,11 +262,53 @@ impl State {
                 self.table.started(id, delta);
             }
         }
+        self.send_bridges(sources.bridges, delta);
         report.pair_ms = scan::ms(t);
         report.tally(
             self.table.relations().iter(),
             self.table.ends().iter().map(|(_, e)| e),
         );
+        report.tally_sky(
+            self.table.each_ends(),
+            |id| self.endpoints.key(id).map(|k| k.role),
+            self.endpoints.len(),
+            self.bridges.len(),
+        );
+    }
+
+    /// Sends the bridges that appeared or changed, whole, and the indexes of those gone.
+    fn send_bridges(&mut self, bridges: Vec<Bridge>, delta: &mut Delta) {
+        let old: HashMap<u32, &Bridge> = self.bridges.iter().map(|b| (b.index, b)).collect();
+        let new: HashSet<u32> = bridges.iter().map(|b| b.index).collect();
+        delta
+            .bridges_ended
+            .extend(old.keys().filter(|i| !new.contains(i)));
+        delta.bridges_ended.sort_unstable();
+        delta.bridges.extend(
+            bridges
+                .iter()
+                .filter(|b| old.get(&b.index) != Some(b))
+                .cloned(),
+        );
+        self.bridges = bridges;
+    }
+
+    /// Gives each process `paired` reached anything off the host from its endpoint ids, keeping
+    /// besides the ids `standing` ends name (ADR-202 decision 2).
+    fn assign(
+        &mut self,
+        paired: &Paired,
+        standing: &HashSet<u32>,
+        delta: &mut Delta,
+    ) -> HashMap<ProcessId, (Vec<EndpointCount>, u32)> {
+        let entries = &self.entries;
+        let counted: Vec<Counted<'_>> = paired
+            .reach
+            .iter()
+            .filter(|(id, _)| entries.contains_key(id))
+            .map(|(&id, r)| (id, entries[&id].own, &r.endpoints))
+            .collect();
+        self.endpoints.assign(&counted, standing, delta)
     }
 
     /// The live processes whose ends the scan owed and does not send fresh, those `fresh`
@@ -254,38 +325,68 @@ impl State {
             .collect()
     }
 
-    /// Each process's ends from `paired`, with its descriptor state; another user's
-    /// process carries none under --conceal (decision 10).
-    fn ends_from(&self, paired: &mut Paired, id: ProcessId, e: &Entry) -> Ends {
+    /// Each process's ends from `paired`, with its descriptor state, its endpoints from
+    /// `assigned` and its bridged counts; another user's process carries none under
+    /// --conceal (decision 10, ADR-202 decision 7).
+    fn ends_from(
+        &self,
+        paired: &mut Paired,
+        assigned: &mut HashMap<ProcessId, (Vec<EndpointCount>, u32)>,
+        id: ProcessId,
+        e: &Entry,
+    ) -> Ends {
         if self.conceal && !e.own {
             return Ends::default();
         }
         let mut ends = paired.ends.remove(&id).unwrap_or_default();
         ends.fds = e.fds;
+        if let Some((endpoints, left)) = assigned.remove(&id) {
+            (ends.endpoints, ends.endpoints_left) = (endpoints, left);
+        }
+        if let Some(reach) = paired.reach.get(&id) {
+            ends.bridged = reach
+                .bridged
+                .iter()
+                .take(MAX_BRIDGES)
+                .map(|(&bridge, &count)| BridgedCount { bridge, count })
+                .collect();
+        }
         ends
     }
 
     /// Replaces the table with a complete pass.
     fn send(&mut self, mut paired: Paired, delta: &mut Delta) {
-        let entries = &self.entries;
         if self.conceal {
+            let entries = &self.entries;
             relations::conceal(&mut paired, |id| entries.get(&id).is_some_and(|e| e.own));
         }
+        let mut assigned = self.assign(&paired, &HashSet::new(), delta);
+        let entries = &self.entries;
         let ends: Vec<(ProcessId, Ends)> = entries
             .iter()
-            .map(|(&id, e)| (id, self.ends_from(&mut paired, id, e)))
+            .map(|(&id, e)| (id, self.ends_from(&mut paired, &mut assigned, id, e)))
             .collect();
         self.table.replace(paired.relations, ends, delta);
     }
 
     /// Replaces the user's own part of the table with an own-only pass, other users'
-    /// processes in `owed` saying their descriptors are not yet read.
+    /// processes in `owed` saying their descriptors are not yet read. Other users' ends
+    /// stand, and the endpoints they name with them.
     fn send_own(&mut self, mut paired: Paired, owed: &[ProcessId], delta: &mut Delta) {
+        let entries = &self.entries;
+        let standing = endpoint_table::named(
+            self.table
+                .ends()
+                .iter()
+                .filter(|(id, _)| !entries.get(id).is_some_and(|e| e.own))
+                .map(|(_, e)| e),
+        );
+        let mut assigned = self.assign(&paired, &standing, delta);
         let entries = &self.entries;
         let ends: Vec<(ProcessId, Ends)> = entries
             .iter()
             .filter(|(_, e)| e.own)
-            .map(|(&id, e)| (id, self.ends_from(&mut paired, id, e)))
+            .map(|(&id, e)| (id, self.ends_from(&mut paired, &mut assigned, id, e)))
             .collect();
         let own = |id: ProcessId| entries.get(&id).is_some_and(|e| e.own);
         self.table

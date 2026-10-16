@@ -3,7 +3,10 @@
 //!
 //! Everything here works on what a scan already read, so it is pure and testable with
 //! fixtures: each process's descriptors and shared mappings, the unix sockets from the
-//! `sock_diag` dump, and each network namespace's TCP and UDP tables.
+//! `sock_diag` dump, each network namespace's TCP and UDP tables, and the host's bridges.
+//! A connection off the host is classified once more (ADR-202 decision 1): toward a local
+//! bridge, as a client of a port served here, or as a service; the far ends are counted per
+//! process by key, and the endpoint table gives them their ids.
 //!
 //! Other users' processes shape the input, so the work is bounded. Each object's holders
 //! pair in time linear in their number, a tuple or bound endpoint shared by too many
@@ -16,10 +19,10 @@ mod inet;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use procscape_protocol::{
-    Ends, PathId, Port, ProcessId, Region, Relation, RelationKey, RelationKind,
+    Bridge, EndpointKey, Ends, PathId, Port, ProcessId, Region, Relation, RelationKey, RelationKind,
 };
 
 use crate::{
@@ -147,14 +150,27 @@ impl Holdings<'_> {
     }
 }
 
+/// Where one process's connections off the host go (ADR-202 decisions 1 to 3): its
+/// connections to each endpoint, by key, and to each local bridge, by index.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reach {
+    /// Service and client connections, by endpoint.
+    pub endpoints: HashMap<EndpointKey, u32>,
+    /// Connections whose remote address lies in a bridge's subnet, by the bridge's index.
+    pub bridged: BTreeMap<u32, u32>,
+}
+
 /// Relations and the terminal counts of every process with any.
 #[derive(Debug, Default)]
 pub struct Paired {
     /// One relation per key.
     pub relations: HashMap<RelationKey, Relation>,
     /// Terminal counts and ports; a process with none is absent. `fds` is left at its
-    /// default for the caller to set.
+    /// default for the caller to set, and its endpoints and bridged counts for the endpoint
+    /// table to fill from `reach`.
     pub ends: HashMap<ProcessId, Ends>,
+    /// Where each process's connections off the host go; a process with none is absent.
+    pub reach: HashMap<ProcessId, Reach>,
     /// Operations spent.
     pub ops: u64,
     /// The operation budget ran out: the result is incomplete and must not be sent.
@@ -301,6 +317,10 @@ struct Builder {
 impl Builder {
     fn ends(&mut self, id: ProcessId) -> &mut Ends {
         self.paired.ends.entry(id).or_default()
+    }
+
+    fn reach(&mut self, id: ProcessId) -> &mut Reach {
+        self.paired.reach.entry(id).or_default()
     }
 
     /// Adds one object to each of `keys`; a relation stays a candidate only while every
@@ -462,13 +482,15 @@ fn sorted<K: Ord + Copy, V>(map: HashMap<K, V>) -> Vec<(K, V)> {
 }
 
 /// Pairs every process's holdings (decisions 3 to 5), counts its terminals (decision 9),
-/// and applies `caps`, breaking ties toward relations already `sent`. A process is placed
-/// when its network namespace's tables are among `tables`; a socket of any other process
-/// that the unix dump does not name is unplaced.
+/// sorts its connections off the host among `bridges`, clients and services (ADR-202
+/// decision 1), and applies `caps`, breaking ties toward relations already `sent`. A process
+/// is placed when its network namespace's tables are among `tables`; a socket of any other
+/// process that the unix dump does not name is unplaced.
 pub fn pair(
     processes: &[Holdings<'_>],
     unix: &[UnixSocket],
     tables: &[NsTables],
+    bridges: &[Bridge],
     caps: Caps,
     sent: &HashSet<RelationKey>,
 ) -> Paired {
@@ -538,7 +560,7 @@ pub fn pair(
     if !builder.ops.exhausted() {
         builder.unix(unix, &all_sockets);
         builder.pipes(&sorted(fifos));
-        builder.inet(tables, &placed_sockets);
+        builder.inet(tables, bridges, &placed_sockets);
         builder.shared(&sorted(objects));
     }
     let Builder {
@@ -648,9 +670,10 @@ fn limit(paired: &mut Paired, caps: Caps, own: &HashSet<ProcessId>, sent: &HashS
 }
 
 /// Drops every relation not between two of the user's own processes and every other
-/// user's ends (decision 10). With other users' holdings made invisible before pairing,
-/// there are none to drop; this holds the line should that change.
+/// user's ends and reach (decision 10, ADR-202 decision 7). With other users' holdings made
+/// invisible before pairing, there are none to drop; this holds the line should that change.
 pub fn conceal(paired: &mut Paired, own: impl Fn(ProcessId) -> bool) {
     paired.relations.retain(|_, r| own(r.a) && own(r.b));
     paired.ends.retain(|&id, _| own(id));
+    paired.reach.retain(|&id, _| own(id));
 }

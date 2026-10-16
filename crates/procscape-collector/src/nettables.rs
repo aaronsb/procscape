@@ -2,12 +2,15 @@
 //! (`proc_pid_net(5)`), for pairing sockets on this host and placing the rest (ADR-200
 //! decisions 2, 3 and 9).
 //!
-//! Addresses are kept as the bytes their hex spells and compared as such; they are never
-//! sent. The kernel prints each 32-bit word of an address as the native-endian value of its
+//! Addresses are kept as the bytes their hex spells and compared as such. Only the remote
+//! address of a connection off the host is sent, as an endpoint (ADR-202 decision 1). The kernel prints each 32-bit word of an address as the native-endian value of its
 //! network-order bytes, so reading a word back as native and taking its bytes gives the
 //! address in network order on any host.
 
-use std::fmt;
+use std::{
+    fmt,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+};
 
 use procscape_protocol::{PortProto, PortScope};
 
@@ -44,6 +47,14 @@ impl Addr {
         match self {
             Self::V4(b) => b[0] == 127,
             Self::V6(b) => b == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+        }
+    }
+
+    /// The address as it travels in an endpoint.
+    pub fn ip(self) -> IpAddr {
+        match self {
+            Self::V4(b) => IpAddr::V4(Ipv4Addr::from(b)),
+            Self::V6(b) => IpAddr::V6(Ipv6Addr::from(b)),
         }
     }
 
